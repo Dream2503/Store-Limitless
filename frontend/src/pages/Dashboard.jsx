@@ -315,7 +315,7 @@ export default function DashboardPage({active = true} = {}) {
                 name: String(candidate.name || ""),
             }));
         const currentNavigationIndex = navigationFiles.findIndex((entry) => entry.id === String(file.id));
-        const fileNavigation = currentNavigationIndex >= 0 && navigationFiles.length > 1
+        const fileNavigation = currentNavigationIndex >= 0
             ? {
                 version: 1,
                 directory: fileDirectory || "/home",

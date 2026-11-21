@@ -1464,10 +1464,36 @@ export default function DashboardPage({active = true} = {}) {
         // File names are rendered as text inside a button. Prevent the browser's
         // native text-drag operation on mousedown so it cannot take over the
         // pointer stream before our floating preview becomes visible.
-        if (item.type === "file") event.preventDefault();
+        event.preventDefault();
 
-        const isPartOfSelection = selectedItems.has(item.key);
-        const selected = isPartOfSelection ? selectableItems.filter((candidate) => selectedItems.has(candidate.key) && !candidate.is_deleted) : [item];
+        // Determine the drag selection at pointer-down, not after click. The
+        // click event is not fired until pointer-up, so relying on it loses the
+        // last Ctrl/Shift-selected item when the user immediately drags it.
+        const itemIndex = selectableItems.findIndex((candidate) => candidate.key === item.key);
+        const anchorIndex = selectableItems.findIndex((candidate) => candidate.key === selectionAnchorRef.current);
+        const dragSelectionKeys = new Set(selectedItems);
+
+        if (event.shiftKey && anchorIndex >= 0 && itemIndex >= 0) {
+            if (!event.ctrlKey && !event.metaKey) dragSelectionKeys.clear();
+            const start = Math.min(anchorIndex, itemIndex);
+            const end = Math.max(anchorIndex, itemIndex);
+            for (let index = start; index <= end; index += 1) {
+                dragSelectionKeys.add(selectableItems[index].key);
+            }
+        } else if (event.ctrlKey || event.metaKey) {
+            // Ctrl/Cmd+drag adds the item under the pointer to the existing set.
+            // It never toggles an item out while the user is trying to drag it.
+            dragSelectionKeys.add(item.key);
+        } else if (!dragSelectionKeys.has(item.key)) {
+            // Starting a drag on an unselected item without a modifier starts a
+            // new single-item drag, matching normal desktop file-manager behavior.
+            dragSelectionKeys.clear();
+            dragSelectionKeys.add(item.key);
+        }
+
+        const selected = selectableItems.filter((candidate) =>
+            dragSelectionKeys.has(candidate.key) && !candidate.is_deleted
+        );
         const itemsToMove = reduceMoveItemsToTopLevel(selected).map(({key, type, id, name, path, directory}) => ({
             key, type, id, name, path, directory,
         }));
@@ -1483,7 +1509,6 @@ export default function DashboardPage({active = true} = {}) {
             active: false,
             destinationPath: null,
             targetKey: null,
-            wasSelected: isPartOfSelection,
         };
     };
 
@@ -1559,7 +1584,10 @@ export default function DashboardPage({active = true} = {}) {
                     if (movedItem.type === "file") {
                         const destination = movedItem.directory || targetPath;
                         setFiles((current) => current.map((file) => String(file.id) === String(movedItem.id) ? {
-                            ...file, directory: destination === "/home" ? "" : destination, directory_id: movedItem.directory_id ?? file.directory_id
+                            ...file,
+                            name: movedItem.name || file.name,
+                            directory: destination === "/home" ? "" : destination,
+                            directory_id: movedItem.directory_id ?? file.directory_id,
                         } : file));
                     } else if (movedItem.type === "folder" && source.path) {
                         const nextPath = movedItem.path || `${targetPath.replace(/\/$/, "")}/${source.name}`;
@@ -1908,10 +1936,10 @@ export default function DashboardPage({active = true} = {}) {
                     suppressClickRef.current = true;
                     moveDragRef.current = move.payload;
                     dragPreviewNodeRef.current = preview;
-                    if (!move.wasSelected) {
-                        setSelectedItems(new Set([move.item.key]));
-                        selectionAnchorRef.current = move.item.key;
-                    }
+                    // Keep the visual selection synchronized with the complete
+                    // immutable payload captured at pointer-down.
+                    setSelectedItems(new Set(move.payload.map((entry) => entry.key)));
+                    selectionAnchorRef.current = move.item.key;
                     setDraggingKeys(new Set(move.payload.map((entry) => entry.key)));
                 }
 

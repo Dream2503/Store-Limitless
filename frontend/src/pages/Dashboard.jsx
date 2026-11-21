@@ -2243,47 +2243,48 @@ export default function DashboardPage({active = true} = {}) {
 
                 if (!event.ctrlKey && !event.metaKey) {
                     const results = selectableItems;
+
                     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                    if (!results.length) return;
-                    event.preventDefault();
-
-                    const selectedIndex = results.findIndex((item) => selectedItems.has(item.key));
-                    const nextIndex = selectedIndex < 0
-                        ? (event.key === "ArrowDown" ? 0 : results.length - 1)
-                        : Math.max(0, Math.min(results.length - 1, selectedIndex + (event.key === "ArrowDown" ? 1 : -1)));
-                    const nextItem = results[nextIndex];
-                    if (!nextItem) return;
-
-                    setSelectedItems(new Set([nextItem.key]));
-                    selectionAnchorRef.current = nextItem.key;
-                    const node = selectionSurfaceRef.current
-                        ? Array.from(selectionSurfaceRef.current.querySelectorAll("[data-selection-id]"))
-                            .find((element) => element.getAttribute("data-selection-id") === nextItem.key)
-                        : null;
-                    node?.scrollIntoView({block: "nearest", inline: "nearest", behavior: "auto"});
-                    return;
-                }
-
-                if (event.key === "Enter") {
-                    const selected = results.filter((item) => selectedItems.has(item.key));
-                    if (event.altKey && selected.length > 1) {
+                        if (!results.length) return;
                         event.preventDefault();
-                        setDetailsTarget(null);
-                        setDetailsSelection(selected);
+
+                        const selectedIndex = results.findIndex((item) => selectedItems.has(item.key));
+                        const nextIndex = selectedIndex < 0
+                            ? (event.key === "ArrowDown" ? 0 : results.length - 1)
+                            : Math.max(0, Math.min(results.length - 1, selectedIndex + (event.key === "ArrowDown" ? 1 : -1)));
+                        const nextItem = results[nextIndex];
+                        if (!nextItem) return;
+
+                        setSelectedItems(new Set([nextItem.key]));
+                        selectionAnchorRef.current = nextItem.key;
+                        const node = selectionSurfaceRef.current
+                            ? Array.from(selectionSurfaceRef.current.querySelectorAll("[data-selection-id]"))
+                                .find((element) => element.getAttribute("data-selection-id") === nextItem.key)
+                            : null;
+                        node?.scrollIntoView({block: "nearest", inline: "nearest", behavior: "auto"});
                         return;
                     }
 
-                    const targetItem = selected.length === 1 ? selected[0] : selected.length === 0 ? results[0] : null;
-                    if (!targetItem) return;
+                    if (event.key === "Enter") {
+                        const selected = results.filter((item) => selectedItems.has(item.key));
+                        if (event.altKey && selected.length > 1) {
+                            event.preventDefault();
+                            setDetailsTarget(null);
+                            setDetailsSelection(selected);
+                            return;
+                        }
 
-                    event.preventDefault();
-                    if (event.altKey) {
-                        setDetailsSelection(null);
-                        setDetailsTarget(targetItem);
-                    } else if (activeTab !== "trash") {
-                        openSelectedItem(targetItem);
-                    }
-                    return;
+                        const targetItem = selected.length === 1 ? selected[0] : selected.length === 0 ? results[0] : null;
+                        if (!targetItem) return;
+
+                        event.preventDefault();
+                        if (event.altKey) {
+                            setDetailsSelection(null);
+                            setDetailsTarget(targetItem);
+                        } else if (activeTab !== "trash") {
+                            openSelectedItem(targetItem);
+                        }
+                        return;
                     }
                 }
             }

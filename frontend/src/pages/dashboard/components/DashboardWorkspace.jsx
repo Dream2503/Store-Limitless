@@ -76,6 +76,7 @@ export default function DashboardWorkspace(props) {
                         onChange={(event) => setSearchQuery(event.target.value)}
                         placeholder={isTrash ? "Search trash…" : "Search files…"}
                         aria-label="Search files"
+                        data-file-search-input="true"
                         className="h-8 w-full rounded-md border border-[#363636] bg-white/[0.026] pl-9 pr-3 text-sm text-[#fafafa] outline-none transition-colors placeholder:text-[#707070] focus:border-[#707070] focus:ring-2 focus:ring-[#4d4d4d]/50"
                     />
                 </div>

@@ -20,8 +20,28 @@ fail() {
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-if [[ -n "${1:-}" ]]; then
-    REPO_ROOT="$(cd -- "$1" && pwd)"
+DEPLOY_MODE="all"
+REPO_PATH=""
+
+case "${1:-}" in
+    frontend|all)
+        DEPLOY_MODE="$1"
+        REPO_PATH="${2:-}"
+        ;;
+    "")
+        ;;
+    *)
+        REPO_PATH="$1"
+        if [[ "${2:-}" == "frontend" || "${2:-}" == "all" ]]; then
+            DEPLOY_MODE="$2"
+        elif [[ -n "${2:-}" ]]; then
+            fail "Usage: ./build-vercel.sh [frontend|all] [repository-path] or ./build-vercel.sh [repository-path] [frontend|all]"
+        fi
+        ;;
+esac
+
+if [[ -n "$REPO_PATH" ]]; then
+    REPO_ROOT="$(cd -- "$REPO_PATH" && pwd)"
 elif [[ -f "$SCRIPT_DIR/frontend/package.json" ]]; then
     REPO_ROOT="$SCRIPT_DIR"
 elif [[ -f "$PWD/frontend/package.json" ]]; then
@@ -29,8 +49,9 @@ elif [[ -f "$PWD/frontend/package.json" ]]; then
 else
     cat >&2 <<'MESSAGE'
 Could not find the StoreLimitless repository (expected frontend/package.json).
-Place build-vercel.sh in the repository root and run ./build-vercel.sh, or pass
-an explicit repository path: ./build-vercel.sh /path/to/Store-Limitless
+Place build-vercel.sh in the repository root and run ./build-vercel.sh,
+or run ./build-vercel.sh frontend to deploy only the frontend.
+You can also pass an explicit repository path: ./build-vercel.sh /path/to/Store-Limitless
 MESSAGE
     exit 1
 fi
@@ -168,12 +189,14 @@ upload_release_assets() {
 [[ -f "$FRONTEND_DIR/package.json" ]] || fail "frontend/package.json was not found under $REPO_ROOT"
 [[ -f "$FRONTEND_DIR/package-lock.json" ]] || fail "frontend/package-lock.json is required for a reproducible frontend install"
 [[ -f "$FRONTEND_DIR/vercel.json" ]] || fail "frontend/vercel.json was not found; expected the StoreLimitless Vite frontend"
-[[ -f "$BACKEND_DIR/package.json" ]] || fail "backend/storelimitlessbackend/package.json was not found"
-[[ -f "$BACKEND_DIR/package-lock.json" ]] || fail "backend/storelimitlessbackend/package-lock.json is required for a reproducible API proxy install"
-[[ -f "$BACKEND_DIR/vercel.json" ]] || fail "backend/storelimitlessbackend/vercel.json was not found"
+if [[ "$DEPLOY_MODE" != "frontend" ]]; then
+    [[ -f "$BACKEND_DIR/package.json" ]] || fail "backend/storelimitlessbackend/package.json was not found"
+    [[ -f "$BACKEND_DIR/package-lock.json" ]] || fail "backend/storelimitlessbackend/package-lock.json is required for a reproducible API proxy install"
+    [[ -f "$BACKEND_DIR/vercel.json" ]] || fail "backend/storelimitlessbackend/vercel.json was not found"
 
-# Check all four binaries and GitHub authentication before spending time deploying.
-validate_release_assets
+    # Full deployments also publish the four release binaries.
+    validate_release_assets
+fi
 
 for tool in node npm git; do
     command -v "$tool" >/dev/null 2>&1 || fail "Required tool '$tool' is not installed or not on PATH"
@@ -407,30 +430,34 @@ if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     done
 fi
 
-# Link each project from its own app directory. This prevents the Vercel CLI
-# from using the frontend project's ID while building or deploying the API proxy.
-ensure_project_link "$BACKEND_DIR" "$BACKEND_PROJECT_JSON" "$BACKEND_PROJECT" "API proxy"
+# Link only the projects selected for this deployment. Each app keeps its own
+# Vercel context so the CLI cannot accidentally deploy using the other app's ID.
+if [[ "$DEPLOY_MODE" != "frontend" ]]; then
+    ensure_project_link "$BACKEND_DIR" "$BACKEND_PROJECT_JSON" "$BACKEND_PROJECT" "API proxy"
+fi
 ensure_project_link "$FRONTEND_DIR" "$FRONTEND_PROJECT_JSON" "$FRONTEND_PROJECT" "frontend"
 
 log "Installing locked frontend dependencies"
 (cd "$FRONTEND_DIR" && npm ci)
 
-pull_production_environment "$BACKEND_DIR" "$BACKEND_ENV_FILE" "API proxy"
+if [[ "$DEPLOY_MODE" != "frontend" ]]; then
+    pull_production_environment "$BACKEND_DIR" "$BACKEND_ENV_FILE" "API proxy"
+
+    require_backend_env_value() {
+        local variable_name="$1"
+        if ! grep -Eq "^${variable_name}=.+$" "$BACKEND_ENV_FILE"; then
+            fail "The API proxy production environment is missing ${variable_name}. Add it to the '$BACKEND_PROJECT' Vercel project's Production environment, then rerun this script."
+        fi
+    }
+
+    require_backend_env_value "UPSTASH_REDIS_REST_URL"
+    require_backend_env_value "UPSTASH_REDIS_REST_TOKEN"
+    require_backend_env_value "STORELIMITLESS_PROXY_TOKEN"
+fi
 pull_production_environment "$FRONTEND_DIR" "$FRONTEND_ENV_FILE" "frontend"
 
-require_backend_env_value() {
-    local variable_name="$1"
-    if ! grep -Eq "^${variable_name}=.+$" "$BACKEND_ENV_FILE"; then
-        fail "The API proxy production environment is missing ${variable_name}. Add it to the '$BACKEND_PROJECT' Vercel project's Production environment, then rerun this script."
-    fi
-}
-
-require_backend_env_value "UPSTASH_REDIS_REST_URL"
-require_backend_env_value "UPSTASH_REDIS_REST_TOKEN"
-require_backend_env_value "STORELIMITLESS_PROXY_TOKEN"
-
 # The API proxy is built remotely by Vercel during its source deployment.
-# This avoids local [SENSITIVE] placeholders for encrypted production secrets.
+# This avoids local placeholders for encrypted production secrets.
 
 log "Building the Vite frontend locally"
 # The browser continues using the stable proxy for metadata/control requests.
@@ -444,28 +471,41 @@ log "Building the Vite frontend locally"
 
 # Build and deploy through the monorepo root. Each project Root Directory is
 # repository-relative, so the CLI must not start inside the configured app path.
-# Deploy the API proxy first so /api/current-upstream exists before the new
-# frontend starts calling it for direct file uploads.
-write_api_vercelignore
-log "API upload excludes local data, releases, dependency trees, and build caches"
-deploy_project "$BACKEND_DIR" "$BACKEND_PROJECT" "API proxy" "source"
-BACKEND_DEPLOYMENT_URL="$DEPLOYMENT_URL_RESULT"
-# cdn-storelimitless.vercel.app is attached to the API proxy project; Vercel updates it on production deploy.
+# In a full deployment, publish the API proxy first so the frontend can use
+# the newly deployed /api/current-upstream endpoint. Frontend-only mode skips
+# every API proxy operation and deploys only the frontend project.
+if [[ "$DEPLOY_MODE" != "frontend" ]]; then
+    write_api_vercelignore
+    log "API upload excludes local data, releases, dependency trees, and build caches"
+    deploy_project "$BACKEND_DIR" "$BACKEND_PROJECT" "API proxy" "source"
+    BACKEND_DEPLOYMENT_URL="$DEPLOYMENT_URL_RESULT"
+    # cdn-storelimitless.vercel.app is attached to the API proxy project.
+fi
 
 write_frontend_vercelignore
 log "Frontend source upload excludes local data, releases, dependency trees, and build caches"
 deploy_project "$FRONTEND_DIR" "$FRONTEND_PROJECT" "frontend" "source"
 FRONTEND_DEPLOYMENT_URL="$DEPLOYMENT_URL_RESULT"
-# storelimitless.vercel.app is attached to the frontend project; Vercel updates it on production deploy.
+# storelimitless.vercel.app is attached to the frontend project.
 
 # Restore the user/repository .vercelignore before leaving the deployment flow.
 restore_vercelignore
 
-# Release binaries are built separately by ./build.sh 1 1. Only publish once
-# both production deployments have succeeded.
-upload_release_assets
+# Release binaries are built separately by ./build.sh 1 1. Only full deployments
+# publish them, and only after both production deployments have succeeded.
+if [[ "$DEPLOY_MODE" == "frontend" ]]; then
+    cat <<MESSAGE
 
-cat <<MESSAGE
+StoreLimitless frontend deployment completed:
+  Frontend: https://${FRONTEND_DOMAIN} ($FRONTEND_PROJECT)
+
+The API proxy was not deployed and no GitHub release assets were uploaded.
+No git commit or git push was performed.
+MESSAGE
+else
+    upload_release_assets
+
+    cat <<MESSAGE
 
 Both StoreLimitless Vercel deployments completed:
   Frontend:  https://${FRONTEND_DOMAIN}  ($FRONTEND_PROJECT)
@@ -477,3 +517,4 @@ GitHub release: https://github.com/Dream2503/Store-Limitless/releases/tag/$GITHU
 Uploaded: four Linux/Windows LOCAL/CLOUD executables.
 No git commit or git push was performed.
 MESSAGE
+fi

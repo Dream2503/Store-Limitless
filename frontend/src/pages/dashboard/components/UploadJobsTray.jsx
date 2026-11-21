@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from "react";
+import {createPortal} from "react-dom";
 import {useLocation, useNavigate} from "react-router-dom";
 import {API_URL, iconBtn, iconBtnDanger} from "../constants.js";
 import {formatFileSize, getToken} from "../utils.js";
@@ -1230,7 +1231,10 @@ export default function UploadJobsTray({
         }
     };
 
-    return (<>
+    // Render outside the cached dashboard stacking context. The dashboard remains
+    // mounted behind routes such as /clipboard, and its z-index would otherwise
+    // trap this tray beneath the clipboard page sticky header.
+    return createPortal((<>
         <style>{`
             .upload-tray-scrollbar { scrollbar-width: thin; scrollbar-color: #3b6955 transparent; overscroll-behavior: contain; }
             .upload-tray-scrollbar::-webkit-scrollbar { width: 5px; }
@@ -1334,5 +1338,5 @@ export default function UploadJobsTray({
                 onStart={startImport}
             />}
         </aside>
-    </>);
+    </>), document.body);
 }

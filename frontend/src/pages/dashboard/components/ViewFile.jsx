@@ -67,6 +67,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
     const clickTimerRef = useRef(null);
     const ignoreClickTimerRef = useRef(null);
     const lastTouchTapRef = useRef({side: "", time: 0});
+    const lastTouchPointerAtRef = useRef(0);
     const ignoreNextClickRef = useRef(false);
     const draggingRef = useRef(false);
     const restorePlaybackRef = useRef(null);
@@ -256,6 +257,9 @@ function VideoPlayer({file, streamUrl, active = true}) {
         const x = (event.clientX - bounds.left) / bounds.width;
         const side = x < 1 / 3 ? "left" : x > 2 / 3 ? "right" : "center";
         const now = event.timeStamp;
+        // Mobile browsers may synthesize a dblclick after the second touch.
+        // Keep its timestamp so that event cannot trigger desktop fullscreen.
+        lastTouchPointerAtRef.current = Date.now();
         ignoreNextClickRef.current = true;
         window.clearTimeout(ignoreClickTimerRef.current);
         ignoreClickTimerRef.current = window.setTimeout(() => { ignoreNextClickRef.current = false; }, 500);
@@ -293,6 +297,11 @@ function VideoPlayer({file, streamUrl, active = true}) {
     const handleVideoDoubleClick = useCallback(() => {
         window.clearTimeout(clickTimerRef.current);
         clickTimerRef.current = null;
+
+        // Double-tap seeking is handled by handleSurfacePointerUp on touch.
+        // Ignore the browser's follow-up dblclick so it does not also fullscreen.
+        if (Date.now() - lastTouchPointerAtRef.current < 800) return;
+
         void toggleFullscreen();
     }, [toggleFullscreen]);
 

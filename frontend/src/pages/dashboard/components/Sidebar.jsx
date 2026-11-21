@@ -2,7 +2,7 @@ import {NAV_ITEMS} from "../constants.js";
 import {formatFileSize} from "../utils.js";
 
 export default function Sidebar({activeTab, onTabSelect, onLogout, onUploadClick, onCreateFolderClick, onStorageClick, storageUsed}) {
-    return (<nav className="flex h-screen w-60 flex-col border-r border-[#2e2e2e] bg-[#171717]">
+    return (<nav className="flex h-[100dvh] max-h-[100dvh] w-60 min-h-0 flex-col border-r border-[#2e2e2e] bg-[#171717]">
         {/* Brand */}
         <div className="flex h-14 items-center gap-2.5 border-b border-[#2e2e2e] px-4">
             <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#3ecf8e]">
@@ -20,7 +20,7 @@ export default function Sidebar({activeTab, onTabSelect, onLogout, onUploadClick
             </div>
         </div>
 
-        <div className="flex flex-1 flex-col gap-4 p-3">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
             <div className="flex flex-col gap-2">
                 <button
                     type="button"
@@ -39,7 +39,7 @@ export default function Sidebar({activeTab, onTabSelect, onLogout, onUploadClick
                     <span>Create folder</span>
                 </button>
             </div>
-            <div className="flex flex-1 flex-col gap-0.5">
+            <div className="flex min-h-0 flex-1 flex-col gap-0.5">
                 {NAV_ITEMS.map(({id, icon, label, enabled}) => {
                     const isActive = activeTab === id;
                     return (<button

@@ -1,7 +1,7 @@
 import {useMemo} from "react";
 
-/** Search the already-loaded in-memory file cache without making network calls. */
-export default function useGlobalFileSearch(searchQuery, activeTab, files) {
+/** Search the already-loaded in-memory file and folder caches without network calls. */
+export default function useGlobalFileSearch(searchQuery, activeTab, files, folders) {
     const query = searchQuery.trim().toLocaleLowerCase();
     const searchResults = useMemo(() => {
         if (!query) return [];
@@ -16,5 +16,23 @@ export default function useGlobalFileSearch(searchQuery, activeTab, files) {
             }));
     }, [query, activeTab, files]);
 
-    return {searchResults, searchLoading: false, searchError: ""};
+    const folderSearchResults = useMemo(() => {
+        if (!query) return [];
+        return (Array.isArray(folders) ? folders : [])
+            .filter((folder) => {
+                if (!folder || typeof folder.path !== "string") return false;
+                if (activeTab === "trash" ? !folder.is_deleted : folder.is_deleted) return false;
+
+                const folderName = folder.path.split("/").filter(Boolean).at(-1) || folder.path;
+                return folderName.toLocaleLowerCase().includes(query);
+            })
+            .sort((left, right) => {
+                const leftName = left.path.split("/").filter(Boolean).at(-1) || left.path;
+                const rightName = right.path.split("/").filter(Boolean).at(-1) || right.path;
+                return leftName.localeCompare(rightName, undefined, {sensitivity: "base"}) || left.path.localeCompare(right.path);
+            })
+            .map((folder) => ({...folder, is_deleted: Boolean(folder.is_deleted)}));
+    }, [query, activeTab, folders]);
+
+    return {searchResults, folderSearchResults, searchLoading: false, searchError: ""};
 }

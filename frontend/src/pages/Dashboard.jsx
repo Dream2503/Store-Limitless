@@ -1291,19 +1291,23 @@ export default function DashboardPage({active = true} = {}) {
     const normalizeDirectoryPath = (path) => path || "/home";
 
     /**
-     * Remove selected descendants when an ancestor folder is also selected.
+     * Keep explicitly selected files in the move payload, even when their
+     * containing folder is selected too. Moving that folder and file together
+     * means the file is moved out to the requested destination as a separate
+     * selected item. Only nested selected folders are reduced to their
+     * top-level ancestor to avoid attempting to move the same folder tree twice.
      * @param {SelectableItem[]} items
      * @returns {SelectableItem[]}
      */
-    const reduceMoveItemsToTopLevel = (items) => items.filter((item) => !items.some((parent) => {
-        if (parent.type !== "folder" || parent.key === item.key) return false;
-        const parentPath = parent.path.replace(/\/$/, "");
-        if (item.type === "folder") {
-            return item.path === parentPath || item.path.startsWith(`${parentPath}/`);
-        }
-        const itemDirectory = normalizeDirectoryPath(item.directory || "").replace(/\/$/, "");
-        return itemDirectory === parentPath || itemDirectory.startsWith(`${parentPath}/`);
-    }));
+    const reduceMoveItemsToTopLevel = (items) => items.filter((item) => {
+        if (item.type !== "folder" || !item.path) return true;
+        const itemPath = item.path.replace(/\/$/, "");
+        return !items.some((parent) => {
+            if (parent.type !== "folder" || parent.key === item.key || !parent.path) return false;
+            const parentPath = parent.path.replace(/\/$/, "");
+            return itemPath === parentPath || itemPath.startsWith(`${parentPath}/`);
+        });
+    });
 
     /**
      * Validate that selected items can be moved to the target directory.

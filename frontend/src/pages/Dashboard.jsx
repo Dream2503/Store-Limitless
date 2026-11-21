@@ -2257,6 +2257,13 @@ export default function DashboardPage({active = true} = {}) {
 
                 if (event.key === "Enter") {
                     const selected = results.filter((item) => selectedItems.has(item.key));
+                    if (event.altKey && selected.length > 1) {
+                        event.preventDefault();
+                        setDetailsTarget(null);
+                        setDetailsSelection(selected);
+                        return;
+                    }
+
                     const targetItem = selected.length === 1 ? selected[0] : selected.length === 0 ? results[0] : null;
                     if (!targetItem) return;
 

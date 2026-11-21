@@ -1119,7 +1119,7 @@ export default function ViewFile({active = true} = {}) {
                     onClick={() => navigateToFileIndex(navigationIndex - 1)}
                     disabled={navigationIndex <= 0}
                     aria-label="Previous file"
-                    title={navigationIndex > 0 ? `Previous: ${navigationFiles[navigationIndex - 1]?.name || "file"}` : "First file in folder"}
+                    title={navigationIndex > 0 ? `Previous: ${navigationFiles[navigationIndex - 1]?.name || "file"} (←)` : "First file in folder"}
                     className="flex h-8 w-8 items-center justify-center rounded-md text-[#c5d0c8] transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                 >
                     <span className="material-symbols-outlined text-[20px]" aria-hidden="true">chevron_left</span>
@@ -1132,7 +1132,7 @@ export default function ViewFile({active = true} = {}) {
                     onClick={() => navigateToFileIndex(navigationIndex + 1)}
                     disabled={navigationIndex >= navigationFiles.length - 1}
                     aria-label="Next file"
-                    title={navigationIndex < navigationFiles.length - 1 ? `Next: ${navigationFiles[navigationIndex + 1]?.name || "file"}` : "Last file in folder"}
+                    title={navigationIndex < navigationFiles.length - 1 ? `Next: ${navigationFiles[navigationIndex + 1]?.name || "file"} (→)` : "Last file in folder"}
                     className="flex h-8 w-8 items-center justify-center rounded-md text-[#c5d0c8] transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                 >
                     <span className="material-symbols-outlined text-[20px]" aria-hidden="true">chevron_right</span>

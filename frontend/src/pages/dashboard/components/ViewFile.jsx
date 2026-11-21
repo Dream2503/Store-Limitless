@@ -683,6 +683,32 @@ export default function ViewFile({active = true} = {}) {
             },
         });
     };
+
+    // Folder navigation takes priority over media-player arrow shortcuts.
+    // Capture the event before it reaches the video player's seek handler.
+    useEffect(() => {
+        if (!active || !canNavigateFiles) return undefined;
+
+        const handleFolderArrowKeys = (event) => {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+
+            const target = event.target;
+            if (target instanceof HTMLElement && (
+                target.isContentEditable
+                || target.closest("input, textarea, select, [contenteditable='true']")
+            )) return;
+
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation();
+
+            navigateToFileIndex(navigationIndex + (event.key === "ArrowRight" ? 1 : -1));
+        };
+
+        document.addEventListener("keydown", handleFolderArrowKeys, true);
+        return () => document.removeEventListener("keydown", handleFolderArrowKeys, true);
+    }, [active, canNavigateFiles, navigationIndex, navigateToFileIndex]);
     const [publicFile, setPublicFile] = useState(null);
     const [publicFileError, setPublicFileError] = useState("");
     const [privateFileMetadata, setPrivateFileMetadata] = useState(null);

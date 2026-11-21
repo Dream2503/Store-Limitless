@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
 import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
-import {endAuthSession, getFileKind, getToken} from "../utils.js";
+import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
 import {API_URL} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
@@ -826,6 +826,12 @@ export default function ViewFile({active = true} = {}) {
         ? navigationFiles.findIndex((entry) => String(entry.id) === String(fileId))
         : -1;
     const canNavigateFiles = Boolean(fileNavigation && navigationIndex >= 0 && navigationFiles.length > 1);
+    const canReturnToFolder = Boolean(fileNavigation && typeof fileNavigation.directory === "string");
+
+    const navigateToFolder = () => {
+        if (!canReturnToFolder) return;
+        navigate(folderPathToRoute(fileNavigation.directory), {replace: true});
+    };
 
     const navigateToFileIndex = (nextIndex) => {
         if (!canNavigateFiles || nextIndex < 0 || nextIndex >= navigationFiles.length) return;
@@ -1264,7 +1270,17 @@ export default function ViewFile({active = true} = {}) {
                      visibility: active ? "visible" : "hidden",
                      pointerEvents: active ? "auto" : "none",
                  }}>
-        <header className="relative z-30 flex min-h-14 shrink-0 items-center gap-3 border-b border-[#243229] bg-[#0b0f0c] px-4 py-2.5 sm:px-5">
+        <header className="relative z-30 flex min-h-14 shrink-0 items-center gap-2 border-b border-[#243229] bg-[#0b0f0c] px-3 py-2.5 sm:gap-3 sm:px-5">
+            {canReturnToFolder && <button
+                type="button"
+                onClick={navigateToFolder}
+                aria-label="Back to folder"
+                title="Back to folder"
+                className="flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-[#344239] px-2 text-xs font-medium text-[#c5d0c8] transition-colors hover:border-[#3ecf8e]/50 hover:bg-white/5 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]"
+            >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span>
+                <span className="hidden sm:inline">Folder</span>
+            </button>}
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#3ecf8e]/20 bg-[#3ecf8e]/10 text-[#3ecf8e]">
                 <span className="material-symbols-outlined text-[19px]"
                       aria-hidden="true">{kind === "pdf" ? "picture_as_pdf" : kind === "image" ? "image" : kind === "text" ? "code" : kind === "markdown" ? "article" : kind === "audio" ? "audio_file" : "movie"}</span>

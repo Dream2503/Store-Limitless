@@ -72,6 +72,10 @@ function VideoPlayer({file, streamUrl, active = true}) {
     const longPressActiveRef = useRef(false);
     const longPressOriginalRateRef = useRef(null);
     const longPressPointerIdRef = useRef(null);
+    const spaceHoldTimerRef = useRef(null);
+    const spaceKeyDownRef = useRef(false);
+    const spaceHoldActiveRef = useRef(false);
+    const spaceHoldOriginalRateRef = useRef(null);
     const ignoreNextClickRef = useRef(false);
     const draggingRef = useRef(false);
     const restorePlaybackRef = useRef(null);
@@ -271,8 +275,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
     }, []);
 
     const handleSurfacePointerDown = useCallback((event) => {
-        if (event.pointerType !== "touch" && event.pointerType !== "mouse") return;
-        if (event.pointerType === "mouse" && event.button !== 0) return;
+        if (event.pointerType !== "touch") return;
 
         window.clearTimeout(longPressTimerRef.current);
         longPressActiveRef.current = false;
@@ -416,6 +419,26 @@ function VideoPlayer({file, streamUrl, active = true}) {
         return next ? seekTo(next.startTime) : false;
     }, [seekTo]);
 
+    const finishSpacebarHold = useCallback((toggleQuickPress = false) => {
+        if (!spaceKeyDownRef.current) return;
+
+        spaceKeyDownRef.current = false;
+        window.clearTimeout(spaceHoldTimerRef.current);
+        spaceHoldTimerRef.current = null;
+
+        if (spaceHoldActiveRef.current) {
+            const video = videoRef.current;
+            const originalRate = spaceHoldOriginalRateRef.current;
+            if (video && Number.isFinite(originalRate)) video.playbackRate = originalRate;
+            spaceHoldActiveRef.current = false;
+            spaceHoldOriginalRateRef.current = null;
+            setHoldSpeedActive(false);
+        } else if (toggleQuickPress && active) {
+            // A quick Space press keeps its familiar play/pause behavior.
+            togglePlayback();
+        }
+    }, [active, togglePlayback]);
+
     const handleKeyboardShortcut = useCallback((event) => {
         if (!active) return;
         const target = event.target;
@@ -474,7 +497,29 @@ function VideoPlayer({file, streamUrl, active = true}) {
             return;
         }
         if ((key === " " || event.code === "Space") && target?.closest?.("button")) return;
-        if (key === " " || event.code === "Space" || lower === "k") { event.preventDefault(); togglePlayback(); return; }
+        if (key === " " || event.code === "Space") {
+            event.preventDefault();
+            if (!spaceKeyDownRef.current) {
+                spaceKeyDownRef.current = true;
+                window.clearTimeout(spaceHoldTimerRef.current);
+                spaceHoldTimerRef.current = window.setTimeout(() => {
+                    const currentVideo = videoRef.current;
+                    if (!currentVideo || currentVideo.paused || currentVideo.ended) {
+                        spaceHoldTimerRef.current = null;
+                        return;
+                    }
+
+                    spaceHoldOriginalRateRef.current = currentVideo.playbackRate;
+                    spaceHoldActiveRef.current = true;
+                    currentVideo.playbackRate = 2;
+                    setHoldSpeedActive(true);
+                    revealControls();
+                    spaceHoldTimerRef.current = null;
+                }, 500);
+            }
+            return;
+        }
+        if (lower === "k") { event.preventDefault(); togglePlayback(); return; }
         if (lower === "j") { event.preventDefault(); seekBy(-10); return; }
         if (lower === "l") { event.preventDefault(); seekBy(10); return; }
         if (key === "ArrowLeft") { event.preventDefault(); seekBy(-5); return; }
@@ -504,6 +549,24 @@ function VideoPlayer({file, streamUrl, active = true}) {
         active, revealControls, seekBy, seekTo, showShortcuts, showCenterFeedback,
         textTracks.length, toggleCaptions, toggleFullscreen, toggleMute,
     ]);
+
+    useEffect(() => {
+        const handleSpacebarKeyUp = (event) => {
+            if (event.code !== "Space" && event.key !== " ") return;
+            if (!spaceKeyDownRef.current) return;
+            event.preventDefault();
+            finishSpacebarHold(true);
+        };
+        const handleWindowBlur = () => finishSpacebarHold(false);
+
+        window.addEventListener("keyup", handleSpacebarKeyUp);
+        window.addEventListener("blur", handleWindowBlur);
+        return () => {
+            window.removeEventListener("keyup", handleSpacebarKeyUp);
+            window.removeEventListener("blur", handleWindowBlur);
+            finishSpacebarHold(false);
+        };
+    }, [finishSpacebarHold]);
 
     useEffect(() => {
         window.addEventListener("keydown", handleKeyboardShortcut);
@@ -564,6 +627,16 @@ function VideoPlayer({file, streamUrl, active = true}) {
             window.clearTimeout(clickTimerRef.current);
             window.clearTimeout(ignoreClickTimerRef.current);
             window.clearTimeout(longPressTimerRef.current);
+            window.clearTimeout(spaceHoldTimerRef.current);
+            if (spaceHoldActiveRef.current && videoRef.current && Number.isFinite(spaceHoldOriginalRateRef.current)) {
+                videoRef.current.playbackRate = spaceHoldOriginalRateRef.current;
+            }
+            if (longPressActiveRef.current && videoRef.current && Number.isFinite(longPressOriginalRateRef.current)) {
+                videoRef.current.playbackRate = longPressOriginalRateRef.current;
+            }
+            spaceHoldActiveRef.current = false;
+            spaceKeyDownRef.current = false;
+            longPressActiveRef.current = false;
         };
     }, []);
 
@@ -649,7 +722,9 @@ function VideoPlayer({file, streamUrl, active = true}) {
                 onVolumeChange={(event) => { setVolume(event.currentTarget.volume); setMuted(event.currentTarget.muted); }}
                 onRateChange={(event) => {
                     // The temporary 2× hold must not overwrite the user's saved speed.
-                    if (!longPressActiveRef.current) setPlaybackRate(event.currentTarget.playbackRate);
+                    if (!longPressActiveRef.current && !spaceHoldActiveRef.current) {
+                        setPlaybackRate(event.currentTarget.playbackRate);
+                    }
                 }}
             />
 

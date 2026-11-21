@@ -654,6 +654,35 @@ export default function ViewFile({active = true} = {}) {
     const fileId = isNumericFileId ? routeId : null;
     // Keep legacy query-token links and support signed /view/{token} plus compact /s/{share_id} links.
     const publicToken = searchParams.get("public_token") || (!isNumericFileId ? routeId : null);
+
+    // File navigation is supplied only when an authenticated dashboard file
+    // was opened from a folder. Public share routes deliberately never receive
+    // or expose this context.
+    const fileNavigation = !publicToken && location.state?.fileNavigation?.version === 1
+        ? location.state.fileNavigation
+        : null;
+    const navigationFiles = Array.isArray(fileNavigation?.files)
+        ? fileNavigation.files.filter((entry) => entry && entry.id !== undefined && entry.id !== null)
+        : [];
+    const navigationIndex = fileId
+        ? navigationFiles.findIndex((entry) => String(entry.id) === String(fileId))
+        : -1;
+    const canNavigateFiles = Boolean(fileNavigation && navigationIndex >= 0 && navigationFiles.length > 1);
+
+    const navigateToFileIndex = (nextIndex) => {
+        if (!canNavigateFiles || nextIndex < 0 || nextIndex >= navigationFiles.length) return;
+        const nextFile = navigationFiles[nextIndex];
+        if (!nextFile?.id) return;
+
+        navigate(`/view/${encodeURIComponent(String(nextFile.id))}`, {
+            state: {
+                fileNavigation: {
+                    ...fileNavigation,
+                    currentIndex: nextIndex,
+                },
+            },
+        });
+    };
     const [publicFile, setPublicFile] = useState(null);
     const [publicFileError, setPublicFileError] = useState("");
     const [privateFileMetadata, setPrivateFileMetadata] = useState(null);
@@ -1057,6 +1086,32 @@ export default function ViewFile({active = true} = {}) {
                       aria-hidden="true">{kind === "pdf" ? "picture_as_pdf" : kind === "image" ? "image" : kind === "text" ? "code" : kind === "markdown" ? "article" : kind === "audio" ? "audio_file" : "movie"}</span>
             </div>
             <h1 className="min-w-0 flex-1 whitespace-normal break-words text-sm font-medium leading-5 [overflow-wrap:anywhere] lg:truncate" title={name}>{name}</h1>
+
+            {canNavigateFiles && <div className="flex shrink-0 items-center gap-1 rounded-lg border border-[#344239] bg-[#111813] px-1" aria-label="Folder file navigation">
+                <button
+                    type="button"
+                    onClick={() => navigateToFileIndex(navigationIndex - 1)}
+                    disabled={navigationIndex <= 0}
+                    aria-label="Previous file"
+                    title={navigationIndex > 0 ? `Previous: ${navigationFiles[navigationIndex - 1]?.name || "file"}` : "First file in folder"}
+                    className="flex h-8 w-8 items-center justify-center rounded-md text-[#c5d0c8] transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                    <span className="material-symbols-outlined text-[20px]" aria-hidden="true">chevron_left</span>
+                </button>
+                <span className="min-w-[42px] text-center text-[11px] tabular-nums text-[#9ba99f]" aria-live="polite">
+                    {navigationIndex + 1} / {navigationFiles.length}
+                </span>
+                <button
+                    type="button"
+                    onClick={() => navigateToFileIndex(navigationIndex + 1)}
+                    disabled={navigationIndex >= navigationFiles.length - 1}
+                    aria-label="Next file"
+                    title={navigationIndex < navigationFiles.length - 1 ? `Next: ${navigationFiles[navigationIndex + 1]?.name || "file"}` : "Last file in folder"}
+                    className="flex h-8 w-8 items-center justify-center rounded-md text-[#c5d0c8] transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                    <span className="material-symbols-outlined text-[20px]" aria-hidden="true">chevron_right</span>
+                </button>
+            </div>}
 
             <div className="hidden shrink-0 items-center gap-2 lg:flex">
                 {previewActions?.saveError && <span role="alert" className="max-w-56 truncate text-xs text-[#ff7278]" title={previewActions.saveError}>{previewActions.saveError}</span>}

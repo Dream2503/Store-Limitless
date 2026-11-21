@@ -295,7 +295,38 @@ export default function DashboardPage({active = true} = {}) {
             console.warn("Could not preserve dashboard selection:", error);
         }
 
-        navigate(`/view/${file.id}`);
+        // Capture every active file in the same directory, using the exact
+        // case-insensitive filename order already shown by the dashboard.
+        // Keep the route state small: the viewer only needs IDs and display names.
+        const fileDirectory = typeof file.directory === "string" ? file.directory : currentFolder;
+        const navigationFiles = files
+            .filter((candidate) => {
+                if (!candidate || candidate.is_deleted || candidate.name === ".__folder__") return false;
+                if (candidate.id === undefined || candidate.id === null) return false;
+
+                if (file.directory_id !== undefined && file.directory_id !== null) {
+                    return String(candidate.directory_id) === String(file.directory_id);
+                }
+                return (candidate.directory || "") === fileDirectory;
+            })
+            .sort((left, right) => compareCaseInsensitive(left.name, right.name))
+            .map((candidate) => ({
+                id: String(candidate.id),
+                name: String(candidate.name || ""),
+            }));
+        const currentNavigationIndex = navigationFiles.findIndex((entry) => entry.id === String(file.id));
+        const fileNavigation = currentNavigationIndex >= 0 && navigationFiles.length > 1
+            ? {
+                version: 1,
+                directory: fileDirectory || "/home",
+                files: navigationFiles,
+                currentIndex: currentNavigationIndex,
+            }
+            : null;
+
+        navigate(`/view/${encodeURIComponent(String(file.id))}`, {
+            state: fileNavigation ? {fileNavigation} : null,
+        });
     };
 
 

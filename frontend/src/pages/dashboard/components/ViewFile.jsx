@@ -1087,7 +1087,7 @@ export default function ViewFile({active = true} = {}) {
             </div>
             <h1 className="min-w-0 flex-1 whitespace-normal break-words text-sm font-medium leading-5 [overflow-wrap:anywhere] lg:truncate" title={name}>{name}</h1>
 
-            {canNavigateFiles && <div className="flex shrink-0 items-center gap-1 rounded-lg border border-[#344239] bg-[#111813] px-1" aria-label="Folder file navigation">
+            {canNavigateFiles && <div role="group" aria-label="Folder file navigation" className="flex shrink-0 items-center gap-1 rounded-lg border border-[#344239] bg-[#111813] px-1">
                 <button
                     type="button"
                     onClick={() => navigateToFileIndex(navigationIndex - 1)}

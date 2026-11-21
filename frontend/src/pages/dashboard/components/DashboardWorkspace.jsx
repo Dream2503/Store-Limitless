@@ -74,8 +74,8 @@ export default function DashboardWorkspace(props) {
                         type="text"
                         value={searchQuery}
                         onChange={(event) => setSearchQuery(event.target.value)}
-                        placeholder={isTrash ? "Search trash…" : "Search files…"}
-                        aria-label="Search files"
+                        placeholder={isTrash ? "Search trash…" : "Search files and folders…"}
+                        aria-label={isTrash ? "Search trash" : "Search files and folders"}
                         data-file-search-input="true"
                         className="h-8 w-full rounded-md border border-[#363636] bg-white/[0.026] pl-9 pr-3 text-sm text-[#fafafa] outline-none transition-colors placeholder:text-[#707070] focus:border-[#707070] focus:ring-2 focus:ring-[#4d4d4d]/50"
                     />
@@ -264,7 +264,7 @@ export default function DashboardWorkspace(props) {
                                 {isTrash ? "auto_delete" : "cloud_off"}
                             </span>
                         <p className="text-sm font-medium text-[#fafafa]">
-                            {isTrash ? "Trash is empty" : searchQuery ? "No matching files" : "No files yet"}
+                            {isTrash ? "Trash is empty" : searchQuery ? "No matching files or folders" : "No files yet"}
                         </p>
                     </div>) : (filteredFiles.length > 0 && (<div>
                         <h3 className="mb-3 flex items-center gap-2 text-sm font-medium text-[#b4b4b4]">

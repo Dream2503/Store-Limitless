@@ -154,7 +154,7 @@ export default function DashboardPage({active = true} = {}) {
             window.cancelAnimationFrame(frame);
         };
     }, [active, fetchFiles]);
-    const {searchResults, searchLoading, searchError} = useGlobalFileSearch(searchQuery, activeTab, files);
+    const {searchResults, folderSearchResults, searchLoading, searchError} = useGlobalFileSearch(searchQuery, activeTab, files, folders);
     const {
         uploadJobs,
         dismissUploadJob,
@@ -1259,9 +1259,9 @@ export default function DashboardPage({active = true} = {}) {
     }, [visibleFiles, searchResults, isSearching]);
 
     const filteredFolders = useMemo(() => {
-        if (isSearching) return [];
+        if (isSearching) return folderSearchResults;
         return visibleFolders;
-    }, [visibleFolders, isSearching]);
+    }, [visibleFolders, folderSearchResults, isSearching]);
 
     const selectableItems = useMemo(() => [...filteredFolders.map((folder) => ({
         key: `folder:${folder.id}`,
@@ -2229,12 +2229,21 @@ export default function DashboardPage({active = true} = {}) {
             const isSearchInput = target instanceof HTMLElement
                 && Boolean(target.closest("[data-file-search-input]"));
 
-            // Search results are navigable without leaving the search field.
-            // Previously the generic input guard below swallowed every shortcut
-            // while the user was typing, making Enter and the arrow keys appear broken.
-            if (isSearchInput && searchQuery.trim() && !event.ctrlKey && !event.metaKey) {
-                const results = selectableItems.filter((item) => item.type === "file");
-                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            // Search shortcuts must run before the generic input guard below.
+            // Ctrl+A selects matching files and folders rather than selecting the
+            // text in the search field.
+            if (isSearchInput && searchQuery.trim()) {
+                if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "a") {
+                    event.preventDefault();
+                    const resultKeys = selectableItems.map((item) => item.key);
+                    setSelectedItems(new Set(resultKeys));
+                    selectionAnchorRef.current = resultKeys[0] || null;
+                    return;
+                }
+
+                if (!event.ctrlKey && !event.metaKey) {
+                    const results = selectableItems;
+                    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                     if (!results.length) return;
                     event.preventDefault();
 
@@ -2275,6 +2284,7 @@ export default function DashboardPage({active = true} = {}) {
                         openSelectedItem(targetItem);
                     }
                     return;
+                    }
                 }
             }
 

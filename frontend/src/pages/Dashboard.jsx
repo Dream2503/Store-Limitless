@@ -2226,6 +2226,51 @@ export default function DashboardPage({active = true} = {}) {
             }
 
             const target = event.target;
+            const isSearchInput = target instanceof HTMLElement
+                && Boolean(target.closest("[data-file-search-input]"));
+
+            // Search results are navigable without leaving the search field.
+            // Previously the generic input guard below swallowed every shortcut
+            // while the user was typing, making Enter and the arrow keys appear broken.
+            if (isSearchInput && searchQuery.trim() && !event.ctrlKey && !event.metaKey) {
+                const results = selectableItems.filter((item) => item.type === "file");
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    if (!results.length) return;
+                    event.preventDefault();
+
+                    const selectedIndex = results.findIndex((item) => selectedItems.has(item.key));
+                    const nextIndex = selectedIndex < 0
+                        ? (event.key === "ArrowDown" ? 0 : results.length - 1)
+                        : Math.max(0, Math.min(results.length - 1, selectedIndex + (event.key === "ArrowDown" ? 1 : -1)));
+                    const nextItem = results[nextIndex];
+                    if (!nextItem) return;
+
+                    setSelectedItems(new Set([nextItem.key]));
+                    selectionAnchorRef.current = nextItem.key;
+                    const node = selectionSurfaceRef.current
+                        ? Array.from(selectionSurfaceRef.current.querySelectorAll("[data-selection-id]"))
+                            .find((element) => element.getAttribute("data-selection-id") === nextItem.key)
+                        : null;
+                    node?.scrollIntoView({block: "nearest", inline: "nearest", behavior: "auto"});
+                    return;
+                }
+
+                if (event.key === "Enter") {
+                    const selected = results.filter((item) => selectedItems.has(item.key));
+                    const targetItem = selected.length === 1 ? selected[0] : selected.length === 0 ? results[0] : null;
+                    if (!targetItem) return;
+
+                    event.preventDefault();
+                    if (event.altKey) {
+                        setDetailsSelection(null);
+                        setDetailsTarget(targetItem);
+                    } else if (activeTab !== "trash") {
+                        openSelectedItem(targetItem);
+                    }
+                    return;
+                }
+            }
+
             if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select, [contenteditable='true']"))) return;
 
             // Alt+Enter opens details for the current selection, including a multi-selection.

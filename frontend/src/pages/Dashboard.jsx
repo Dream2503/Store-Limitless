@@ -2229,18 +2229,11 @@ export default function DashboardPage({active = true} = {}) {
             const isSearchInput = target instanceof HTMLElement
                 && Boolean(target.closest("[data-file-search-input]"));
 
-            // Search shortcuts must run before the generic input guard below.
-            // Ctrl+A selects matching files and folders rather than selecting the
-            // text in the search field.
+            // Keep search navigation shortcuts scoped to the search input.
+            // Ctrl+A is intentionally left to the browser here, so it selects the
+            // query text. Outside the input, the dashboard-level Ctrl+A below
+            // selects all visible files and folders.
             if (isSearchInput && searchQuery.trim()) {
-                if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "a") {
-                    event.preventDefault();
-                    const resultKeys = selectableItems.map((item) => item.key);
-                    setSelectedItems(new Set(resultKeys));
-                    selectionAnchorRef.current = resultKeys[0] || null;
-                    return;
-                }
-
                 if (!event.ctrlKey && !event.metaKey) {
                     const results = selectableItems;
 

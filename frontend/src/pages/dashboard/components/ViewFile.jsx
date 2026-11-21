@@ -68,6 +68,10 @@ function VideoPlayer({file, streamUrl, active = true}) {
     const ignoreClickTimerRef = useRef(null);
     const lastTouchTapRef = useRef({side: "", time: 0});
     const lastTouchPointerAtRef = useRef(0);
+    const longPressTimerRef = useRef(null);
+    const longPressActiveRef = useRef(false);
+    const longPressOriginalRateRef = useRef(null);
+    const longPressPointerIdRef = useRef(null);
     const ignoreNextClickRef = useRef(false);
     const draggingRef = useRef(false);
     const restorePlaybackRef = useRef(null);
@@ -108,6 +112,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
     const [hoverProgress, setHoverProgress] = useState({x: 0, time: 0, visible: false});
     const [centerFeedback, setCenterFeedback] = useState(null);
     const [seekFeedback, setSeekFeedback] = useState(null);
+    const [holdSpeedActive, setHoldSpeedActive] = useState(false);
     const [activeSource, setActiveSource] = useState(streamUrl);
 
     const formatTime = (value) => {
@@ -248,7 +253,65 @@ function VideoPlayer({file, streamUrl, active = true}) {
         }
     }, [muted, playbackRate, updateBuffered, updateTrackState, volume]);
 
+    const restoreLongPressSpeed = useCallback(() => {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+
+        const wasActive = longPressActiveRef.current;
+        if (wasActive) {
+            const video = videoRef.current;
+            const originalRate = longPressOriginalRateRef.current;
+            if (video && Number.isFinite(originalRate)) video.playbackRate = originalRate;
+            longPressActiveRef.current = false;
+            longPressOriginalRateRef.current = null;
+            setHoldSpeedActive(false);
+        }
+        longPressPointerIdRef.current = null;
+        return wasActive;
+    }, []);
+
+    const handleSurfacePointerDown = useCallback((event) => {
+        if (event.pointerType !== "touch" && event.pointerType !== "mouse") return;
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+
+        window.clearTimeout(longPressTimerRef.current);
+        longPressActiveRef.current = false;
+        longPressOriginalRateRef.current = null;
+        longPressPointerIdRef.current = event.pointerId;
+
+        longPressTimerRef.current = window.setTimeout(() => {
+            const video = videoRef.current;
+            if (!video || video.paused || video.ended) {
+                longPressPointerIdRef.current = null;
+                longPressTimerRef.current = null;
+                return;
+            }
+
+            longPressOriginalRateRef.current = video.playbackRate;
+            longPressActiveRef.current = true;
+            video.playbackRate = 2;
+            setHoldSpeedActive(true);
+            revealControls();
+            longPressTimerRef.current = null;
+        }, 500);
+    }, [revealControls]);
+
+    // A release outside the video surface must still cancel the temporary speed.
+    useEffect(() => {
+        const handleGlobalPointerEnd = (event) => {
+            if (event.pointerId !== longPressPointerIdRef.current) return;
+            restoreLongPressSpeed();
+        };
+        window.addEventListener("pointerup", handleGlobalPointerEnd);
+        window.addEventListener("pointercancel", handleGlobalPointerEnd);
+        return () => {
+            window.removeEventListener("pointerup", handleGlobalPointerEnd);
+            window.removeEventListener("pointercancel", handleGlobalPointerEnd);
+        };
+    }, [restoreLongPressSpeed]);
+
     const handleSurfacePointerUp = useCallback((event) => {
+        const longPressed = restoreLongPressSpeed();
         if (event.pointerType !== "touch") return;
         const video = videoRef.current;
         if (!video) return;
@@ -264,6 +327,10 @@ function VideoPlayer({file, streamUrl, active = true}) {
         window.clearTimeout(ignoreClickTimerRef.current);
         ignoreClickTimerRef.current = window.setTimeout(() => { ignoreNextClickRef.current = false; }, 500);
         revealControls();
+        if (longPressed) {
+            lastTouchTapRef.current = {side: "", time: 0};
+            return;
+        }
         if (side === "center") {
             // A center tap only reveals the controls. Playback is changed using
             // the explicit Play/Pause button, not by tapping the video surface.
@@ -275,7 +342,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
             seekBy(side === "right" ? 10 : -10);
             lastTouchTapRef.current = {side: "", time: 0};
         } else lastTouchTapRef.current = {side, time: now};
-    }, [revealControls, seekBy]);
+    }, [restoreLongPressSpeed, revealControls, seekBy]);
 
     const handleVideoClick = useCallback((event) => {
         if (ignoreNextClickRef.current) {
@@ -496,6 +563,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
             window.clearTimeout(seekTimerRef.current);
             window.clearTimeout(clickTimerRef.current);
             window.clearTimeout(ignoreClickTimerRef.current);
+            window.clearTimeout(longPressTimerRef.current);
         };
     }, []);
 
@@ -554,9 +622,11 @@ function VideoPlayer({file, streamUrl, active = true}) {
                 controls={false}
                 disablePictureInPicture={false}
                 aria-label={file?.name || "Video preview"}
+                onPointerDown={handleSurfacePointerDown}
+                onPointerUp={handleSurfacePointerUp}
+                onPointerCancel={restoreLongPressSpeed}
                 onClick={handleVideoClick}
                 onDoubleClick={handleVideoDoubleClick}
-                onPointerUp={handleSurfacePointerUp}
                 onContextMenu={(event) => event.preventDefault()}
                 onLoadedMetadata={handleLoadedMetadata}
                 onDurationChange={(event) => {
@@ -577,10 +647,20 @@ function VideoPlayer({file, streamUrl, active = true}) {
                 onPlaying={() => setBuffering(false)}
                 onEnded={() => { setPlaying(false); setControlsVisible(true); }}
                 onVolumeChange={(event) => { setVolume(event.currentTarget.volume); setMuted(event.currentTarget.muted); }}
-                onRateChange={(event) => setPlaybackRate(event.currentTarget.playbackRate)}
+                onPointerDown={handleSurfacePointerDown}
+                onPointerUp={handleSurfacePointerUp}
+                onPointerCancel={restoreLongPressSpeed}
+                onClick={handleVideoClick}
+                onDoubleClick={handleVideoDoubleClick}
+                onContextMenu={(event) => event.preventDefault()}
+                onRateChange={(event) => {
+                    // The temporary 2× hold must not overwrite the user's saved speed.
+                    if (!longPressActiveRef.current) setPlaybackRate(event.currentTarget.playbackRate);
+                }}
             />
 
             {buffering && <div className="ytp-spinner" role="status" aria-label="Buffering video" />}
+            {holdSpeedActive && <div className="pointer-events-none absolute left-1/2 top-4 z-[13] flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-black/75 px-4 py-2 text-sm font-semibold text-white shadow-lg backdrop-blur-sm" aria-live="polite">2× speed</div>}
             {centerFeedback && <div className="ytp-feedback" aria-live="polite">{icon(centerFeedback.kind === "play" ? "play" : centerFeedback.kind === "pause" ? "pause" : centerFeedback.kind === "muted" ? "muted" : centerFeedback.kind === "speed" ? "speed" : "volume", 32)}{centerFeedback.label && <span>{centerFeedback.label}</span>}</div>}
             {seekFeedback && <div className={"ytp-seek " + seekFeedback.side} aria-live="polite">{icon(seekFeedback.side === "left" ? "back" : "forward", 28)}<span>{seekFeedback.label}</span></div>}
 

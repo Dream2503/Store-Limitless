@@ -647,12 +647,6 @@ function VideoPlayer({file, streamUrl, active = true}) {
                 onPlaying={() => setBuffering(false)}
                 onEnded={() => { setPlaying(false); setControlsVisible(true); }}
                 onVolumeChange={(event) => { setVolume(event.currentTarget.volume); setMuted(event.currentTarget.muted); }}
-                onPointerDown={handleSurfacePointerDown}
-                onPointerUp={handleSurfacePointerUp}
-                onPointerCancel={restoreLongPressSpeed}
-                onClick={handleVideoClick}
-                onDoubleClick={handleVideoDoubleClick}
-                onContextMenu={(event) => event.preventDefault()}
                 onRateChange={(event) => {
                     // The temporary 2× hold must not overwrite the user's saved speed.
                     if (!longPressActiveRef.current) setPlaybackRate(event.currentTarget.playbackRate);

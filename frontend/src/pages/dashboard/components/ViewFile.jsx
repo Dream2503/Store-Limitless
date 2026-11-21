@@ -265,8 +265,9 @@ function VideoPlayer({file, streamUrl, active = true}) {
         ignoreClickTimerRef.current = window.setTimeout(() => { ignoreNextClickRef.current = false; }, 500);
         revealControls();
         if (side === "center") {
+            // A center tap only reveals the controls. Playback is changed using
+            // the explicit Play/Pause button, not by tapping the video surface.
             lastTouchTapRef.current = {side: "", time: 0};
-            togglePlayback();
             return;
         }
         const lastTap = lastTouchTapRef.current;
@@ -274,7 +275,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
             seekBy(side === "right" ? 10 : -10);
             lastTouchTapRef.current = {side: "", time: 0};
         } else lastTouchTapRef.current = {side, time: now};
-    }, [revealControls, seekBy, togglePlayback]);
+    }, [revealControls, seekBy]);
 
     const handleVideoClick = useCallback((event) => {
         if (ignoreNextClickRef.current) {
@@ -287,12 +288,11 @@ function VideoPlayer({file, streamUrl, active = true}) {
             clickTimerRef.current = null;
             return;
         }
+
         window.clearTimeout(clickTimerRef.current);
-        clickTimerRef.current = window.setTimeout(() => {
-            togglePlayback();
-            clickTimerRef.current = null;
-        }, 260);
-    }, [togglePlayback]);
+        clickTimerRef.current = null;
+        revealControls();
+    }, [revealControls]);
 
     const handleVideoDoubleClick = useCallback(() => {
         window.clearTimeout(clickTimerRef.current);

@@ -330,11 +330,27 @@ async def _move_file_to_directory(user: User, fid: int, destination: Directory) 
         }
 
     destination_files: list[File] = await File.get_all(user.username, directory_id=destination.id)
+    reserved_names = {
+        candidate.name
+        for candidate in destination_files
+        if candidate.id != file.id
+    }
 
-    if any(candidate.id != file.id and candidate.name == file.name for candidate in destination_files):
-        raise HTTPException(status_code=409, detail=f'A file named "{file.name}" already exists in the destination')
+    # File records have stable IDs, so equal filenames from different source
+    # folders can coexist in search and in a multi-select drag. When they land
+    # in the same destination, preserve every file by applying the same
+    # numbered-suffix convention used by File.save().
+    final_name = file.name
+    if final_name in reserved_names:
+        original_path = Path(file.name)
+        stem, extension = original_path.stem, original_path.suffix
+        suffix = 1
+        final_name = f"{stem}({suffix}){extension}"
+        while final_name in reserved_names:
+            suffix += 1
+            final_name = f"{stem}({suffix}){extension}"
 
-    await _update_file_fields(file, directory_id=destination.id)
+    await _update_file_fields(file, name=final_name, directory_id=destination.id)
     return {
         "status": "moved", "type": "file", "id": fid, "name": file.name,
         "message": "File moved successfully", "directory_id": destination.id,

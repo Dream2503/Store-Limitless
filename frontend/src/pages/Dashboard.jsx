@@ -16,7 +16,7 @@ import useDashboardData, {clearDashboardTreeCache} from "./dashboard/hooks/useDa
 import useGlobalFileSearch from "./dashboard/hooks/useGlobalFileSearch.js";
 import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
-import {decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getFileKind, getToken, makeSelectionViewKey} from "./dashboard/utils.js";
+import {decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, makeSelectionViewKey} from "./dashboard/utils.js";
 
 /** @typedef {"files" | "trash"} DashboardTab */
 /** @typedef {{icon: string, color: string}} FileIconStyle */

@@ -398,6 +398,11 @@ async def _build_staged_zip_archive(state: _ZipArchiveState, entries: list[ZipSt
                     state.bytes_written += len(chunk)
                     state.condition.notify_all()
 
+        if state.bytes_written != state.archive_length:
+            raise OSError(
+                f"ZIP writer produced {state.bytes_written} bytes; expected {state.archive_length}"
+            )
+
         async with state.condition:
             state.completed = True
             state.condition.notify_all()
@@ -644,7 +649,7 @@ async def public_zip_download(
         request: Request,
         filename: str = Query(default="StoreLimitless-files.zip", max_length=180),
 ) -> Response:
-    """Stream selected files and folder trees into a ZIP without server-side archive staging."""
+    """Stage a ZIP64 archive progressively while streaming it, enabling direct byte-range resume."""
 
     try:
         payload = verify_public_zip_token(token)

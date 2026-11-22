@@ -56,6 +56,18 @@ app/build/outputs/apk/debug/app-debug.apk
 Install it on an ARM64 Android device. An x86_64 emulator is also configured for
 development.
 
+## Build it on GitHub
+
+The repository also includes a manual GitHub Actions workflow:
+
+1. Open the repository's **Actions** tab.
+2. Select **Build StoreLimitless Android APK**.
+3. Select the `mobile-development` branch and choose **Run workflow**.
+4. When the workflow succeeds, download the `storelimitless-android-debug`
+   artifact from the run summary.
+
+The workflow runs the SQLite adapter tests before assembling the debug APK.
+
 ## Run the SQLite adapter tests
 
 From the repository root, with Python 3.12 available:

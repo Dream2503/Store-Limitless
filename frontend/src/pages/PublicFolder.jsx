@@ -78,6 +78,11 @@ export default function PublicFolder() {
     const totalBytes = useMemo(() =>
         (manifest?.files || []).reduce((total, file) => total + Math.max(0, Number(file.size) || 0), 0),
     [manifest]);
+    const zipDownloadUrl = manifest
+        ? `${API_URL}/public/download-zip/folder/${encodeURIComponent(shareId)}?${new URLSearchParams({
+            filename: `${manifest.folder?.name || "shared-folder"}.zip`,
+        }).toString()}`
+        : "";
 
     return (
         <div className="min-h-screen bg-[#111713] text-[#e8f0eb]" style={{fontFamily: "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"}}>
@@ -140,10 +145,16 @@ export default function PublicFolder() {
                                 <h2 className="text-base font-semibold text-white">Contents</h2>
                                 <p className="mt-1 text-xs text-[#91a396]">Every active file in this folder, including nested folders.</p>
                             </div>
-                            <label className="relative block w-full sm:max-w-xs">
-                                <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-[18px] text-[#718477]" aria-hidden="true">search</span>
-                                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search contents…" aria-label="Search shared folder contents" className="h-10 w-full rounded-lg border border-[#34483a] bg-[#0c110e] pl-9 pr-3 text-sm text-white outline-none placeholder:text-[#718477] focus:border-[#3ecf8e]"/>
-                            </label>
+                            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+                                <label className="relative block w-full sm:w-64">
+                                    <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-[18px] text-[#718477]" aria-hidden="true">search</span>
+                                    <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search contents…" aria-label="Search shared folder contents" className="h-10 w-full rounded-lg border border-[#34483a] bg-[#0c110e] pl-9 pr-3 text-sm text-white outline-none placeholder:text-[#718477] focus:border-[#3ecf8e]"/>
+                                </label>
+                                <a href={zipDownloadUrl} className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg border border-[#2e8058] bg-[#17643d] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#1d794a]" aria-label="Download this folder as a ZIP archive">
+                                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">folder_zip</span>
+                                    Download ZIP
+                                </a>
+                            </div>
                         </div>
 
                         {visibleFolders.length > 0 && (

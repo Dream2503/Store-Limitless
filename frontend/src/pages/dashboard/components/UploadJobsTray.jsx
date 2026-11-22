@@ -193,6 +193,9 @@ function TransferDetails({transfer, total, status, compact = false, inline = fal
 function ItemRow({
     item,
     status,
+    onCancel,
+    canCancel = false,
+    canceling = false,
     defaultDownloadSpeed = 0,
     defaultUploadSpeed = 0,
     defaultDownloadEta = null,
@@ -235,6 +238,11 @@ function ItemRow({
                   className={`text-[17px] ${meta.tone === "muted" ? "text-[#5f7567]" : meta.tone === "danger" ? TEXT.danger : TEXT.success}`}/>
             <span className="min-w-0 flex-1 truncate text-[13px] text-[#d5e0d9]" title={name}>{name}</span>
             <span className={`shrink-0 text-[12px] tabular-nums ${TEXT[meta.tone]}`}>{statusLabel}</span>
+            {canCancel && <button type="button" onClick={onCancel} disabled={canceling}
+                className="ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#ff9298] transition-colors hover:bg-[#512329]/70 disabled:cursor-wait disabled:opacity-50"
+                title="Cancel this queued item" aria-label={`Cancel ${name}`}>
+                <Icon name={canceling ? "hourglass_top" : "close"} className="text-[16px]"/>
+            </button>}
         </div>
         {showTwoPhaseProgress ? <div className="ml-[23px] mt-1.5 min-w-0 space-y-2">
             <div className="min-w-0 space-y-1">
@@ -1001,7 +1009,7 @@ function expandBrowserFileQueue(job) {
     });
 }
 
-function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onDismiss}) {
+function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCancelItem, cancelingItems, onDismiss}) {
     const {
         isQueued, isActive, itemCount, title, statusText, statusTone, icon, iconTone, percent, transfer, total,
         downloadedCount, finished, hasTorrentItems, torrentDownloadTransfer, torrentUploadTransfer, torrentDownloadPercent, torrentUploadPercent,
@@ -1020,7 +1028,11 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onDismi
     const canPause = job.kind === "file"
         && (job.status === "uploading" || job.status === "paused")
         && (!job.isBatchItem || job.isBatchItemCurrent);
-    const canCancel = isActive && (!job.isBatchItem || job.isBatchItemCurrent);
+    const canCancel = isActive && (
+        !job.isBatchItem
+        || job.isBatchItemCurrent
+        || job.isBatchItem && job.status === "queued"
+    );
     const hasPicker = torrents.length === 1 && job.status === "queued" && ["torrent", "http-directory"].includes(String(torrents[0]?.sourceType || "torrent"));
 
     return <article
@@ -1165,15 +1177,25 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onDismi
 
 
                 {(torrents.length > 0 || job.ingestionType === "google_drive_folder" || job.ingestionType === "http_directory") && itemCount > 1 && items.length > 0 && <div className="mt-2.5 space-y-0.5 rounded-lg border border-[#29362e] bg-black/10 p-1.5">
-                    {items.map((item, i) => <ItemRow
-                        key={`${getFileName(item)}-${i}`}
-                        item={item}
-                        status={String(item.status || "queued")}
-                        defaultDownloadSpeed={i === Number(job.currentIndex) ? downloadSpeed : 0}
-                        defaultUploadSpeed={i === Number(job.currentIndex) ? uploadSpeed : 0}
-                        defaultDownloadEta={i === Number(job.currentIndex) ? downloadEta : null}
-                        defaultUploadEta={i === Number(job.currentIndex) ? uploadEta : null}
-                    />)}
+                    {items.map((item, i) => {
+                        const itemStatus = String(item.status || "queued");
+                        const terminal = ["completed", "error", "failed", "cancelled", "skipped"].includes(itemStatus);
+                        const itemIndex = i;
+                        const canCancelFile = !job.isBatchItem && !terminal
+                            && ["queued", "waiting_slot", "connecting", "downloading", "downloaded", "waiting_upload", "uploading"].includes(itemStatus);
+                        return <ItemRow
+                            key={`${getFileName(item)}-${i}`}
+                            item={item}
+                            status={itemStatus}
+                            canCancel={canCancelFile}
+                            canceling={Boolean(cancelingItems?.has(itemIndex))}
+                            onCancel={() => onCancelItem?.(itemIndex)}
+                            defaultDownloadSpeed={i === Number(job.currentIndex) ? downloadSpeed : 0}
+                            defaultUploadSpeed={i === Number(job.currentIndex) ? uploadSpeed : 0}
+                            defaultDownloadEta={i === Number(job.currentIndex) ? downloadEta : null}
+                            defaultUploadEta={i === Number(job.currentIndex) ? uploadEta : null}
+                        />;
+                    })}
                 </div>}
             </div>
 
@@ -1234,6 +1256,30 @@ export default function UploadJobsTray({
     const [selectionIndex, setSelectionIndex] = useState(0);
     const [starting, setStarting] = useState(false);
     const [error, setError] = useState("");
+    const [cancelingItems, setCancelingItems] = useState(() => new Map());
+    const cancelQueuedUploadItem = async (jobId, itemIndex) => {
+        const index = Number(itemIndex);
+        if (!Number.isInteger(index)) return;
+        setCancelingItems((current) => {
+            const next = new Map(current);
+            const pending = new Set(next.get(jobId) || []);
+            pending.add(index);
+            next.set(jobId, pending);
+            return next;
+        });
+        try {
+            await cancelUploadJob?.(jobId, index);
+        } finally {
+            setCancelingItems((current) => {
+                const next = new Map(current);
+                const pending = new Set(next.get(jobId) || []);
+                pending.delete(index);
+                if (pending.size) next.set(jobId, pending);
+                else next.delete(jobId);
+                return next;
+            });
+        }
+    };
     const clearTasks = clearAllUploadJobs;
     // Batches that have already prompted automatically, so the 1-second polling refresh
     // can't reopen a picker the user deliberately closed.
@@ -1419,7 +1465,9 @@ export default function UploadJobsTray({
                     {displayJobs.map((displayJob) => (
                         <UploadJobCard key={displayJob.displayKey || displayJob.jobId} job={displayJob} onSelectFiles={openSelection}
                                        onPause={pauseUploadJob} onResume={resumeUploadJob}
-                                       onCancel={cancelUploadJob} onDismiss={dismissUploadJob}/>
+                                       onCancel={cancelUploadJob} onCancelItem={cancelQueuedUploadItem}
+                                       cancelingItems={cancelingItems.get(displayJob.jobId)}
+                                       onDismiss={dismissUploadJob}/>
                     ))}
                 </div>
             </>}

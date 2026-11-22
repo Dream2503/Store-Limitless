@@ -18,6 +18,27 @@ if TYPE_CHECKING:
     from backend.database.models import User, Directory, File
 
 
+def _normalize_file_links(value: object) -> list[tuple[str, str | None]]:
+    """Read both legacy message-ID strings and the new [message, CDN] pair format."""
+
+    if not isinstance(value, list):
+        raise ValueError("Cached file links must be a list")
+
+    normalized: list[tuple[str, str | None]] = []
+    for entry in value:
+        if isinstance(entry, str):
+            normalized.append((entry, None))
+            continue
+
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2 or not isinstance(entry[0], str):
+            raise ValueError("Cached file link must be a message reference or a two-element pair")
+
+        cdn_url = entry[1] if isinstance(entry[1], str) and entry[1] else None
+        normalized.append((entry[0], cdn_url))
+
+    return normalized
+
+
 def _metric_stage(progress: Progress) -> str:
     """Return a stable stage key so changing status text does not reset transfer speed."""
 
@@ -199,8 +220,10 @@ class Redis:
                     ]
 
                 else:
-                    items = [
-                        File(
+                    items = []
+                    for record in records:
+                        links = _normalize_file_links(record.get("links", []))
+                        file = File(
                             id=cast("int", record["id"]),
                             directory_id=cast("int", record["directory_id"]),
                             name=cast("str", record["name"]),
@@ -209,12 +232,18 @@ class Redis:
                             modified_at=datetime.fromisoformat(cast("str", record["modified_at"])),
                             deleted_at=datetime.fromisoformat(cast("str", record["deleted_at"])) if record["deleted_at"] else None,
                             data_center=cast("str", record["data_center"]),
-                            links=cast("list[str]", record["links"]),
+                            links=links,
                             username=cast("str", record["username"]),
                             public_slug=str(record.get("public_slug") or ""),
                         )
-                        for record in records
-                    ]
+                        items.append(file)
+
+                        # Existing Redis hashes may outlive the PostgreSQL migration.
+                        # Rewrite legacy string-only records lazily, so a logged-in
+                        # session also transitions to the new pair representation.
+                        canonical_links = [[message_reference, cdn_url] for message_reference, cdn_url in links]
+                        if record.get("links") != canonical_links:
+                            await cls.set(key, file)
 
                 return items[0] if single else items
 

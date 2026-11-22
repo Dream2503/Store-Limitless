@@ -89,7 +89,7 @@ export default function DashboardWorkspace(props) {
         </header>
 
         {/* Main View Area */}
-        <main className="dashboard-main-scroll min-w-0 w-full flex-1 overflow-y-auto bg-[#1c1c1c] px-4 pb-8 pt-20 md:px-8">
+        <main className="dashboard-main-scroll min-h-0 min-w-0 w-full flex-1 overflow-y-auto bg-[#1c1c1c] px-4 pb-8 pt-20 md:px-8">
             <div
                 ref={selectionSurfaceRef}
                 onMouseDown={handleSelectionMouseDown}
@@ -271,7 +271,31 @@ export default function DashboardWorkspace(props) {
                             Files
                         </h3>
 
-                        <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
+                        <div
+                            className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]"
+                            onWheel={(event) => {
+                                const table = event.currentTarget;
+                                const main = table.closest(".dashboard-main-scroll");
+                                const horizontalDelta = event.shiftKey ? event.deltaY : event.deltaX;
+                                const canScrollHorizontally = horizontalDelta !== 0
+                                    && table.scrollWidth > table.clientWidth
+                                    && (horizontalDelta < 0
+                                        ? table.scrollLeft > 0
+                                        : table.scrollLeft + table.clientWidth < table.scrollWidth - 1);
+                                const canScrollVertically = !event.shiftKey
+                                    && event.deltaY !== 0
+                                    && main
+                                    && (event.deltaY < 0
+                                        ? main.scrollTop > 0
+                                        : main.scrollTop + main.clientHeight < main.scrollHeight - 1);
+
+                                if (canScrollHorizontally || canScrollVertically) {
+                                    event.preventDefault();
+                                    if (canScrollHorizontally) table.scrollLeft += horizontalDelta;
+                                    if (canScrollVertically) main.scrollTop += event.deltaY;
+                                }
+                            }}
+                        >
                             <div className="min-w-0 sm:min-w-[1040px]">
                                 <div className="hidden sm:grid sm:grid-cols-[64px_minmax(360px,3fr)_110px_120px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                     <div className="text-xs font-medium text-[#898989]">ID</div>

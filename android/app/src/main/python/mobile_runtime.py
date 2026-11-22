@@ -72,6 +72,9 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
     if not (frontend / "index.html").is_file():
         raise FileNotFoundError(f"Bundled frontend was not installed at {frontend}")
 
+    # All writable runtime state lives below Android/media/<package>.
+    # This includes Python caches, temporary files, transfers, provider
+    # sessions, SQLite-backed Redis state, application logs and backups.
     python_home = app_data / "home"
     cache_dir = app_data / "cache"
     temp_dir = app_data / "tmp"

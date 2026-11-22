@@ -84,6 +84,7 @@ def resolve_upload_job_status(message: str, metadata: dict[str, object]) -> str:
         "download and upload complete",
         "torrent download and sequential upload complete",
         "google drive folder import complete",
+        "http directory import complete",
         "storelimitless copy complete",
     )):
         return "completed"
@@ -596,7 +597,7 @@ async def reconcile_completed_link_batch(batch_id: str, username: str, child_job
         for item in child_items
         if isinstance(item, dict) and item.get("file_index") is not None
     }
-    if getattr(progress, "ingestion_type", "") == "google_drive_folder" and child_items:
+    if getattr(progress, "ingestion_type", "") in {"google_drive_folder", "http_directory"} and child_items:
         items = [
             {key: value for key, value in item.items() if not key.startswith("_")}
             for item in child_items if isinstance(item, dict)

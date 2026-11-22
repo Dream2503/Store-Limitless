@@ -385,7 +385,6 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
 
         try:
             context = browser.new_context(
-                user_agent=REQUEST_HEADERS["User-Agent"],
                 accept_downloads=False,
                 ignore_https_errors=False,
                 viewport={"width": 1440, "height": 1000},

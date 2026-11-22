@@ -34,8 +34,11 @@ elif FROZEN:
 else:
     BASE_DIR = Path(__file__).resolve().parent.parent / "data"
 
+TRANSFER_PATH: Path = BASE_DIR / "transfer"
+TRANSFER_PATH.mkdir(parents=True, exist_ok=True)
+
 BACKUP_DIR: Path = (
-    BASE_DIR / "backup"
+    TRANSFER_PATH / "backup"
     if IS_ANDROID
     else BASE_DIR.parent / "backend" / "database" / "backup"
 )
@@ -54,8 +57,6 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_PATH: Path = LOG_DIR / "logs.log"
 LOG_LOCK_PATH: Path = LOG_DIR / "logs.lock"
 TELEGRAM_SESSION: Path = BASE_DIR / "telegram_bot"
-TRANSFER_PATH: Path = BASE_DIR / "transfer"
-TRANSFER_PATH.mkdir(parents=True, exist_ok=True)
 
 AVAILABLE_DATACENTERS: frozenset[str] = frozenset({"Discord", "Telegram"})
 

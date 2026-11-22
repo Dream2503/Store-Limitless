@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import csv
 import json
+from argparse import ArgumentParser
 import shutil
 import tempfile
 from datetime import datetime, timezone
@@ -32,7 +33,6 @@ from core.utils.env import DATABASE_URL
 
 DIRECTORY_TABLE = "directories"
 FILE_TABLE = "files"
-USER_TABLE = "users"
 CACHE_PATTERNS = ("user:*:directories", "user:*:files")
 CSV_BATCH_SIZE = 2_000
 
@@ -79,7 +79,7 @@ def _foreign_keys_referencing(
     connection: psycopg.Connection[Any],
     table_name: str,
 ) -> list[tuple[str, str, str, str]]:
-    """Return public-schema foreign keys which reference a table's primary key."""
+    """Return foreign keys from any schema which reference a table's primary key."""
 
     rows = connection.execute(
         """
@@ -326,6 +326,7 @@ def _primary_key_columns(connection: psycopg.Connection[Any], table_name: str) -
         JOIN information_schema.key_column_usage AS key_usage
             ON constraints_row.constraint_name = key_usage.constraint_name
             AND constraints_row.table_schema = key_usage.table_schema
+            AND constraints_row.table_name = key_usage.table_name
         WHERE constraints_row.table_schema = 'public'
           AND constraints_row.table_name = %s
           AND constraints_row.constraint_type = 'PRIMARY KEY'
@@ -393,6 +394,10 @@ def create_backup(output_format: str = "csv") -> Path:
     """Compact IDs, export all public tables in one consistent transaction, then publish the backup folder."""
 
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    print(
+        "IMPORTANT: Stop the StoreLimitless API and background workers before running this maintenance backup. "
+        "Numeric IDs may be reassigned when gaps are found."
+    )
     backup_name = "backup_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     final_directory = BACKUP_DIR / backup_name
     staging_directory = Path(tempfile.mkdtemp(prefix=f".{backup_name}.", dir=BACKUP_DIR))
@@ -455,7 +460,7 @@ def create_backup(output_format: str = "csv") -> Path:
 
 
 def main() -> int:
-    parser = __import__("argparse").ArgumentParser(
+    parser = ArgumentParser(
         description="Compact directory/file IDs and export all public PostgreSQL tables."
     )
     parser.add_argument(

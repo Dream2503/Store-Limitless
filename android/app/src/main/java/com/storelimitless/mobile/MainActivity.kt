@@ -184,7 +184,7 @@ class MainActivity : Activity() {
             setTextColor(0xFFF5F5F5.toInt())
         })
         root.addView(TextView(this).apply {
-            text = detail + "\n\nFull logs: Phone storage/Android/media/${packageName}/logs/mobile-startup.log and logs.log."
+            text = detail + "\n\nFull logs: Phone storage/Android/media/${packageName}/mobile-startup.log and logs.log."
             textSize = 14f
             setTextColor(0xFFB5B5B5.toInt())
             setPadding(0, dp(16), 0, dp(20))

@@ -53,7 +53,7 @@ internal object MobileFileDownloader {
                 showProgress(app, "Preparing $safeName", "Connecting to StoreLimitless", 0, true)
 
                 val downloadToken = requestDownloadToken(fileId, accessToken)
-                connection = (URL("$API_BASE/public/download/$downloadToken").openConnection() as HttpURLConnection).apply {
+                val downloadConnection = (URL("$API_BASE/public/download/$downloadToken").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 20_000
                     readTimeout = 60_000
@@ -61,14 +61,15 @@ internal object MobileFileDownloader {
                     setRequestProperty("Accept-Encoding", "identity")
                     setRequestProperty("Cache-Control", "no-store")
                 }
+                connection = downloadConnection
 
-                val responseCode = connection.responseCode
+                val responseCode = downloadConnection.responseCode
                 if (responseCode !in 200..299) {
-                    throw IOExceptionWithResponse(responseMessage(connection, responseCode))
+                    throw IOExceptionWithResponse(responseMessage(downloadConnection, responseCode))
                 }
 
-                val totalBytes = connection.contentLengthLong
-                val mimeType = connection.contentType?.substringBefore(';')?.trim()
+                val totalBytes = downloadConnection.contentLengthLong
+                val mimeType = downloadConnection.contentType?.substringBefore(';')?.trim()
                     ?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
                 val currentDestination = createDestination(app, safeName, mimeType)
                 destination = currentDestination
@@ -76,7 +77,7 @@ internal object MobileFileDownloader {
                 var downloaded = 0L
                 var lastPercent = -1
                 var lastUpdate = 0L
-                connection.inputStream.buffered().use { input ->
+                downloadConnection.inputStream.buffered().use { input ->
                     currentDestination.output.buffered().use { output ->
                         val buffer = ByteArray(DEFAULT_BUFFER_SIZE * 8)
                         while (true) {

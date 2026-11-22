@@ -670,7 +670,10 @@ async def patch_upload_batch(batch_id: str, payload: dict[str, object] = Body(..
                 message=str(payload.get("item_message") or "Uploading"),
             )
         except KeyError:
-            raise HTTPException(status_code=404, detail="Upload task not found")
+            # The batch may have been dismissed between the ownership check and
+            # the locked sparse-progress write. This late event has nothing left
+            # to update and must not fail the upload request.
+            return JSONResponse({"batch_id": batch_id, "status": "removed"})
 
         return JSONResponse({"batch_id": batch_id, "status": str(updated.get("status") or "queued")})
 
@@ -842,7 +845,14 @@ async def patch_upload_batch(batch_id: str, payload: dict[str, object] = Body(..
         updates["total_items"] = len(items)
         updates["completed_items"] = sum(item.get("status") == "completed" for item in items)
 
-    updated = await update_upload_batch(batch_id, user.username, **updates)
+    try:
+        updated = await update_upload_batch(batch_id, user.username, **updates)
+    except KeyError:
+        # A terminal batch can be removed after the initial read above but before
+        # this locked write. Late browser progress snapshots are expected in that
+        # small window, so treat the already-removed batch as an idempotent no-op.
+        return JSONResponse({"batch_id": batch_id, "status": "removed"})
+
     return JSONResponse({"batch_id": batch_id, "status": str(updated.get("status") or "queued")})
 
 
@@ -1227,8 +1237,16 @@ async def _delete_upload_batch(batch_id: str, username: str, *, cancel_active: b
     metadata = await get_upload_batch_metadata(batch_id)
 
     if metadata is None:
-        await Redis.redis.srem(user_upload_batches_key(username), batch_id)
-        await Redis.delete_key(upload_batch_progress_key(batch_id))
+        # Serialize stale-index cleanup with late progress writes and concurrent
+        # dismiss requests that use the same per-batch lock.
+        batch_lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
+        async with batch_lock:
+            latest = await get_upload_batch_metadata(batch_id)
+            if latest is not None and latest.get("username") != username:
+                raise HTTPException(status_code=404, detail="Upload task not found")
+            if latest is None:
+                await Redis.redis.srem(user_upload_batches_key(username), batch_id)
+                await Redis.delete_key(upload_batch_progress_key(batch_id))
         return
 
     if metadata.get("username") != username:
@@ -1297,9 +1315,18 @@ async def _delete_upload_batch(batch_id: str, username: str, *, cancel_active: b
             await Redis.delete_key(upload_job_key(child_id))
             await Redis.delete(child_id, "Progress")
 
-    await Redis.redis.srem(user_upload_batches_key(username), batch_id)
-    await Redis.delete_key(upload_batch_progress_key(batch_id))
-    await Redis.delete_key(upload_batch_key(batch_id))
+    # Use the same lock as update_upload_batch(). Once this block removes
+    # the key, any already-in-flight PATCH will observe the missing batch and
+    # return the idempotent "removed" response instead of leaking a KeyError.
+    batch_lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
+    async with batch_lock:
+        latest = await get_upload_batch_metadata(batch_id)
+        if latest is not None and latest.get("username") != username:
+            raise HTTPException(status_code=404, detail="Upload task not found")
+
+        await Redis.redis.srem(user_upload_batches_key(username), batch_id)
+        await Redis.delete_key(upload_batch_progress_key(batch_id))
+        await Redis.delete_key(upload_batch_key(batch_id))
 
 
 @router.delete("/upload-batches/{batch_id}")

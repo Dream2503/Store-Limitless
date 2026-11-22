@@ -46,6 +46,7 @@ internal object MobileTransferScheduler {
             .edit()
             .putBoolean(ACTIVE, false)
             .commit()
+        app.getSystemService(NotificationManager::class.java)?.cancel(PROGRESS_NOTIFICATION_ID)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             app.getSystemService(JobScheduler::class.java)?.cancel(JOB_ID)

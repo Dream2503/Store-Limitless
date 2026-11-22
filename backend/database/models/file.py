@@ -260,32 +260,80 @@ class File(BaseModel):
             provider: Any,
             expected_size: int | None = None,
     ) -> bytes:
-        """Download one stored part using its CDN URL first and persist any refreshed URL."""
+        """Download a stored part using only the retrieval strategy supported by its provider."""
 
         if part_index < 0 or part_index >= len(self.links):
             raise IndexError(f"Chunk index {part_index} is outside file {self.id}'s link list")
 
         message_reference, cdn_url = self.links[part_index]
-        data, refreshed_cdn_url = await provider.download_with_cdn(
-            message_reference,
-            cdn_url,
-            expected_size,
-        )
+
+        if bool(getattr(provider, "USES_CDN", False)):
+            # Discord's cached attachment URL is the fast path. Its provider method
+            # refreshes the URL from the message API whenever the CDN URL has expired.
+            data, refreshed_cdn_url = await provider.download_with_cdn(
+                message_reference,
+                cdn_url,
+                expected_size,
+            )
+            if refreshed_cdn_url != cdn_url:
+                await self.update_cdn_link(part_index, refreshed_cdn_url)
+        else:
+            # Message-only providers (currently Telegram) must never use CDN URLs.
+            # Also clean up legacy non-null CDN fields in one persisted update.
+            if any(stored_cdn_url is not None for _, stored_cdn_url in self.links):
+                await self.clear_cdn_links()
+            data = await provider.download(message_reference)
+
         if expected_size is not None and len(data) != expected_size:
             raise OSError(f"Downloaded {len(data)} bytes; expected {expected_size}")
 
-        if refreshed_cdn_url and refreshed_cdn_url != cdn_url:
-            await self.update_cdn_link(part_index, refreshed_cdn_url)
-
         return data
+
+    async def clear_cdn_links(self) -> None:
+        """Set every stored CDN field to JSON null for a message-only provider."""
+
+        if self.id is None:
+            raise ValueError("File has no ID")
+
+        lock = _FILE_LINK_UPDATE_LOCKS.setdefault((self.username, self.id), Lock())
+        async with lock:
+            if not any(cdn_url is not None for _, cdn_url in self.links):
+                return
+
+            normalized_links = [(message_reference, None) for message_reference, _ in self.links]
+            with POOL.connection() as connection:
+                try:
+                    updated = connection.execute(
+                        """
+                        UPDATE files
+                        SET links = %s
+                        WHERE id = %s
+                          AND username = %s
+                        RETURNING links;
+                        """,
+                        (Jsonb(normalized_links), self.id, self.username),
+                    ).fetchone()
+
+                    if updated is None:
+                        raise ValueError(f"File {self.id} no longer exists for user {self.username!r}")
+
+                    connection.commit()
+                except Exception:
+                    connection.rollback()
+                    raise
+
+            raw_links = updated["links"]
+            self.links = [
+                (str(pair[0]), str(pair[1]) if pair[1] is not None else None)
+                for pair in raw_links
+            ]
+            await Redis.set(f"user:{self.username}:files", self)
 
     async def update_cdn_link(self, part_index: int, cdn_url: str | None) -> None:
         """Atomically refresh one chunk's cached CDN URL in PostgreSQL and Redis."""
 
         if self.id is None:
             raise ValueError("File has no ID")
-        if cdn_url is None:
-            return
         if part_index < 0 or part_index >= len(self.links):
             raise IndexError(f"Chunk index {part_index} is outside file {self.id}'s link list")
 
@@ -303,7 +351,7 @@ class File(BaseModel):
                         SET links = jsonb_set(
                             links,
                             ARRAY[%s::text, '1'],
-                            to_jsonb(%s::text),
+                            COALESCE(to_jsonb(%s::text), 'null'::jsonb),
                             true
                         )
                         WHERE id = %s

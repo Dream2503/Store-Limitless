@@ -99,7 +99,7 @@ async def download_unprocessed_link(
         initial_response: Response | None = None,
         referer: str | None = None,
 ) -> AsyncGenerator[Progress]:
-    """Download a Google Drive file or direct HTTP(S) file while uploading completed chunks."""
+    """Download a direct HTTP(S)/Google Drive file and upload its growing data under one transfer slot."""
 
     data_center: type[DataCenter] | None = DataCenter(file.data_center)
 
@@ -117,13 +117,17 @@ async def download_unprocessed_link(
     download_task: Task[None] | None = None
     response: Response | None = initial_response
     ticket: IngestionUploadTicket | None = None
-    temp_dir / "pending-download"
     response_type: str | None = None
     request_headers = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
     if referer:
         request_headers["Referer"] = referer
 
+    output: Path | None = None
+    total_size = max(0, int(file.size or 0))
+
     try:
+        # Resolve the lightweight Drive metadata before queueing, but do not start
+        # downloading the payload until an ingestion slot is actually acquired.
         if is_google_drive:
             file_id: str | None = None
 
@@ -154,92 +158,113 @@ async def download_unprocessed_link(
                 raise OSError("Could not determine Google Drive file size")
 
             file.name = safe_filename(str(metadata.get("name") or file_id))
-            total_size = int(metadata["size"])
+            total_size = max(0, int(metadata["size"]))
             output = temp_dir / file.name
-            output.touch()
-            download_task = create_task(to_thread(download_google_drive_file, link, output))
-        else:
-            if response is None:
-                response = await to_thread(
-                    get,
-                    link,
-                    stream=True,
-                    allow_redirects=True,
-                    headers=request_headers,
-                    timeout=(30, 60),
-                )
 
-            if not response.ok:
-                remote_host = urlparse(response.url).hostname or parsed.hostname or "remote host"
-                status = response.status_code
-                reason = response.reason or "Request rejected"
-                if status == 403:
-                    raise OSError(
-                        f"Remote download host {remote_host} returned HTTP 403 Forbidden. "
-                        "The host may require a valid download session or may reject requests "
-                        "from this server's network."
-                    )
-                raise OSError(f"Remote download host {remote_host} returned HTTP {status} {reason}.")
-
-            disposition = Message()
-            disposition["content-disposition"] = response.headers.get("Content-Disposition", "")
-            header_name = disposition.get_filename()
-            url_name = unquote(urlparse(response.url).path.rstrip("/").rsplit("/", 1)[-1])
-            file.name = safe_filename(header_name or url_name or file.name)
-            response_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip() or None
-            file.type = get_file_mime_type(file.name, response_type or file.type or "application/octet-stream")
-
-            if response_type == "text/html" and not header_name and Path(file.name).suffix.lower() not in {".html", ".htm"}:
-                raise ValueError("The URL returned an HTML page rather than a direct file download")
-
-            try:
-                total_size = max(0, int(response.headers.get("Content-Length", "0")))
-            except ValueError:
-                total_size = 0
-
-            output = temp_dir / file.name
-            output.touch()
-            download_response = cast("Response", response)
-            download_task = create_task(to_thread(stream_response, download_response, output, link, extra_headers=request_headers))
-
-        file.type = get_file_mime_type(
-            file.name, response_type or file.type or "application/octet-stream"
-        ) or "application/octet-stream"
+        file.type = get_file_mime_type(file.name, file.type or "application/octet-stream") or "application/octet-stream"
         file.modified_at = datetime.now(timezone.utc)
 
-        progress = Progress(file.name, "Downloading and uploading file", total_size)
-        progress.download_active = True
+        # A queued file must not download into an unmonitored staging file while
+        # it waits for a global transfer slot. Publish that waiting state explicitly.
+        progress = Progress(file.name, "Waiting for an available transfer slot", total_size)
+        progress.download_active = False
         progress.download_total = total_size
 
-        # Reserve a FIFO upload position immediately, but start feeding the storage
-        # provider from the growing local file while the source download is still active.
         ticket = await enqueue_ingestion_upload(file.name, file.username)
         write_log(
             "INFO", data_center, "UPLOAD", file.username,
-            f"Direct-link streaming import queued name={file.name!r} "
-            f"source_host={urlparse(link).hostname!r}.",
+            f"Queued direct-link transfer name={file.name!r} "
+            f"source_host={urlparse(link).hostname!r}; source download will start after a slot is acquired.",
         )
+        yield progress
 
-        try:
-            async with ingestion_upload_slot(ticket):
-                async for progress_value in upload_growing_file(
-                    file,
-                    output,
-                    data_center,
-                    progress,
-                    download_task,
-                    total_size,
-                    track_download=True,
-                    download_total=total_size,
-                    download_from_path=True,
-                ):
-                    yield progress_value
-        finally:
-            if ticket is not None and not ticket.claimed:
-                await cancel_ingestion_upload(ticket)
+        async with ingestion_upload_slot(ticket):
+            if is_google_drive:
+                if output is None:
+                    raise RuntimeError("Google Drive download path was not initialized")
+                output.touch()
+                download_task = create_task(to_thread(download_google_drive_file, link, output))
+            else:
+                # Open the response only after this file owns a transfer slot. This
+                # prevents remote hosts from sending bytes for files whose progress
+                # cannot yet be sampled by upload_growing_file().
+                if response is None:
+                    response = await to_thread(
+                        get,
+                        link,
+                        stream=True,
+                        allow_redirects=True,
+                        headers=request_headers,
+                        timeout=(30, 60),
+                    )
+
+                if not response.ok:
+                    remote_host = urlparse(response.url).hostname or parsed.hostname or "remote host"
+                    status = response.status_code
+                    reason = response.reason or "Request rejected"
+                    if status == 403:
+                        raise OSError(
+                            f"Remote download host {remote_host} returned HTTP 403 Forbidden. "
+                            "The host may require a valid download session or may reject requests "
+                            "from this server's network."
+                        )
+                    raise OSError(f"Remote download host {remote_host} returned HTTP {status} {reason}.")
+
+                disposition = Message()
+                disposition["content-disposition"] = response.headers.get("Content-Disposition", "")
+                header_name = disposition.get_filename()
+                url_name = unquote(urlparse(response.url).path.rstrip("/").rsplit("/", 1)[-1])
+                file.name = safe_filename(header_name or url_name or file.name)
+                response_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip() or None
+                file.type = get_file_mime_type(file.name, response_type or file.type or "application/octet-stream")
+
+                if response_type == "text/html" and not header_name and Path(file.name).suffix.lower() not in {".html", ".htm"}:
+                    raise ValueError("The URL returned an HTML page rather than a direct file download")
+
+                try:
+                    response_size = max(0, int(response.headers.get("Content-Length", "0")))
+                except (TypeError, ValueError):
+                    response_size = 0
+
+                total_size = max(total_size, response_size)
+                output = temp_dir / file.name
+                output.touch()
+                download_response = cast("Response", response)
+                download_task = create_task(
+                    to_thread(stream_response, download_response, output, link, extra_headers=request_headers)
+                )
+
+            if output is None or download_task is None:
+                raise RuntimeError("Source download was not initialized")
+
+            file.type = get_file_mime_type(
+                file.name, response_type or file.type or "application/octet-stream"
+            ) or "application/octet-stream"
+            file.modified_at = datetime.now(timezone.utc)
+            progress.name = file.name
+            progress.total = total_size
+            progress.message = "Downloading and uploading file"
+            progress.download_active = True
+            progress.download_total = total_size
+
+            async for progress_value in upload_growing_file(
+                file,
+                output,
+                data_center,
+                progress,
+                download_task,
+                total_size,
+                track_download=True,
+                download_total=total_size,
+                download_from_path=True,
+            ):
+                yield progress_value
+
+        if output is None:
+            raise RuntimeError("Source download completed without an output path")
 
         file.size = output.stat().st_size
-        file.type = get_file_mime_type(file.name, response_type or "application/octet-stream")
+        file.type = get_file_mime_type(file.name, response_type or file.type or "application/octet-stream")
         file.modified_at = datetime.now(timezone.utc)
         write_log(
             "INFO", data_center, "UPLOAD", file.username,
@@ -255,6 +280,8 @@ async def download_unprocessed_link(
         raise
 
     finally:
+        if ticket is not None and not ticket.claimed:
+            await cancel_ingestion_upload(ticket)
         try:
             if response is not None:
                 response.close()
@@ -262,9 +289,7 @@ async def download_unprocessed_link(
             if download_task is not None:
                 try:
                     await download_task
-
                 except Exception:
                     pass
-
         finally:
             rmtree(temp_dir, ignore_errors=True)

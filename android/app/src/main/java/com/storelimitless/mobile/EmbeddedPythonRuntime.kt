@@ -16,6 +16,7 @@ import java.io.FileOutputStream
 internal object EmbeddedPythonRuntime {
     private const val TAG = "StoreLimitlessPython"
     private const val FRONTEND_DIR = "frontend-dist"
+    private const val FRONTEND_ASSET_REVISION = "2"
     @Volatile private var module: PyObject? = null
 
     @Synchronized
@@ -200,7 +201,7 @@ internal object EmbeddedPythonRuntime {
         val indexFile = File(destination, "index.html")
         val versionMarker = File(destination, ".storelimitless-version")
         val installedVersion = runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+            "${context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()}-$FRONTEND_ASSET_REVISION"
         }.getOrDefault("unknown")
 
         if (
@@ -235,7 +236,8 @@ internal object EmbeddedPythonRuntime {
 
         // Runtime configuration contains credentials and the database CA. It
         // belongs to the native runtime only, never in the served frontend tree.
-        val rootAssets = context.assets.list("").orEmpty().filterNot { it == "runtime" }
+        val privateRuntimeAssets = setOf("runtime", "mobile-env.json", "postgres-ca.crt")
+        val rootAssets = context.assets.list("").orEmpty().filterNot { it in privateRuntimeAssets }
         check(rootAssets.isNotEmpty()) { "The APK does not contain the bundled React frontend." }
         rootAssets.forEach { name -> copyAsset(name, File(destination, name)) }
         check(indexFile.isFile && indexFile.length() > 0) {

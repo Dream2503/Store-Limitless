@@ -118,7 +118,12 @@ async def file_upload(
             await cancel_ingestion_upload(ticket)
 
 
-async def link_upload(file: File, link: str, selected_torrent_files: set[int] | None = None) -> AsyncGenerator[Progress]:
+async def link_upload(
+        file: File,
+        link: str,
+        selected_torrent_files: set[int] | None = None,
+        selected_http_files: set[int] | None = None,
+) -> AsyncGenerator[Progress]:
     """Import a direct URL, YouTube link, or selected torrent files into the provider."""
 
     from core.utils.download_utils import download_torrent
@@ -185,7 +190,7 @@ async def link_upload(file: File, link: str, selected_torrent_files: set[int] | 
                     directory_listing, initial_response = await inspect_http_directory(link)
 
                 if directory_listing is not None:
-                    async with aclosing(download_http_directory(file, directory_listing)) as folder_stream:
+                    async with aclosing(download_http_directory(file, directory_listing, selected_http_files)) as folder_stream:
                         async for progress_value in folder_stream:
                             yield progress_value
                     # A directory import creates one database row per child file.

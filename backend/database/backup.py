@@ -391,16 +391,14 @@ def _export_table(
 
 
 def create_backup(output_format: str = "csv") -> Path:
-    """Compact IDs, export all public tables in one transaction, then reset identity sequences."""
+    """Compact IDs, export all public tables, and overwrite the single existing backup set."""
 
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     print(
         "IMPORTANT: Stop the StoreLimitless API and background workers before running this maintenance backup. "
         "Numeric IDs may be reassigned when gaps are found."
     )
-    backup_name = "backup_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-    final_directory = BACKUP_DIR / backup_name
-    staging_directory = Path(tempfile.mkdtemp(prefix=f".{backup_name}.", dir=BACKUP_DIR))
+    staging_directory = Path(tempfile.mkdtemp(prefix=".backup_staging_", dir=BACKUP_DIR))
     database_committed = False
 
     try:
@@ -447,32 +445,30 @@ def create_backup(output_format: str = "csv") -> Path:
                         index,
                     )
 
-        # The ID changes and CSV snapshot are now committed. setval() is deliberately
-        # called only after that commit because PostgreSQL sequence changes are not
-        # rolled back with table updates.
+        # The ID changes and staged export are committed together. Sequence updates
+        # happen afterwards because PostgreSQL sequence changes are not transactional.
         database_committed = True
         with psycopg.connect(DATABASE_URL) as sequence_connection:
             with sequence_connection.transaction():
                 _reset_identity_sequence(sequence_connection, DIRECTORY_TABLE)
                 _reset_identity_sequence(sequence_connection, FILE_TABLE)
 
-        staging_directory.rename(final_directory)
-        print(f"Backup completed: {final_directory}")
-        return final_directory
+        # Publish into the original BACKUP_DIR layout, replacing the previous
+        # table exports instead of creating another timestamped backup directory.
+        for staged_file in staging_directory.iterdir():
+            if staged_file.is_file():
+                staged_file.replace(BACKUP_DIR / staged_file.name)
+
+        shutil.rmtree(staging_directory, ignore_errors=True)
+        print(f"Backup completed. CSV files saved directly in {BACKUP_DIR}")
+        return BACKUP_DIR
 
     except Exception as error:
         if database_committed:
-            # The database and CSV snapshot are already committed. Preserve the
-            # backup folder even if a later sequence reset/final rename fails.
-            if staging_directory.exists() and not final_directory.exists():
-                try:
-                    staging_directory.rename(final_directory)
-                except OSError:
-                    pass
-            preserved_path = final_directory if final_directory.exists() else staging_directory
+            # Do not discard the completed staged export after the database commits.
             raise RuntimeError(
-                "Database ID compaction and CSV export were committed, but a post-backup step failed. "
-                f"Preserve/check the generated backup at {preserved_path}. Original error: {error}"
+                "Database ID compaction and export were committed, but publishing the single backup set "
+                f"failed. Preserve/check the staged files at {staging_directory}. Original error: {error}"
             ) from error
 
         shutil.rmtree(staging_directory, ignore_errors=True)

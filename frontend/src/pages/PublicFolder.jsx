@@ -112,6 +112,7 @@ export default function PublicFolder() {
     const [detailsItem, setDetailsItem] = useState(null);
     const [contextMenu, setContextMenu] = useState(null);
     const [copyStatus, setCopyStatus] = useState("");
+    const [zipDownloading, setZipDownloading] = useState(false);
     const selectionSurfaceRef = useRef(null);
     const dragStateRef = useRef(null);
     const suppressClickRef = useRef(false);
@@ -294,18 +295,22 @@ export default function PublicFolder() {
 
     const handleSelectionMouseDown = (event) => {
         if (event.button !== 0) return;
-        // Starting on a file or folder is a normal item selection/open gesture.
-        // Marquee selection begins only on empty space, matching the dashboard.
-        if (event.target.closest("[data-selection-id], [data-selection-ignore], button, input, textarea, select, a")) return;
+        if (event.target.closest("[data-selection-ignore], button, input, textarea, select, a")) return;
 
+        const itemNode = event.target.closest("[data-selection-id]");
+        const itemKey = itemNode?.getAttribute("data-selection-id") || null;
         dragStateRef.current = {
             startX: event.clientX,
             startY: event.clientY,
             moved: false,
             baseSelection: new Set(selectedItems),
             preserve: event.ctrlKey || event.metaKey || event.shiftKey,
+            startItemKey: itemKey,
         };
-        event.preventDefault();
+
+        // Preserve ordinary click/double-click behavior on an item. Empty-space
+        // drags can prevent the browser's default text-selection behavior immediately.
+        if (!itemNode) event.preventDefault();
     };
 
     const handleSurfaceClick = (event) => {
@@ -381,6 +386,48 @@ export default function PublicFolder() {
             element.remove();
         }
         setCopyStatus(copied ? "Copied!" : "Copy failed");
+    };
+
+    const downloadSelectedItemsZip = async () => {
+        const selected = selectableItems.filter((item) => selectedItems.has(item.key));
+        if (!selected.length || zipDownloading) return;
+        if (selected.length > 500) {
+            window.alert("Select no more than 500 items for one ZIP download.");
+            return;
+        }
+
+        const fileShareIds = selected.filter((item) => item.type === "file").map((item) => item.share_id);
+        const folderShareIds = selected.filter((item) => item.type === "folder").map((item) => item.share_id);
+        setZipDownloading(true);
+
+        try {
+            const response = await fetch(
+                API_URL + "/public/download-zip/folder/" + encodeURIComponent(shareId) + "/selection",
+                {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({
+                        file_share_ids: fileShareIds,
+                        folder_share_ids: folderShareIds,
+                    }),
+                },
+            );
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.detail || "Could not prepare the selected ZIP download.");
+            if (!data.public_token) throw new Error("The server did not return a ZIP download link.");
+
+            const params = new URLSearchParams({filename: rootFolderName + "-selection.zip"});
+            const link = document.createElement("a");
+            link.href = API_URL + "/public/download-zip/" + encodeURIComponent(data.public_token) + "?" + params.toString();
+            link.rel = "noopener";
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+        } catch (reason) {
+            window.alert(reason instanceof Error ? reason.message : "Could not prepare the selected ZIP download.");
+        } finally {
+            setZipDownloading(false);
+        }
     };
 
     const openDetails = (item) => {
@@ -715,6 +762,14 @@ export default function PublicFolder() {
                                            data-public-file-search="true"
                                            className="h-10 w-full rounded-lg border border-[#34483a] bg-[#0c110e] pl-9 pr-3 text-sm text-white outline-none placeholder:text-[#718477] focus:border-[#3ecf8e]"/>
                                 </label>
+                                {selectedItems.size > 0 && (
+                                    <button type="button" data-selection-ignore onClick={() => void downloadSelectedItemsZip()}
+                                            disabled={zipDownloading}
+                                            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg border border-[#3a7655] bg-[#1c3f2d] px-4 text-sm font-semibold text-[#d5f6e4] transition-colors hover:bg-[#24543a] disabled:cursor-wait disabled:opacity-60">
+                                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{zipDownloading ? "progress_activity" : "folder_zip"}</span>
+                                        {zipDownloading ? "Preparing ZIP…" : "Download selection ZIP (" + selectedItems.size + ")"}
+                                    </button>
+                                )}
                                 <a href={rootZipDownloadUrl}
                                    className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg border border-[#2e8058] bg-[#17643d] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#1d794a]"
                                    aria-label="Download the shared folder root as a ZIP archive">
@@ -751,7 +806,7 @@ export default function PublicFolder() {
                                          setContextMenu(null);
                                      }
                                  }}
-                                 className="dashboard-selection-surface relative min-h-[180px] select-none">
+                                 className="dashboard-selection-surface relative min-h-[70vh] select-none pb-[38vh]">
                                 {visibleFolders.length > 0 && (
                                     <section className="mb-8">
                                         <h3 className="mb-3 flex items-center gap-2 text-sm font-medium text-[#b4b4b4]">
@@ -866,6 +921,7 @@ export default function PublicFolder() {
                                     </div>
                                 )}
 
+                                <div aria-hidden="true" className="h-[38vh] min-h-[260px] w-full cursor-crosshair"/>
                                 {marquee && (
                                     <div aria-hidden="true" className="pointer-events-none absolute z-30 rounded-sm border border-[#3ecf8e] bg-[#3ecf8e]/15"
                                          style={{left: marquee.left, top: marquee.top, width: marquee.width, height: marquee.height}}/>

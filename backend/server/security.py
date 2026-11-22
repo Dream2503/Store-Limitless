@@ -53,16 +53,19 @@ def create_public_zip_token(
 ) -> str:
     """Create a short-lived signed token for downloading selected files and folders."""
 
+    expires_at = int(time()) + max(60, int(expires_in))
+    if session_token:
+        expires_at = min(expires_at, _session_expiration(session_token))
+
     payload = {
         "file_ids": list(dict.fromkeys(int(file_id) for file_id in file_ids)),
         "folder_ids": list(dict.fromkeys(int(folder_id) for folder_id in (folder_ids or []))),
         "username": username,
-        "exp": min(int(time()) + max(60, int(expires_in)), _session_expiration(session_token)),
+        "exp": expires_at,
         "type": "zip",
     }
     if session_token:
         payload["session_hash"] = sha256(session_token.encode("utf-8")).hexdigest()
-        payload["exp"] = min(int(payload["exp"]), _session_expiration(session_token))
     encoded_payload = urlsafe_b64encode(dumps(payload, separators=(",", ":"), sort_keys=True).encode()).rstrip(b"=")
     signature = urlsafe_b64encode(hmac.new(SECRET_KEY.encode(), encoded_payload, sha256).digest()).rstrip(b"=")
     return f"{encoded_payload.decode()}.{signature.decode()}"
@@ -88,7 +91,7 @@ def verify_public_zip_token(token: str) -> dict[str, object]:
         if not isinstance(file_ids, list) or not isinstance(folder_ids, list):
             raise ValueError("Invalid ZIP selection")
         selected_count = len(file_ids) + len(folder_ids)
-        if selected_count < 1 or selected_count > 500 or (not folder_ids and len(file_ids) < 2):
+        if selected_count < 1 or selected_count > 500:
             raise ValueError("Invalid ZIP selection size")
         if any(not isinstance(file_id, int) or isinstance(file_id, bool) or file_id <= 0 for file_id in file_ids):
             raise ValueError("Invalid ZIP file ID")

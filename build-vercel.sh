@@ -58,6 +58,16 @@ fi
 
 FRONTEND_DIR="$REPO_ROOT/frontend"
 BACKEND_DIR="$REPO_ROOT/backend/storelimitlessbackend"
+
+# npm normalizes NPM_CONFIG_CACHE_DIR to the invalid config key "cache-dir".
+# Remove it from this shell and any local npmrc files before invoking npm.
+unset NPM_CONFIG_CACHE_DIR npm_config_cache_dir
+for npmrc in "$HOME/.npmrc" "$REPO_ROOT/.npmrc" "$FRONTEND_DIR/.npmrc" "$BACKEND_DIR/.npmrc"; do
+    if [[ -f "$npmrc" ]]; then
+        sed -i -E '/^[[:space:]]*cache-dir[[:space:]]*=/Id' "$npmrc"
+    fi
+done
+
 FRONTEND_VERCEL_DIR="$FRONTEND_DIR/.vercel"
 BACKEND_VERCEL_DIR="$BACKEND_DIR/.vercel"
 FRONTEND_PROJECT_JSON="$FRONTEND_VERCEL_DIR/project.json"
@@ -215,6 +225,28 @@ run_vercel_in() {
     local working_dir="$1"
     shift
     (cd "$working_dir" && vercel_cli "$@")
+}
+
+remove_invalid_npm_cache_env() {
+    local working_dir="$1"
+    local label="$2"
+    local environment variable env_list
+    local -a scope_args=()
+    [[ -n "$VERCEL_SCOPE" ]] && scope_args+=(--scope "$VERCEL_SCOPE")
+
+    # The warning in the Vercel build log comes from an environment variable
+    # named NPM_CONFIG_CACHE_DIR. It is not a valid npm option. Remove only
+    # that obsolete variable, if present, from this project's environments.
+    for variable in NPM_CONFIG_CACHE_DIR npm_config_cache_dir; do
+        for environment in production preview development; do
+            if env_list="$(run_vercel_in "$working_dir" env ls "$environment" "${scope_args[@]}" 2>/dev/null)"; then
+                if grep -Fqi "$variable" <<< "$env_list"; then
+                    log "Removing obsolete $variable from $label ($environment)"
+                    run_vercel_in "$working_dir" env rm "$variable" "$environment" --yes "${scope_args[@]}"
+                fi
+            fi
+        done
+    done
 }
 
 
@@ -436,6 +468,13 @@ if [[ "$DEPLOY_MODE" != "frontend" ]]; then
     ensure_project_link "$BACKEND_DIR" "$BACKEND_PROJECT_JSON" "$BACKEND_PROJECT" "API proxy"
 fi
 ensure_project_link "$FRONTEND_DIR" "$FRONTEND_PROJECT_JSON" "$FRONTEND_PROJECT" "frontend"
+
+# Remove the invalid npm setting from linked Vercel environments as well as
+# the local shell; otherwise remote builds can keep printing the same warning.
+if [[ "$DEPLOY_MODE" != "frontend" ]]; then
+    remove_invalid_npm_cache_env "$BACKEND_DIR" "API proxy"
+fi
+remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
 
 log "Installing locked frontend dependencies"
 (cd "$FRONTEND_DIR" && npm ci)

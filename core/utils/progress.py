@@ -231,6 +231,15 @@ async def upload_growing_file(
             size = path.stat().st_size
 
         total_size = size
+
+        # The producer has finished writing the source file, even though storage
+        # uploads may still be draining below. Publish the final source size now so
+        # callers can mark the download complete independently of upload completion.
+        if track_download and producer is not None:
+            progress.download_total = size
+            progress.download_transfer = size
+            progress.download_active = False
+
         offset: int = (part - start_part) * chunk_size
 
         while size >= offset + chunk_size:

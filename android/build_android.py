@@ -189,10 +189,16 @@ def main() -> int:
         )
 
     with zipfile.ZipFile(apk) as archive:
-        if "assets/mobile-env.json" not in archive.namelist():
+        names = set(archive.namelist())
+        if "assets/mobile-env.json" not in names:
             raise SystemExit(
                 "The APK is missing assets/mobile-env.json. Check the generated "
                 "asset source directory in android/app/build.gradle.kts."
+            )
+        if "res/raw/prod_ca_2021.crt" not in names:
+            raise SystemExit(
+                "The APK is missing the bundled Supabase root CA at "
+                "res/raw/prod_ca_2021.crt. Check android/app/src/main/res/raw/."
             )
 
     APK_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)

@@ -356,8 +356,14 @@ async def stream_zip64(
             async for source_chunk in entry.source:
                 if not source_chunk:
                     continue
+                next_size = uncompressed_size + len(source_chunk)
+                if next_size > expected_size:
+                    raise OSError(
+                        f'File "{entry.name}" streamed more than its declared size '
+                        f"({next_size} > {expected_size} bytes)"
+                    )
                 crc32 = zlib.crc32(source_chunk, crc32)
-                uncompressed_size += len(source_chunk)
+                uncompressed_size = next_size
                 offset += len(source_chunk)
                 yield source_chunk
 

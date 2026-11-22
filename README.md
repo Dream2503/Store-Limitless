@@ -1372,7 +1372,9 @@ The release version defaults to `0.1.0`; the GitHub tag defaults to `v$VERSION`.
 VERSION=0.2.0 GITHUB_RELEASE_TAG=v0.2.0 ./build.sh
 ```
 
-The script requires GitHub CLI authentication with permission to update `Dream2503/Store-Limitless` releases (`gh auth login`) and Vercel CLI authentication for the selected project. The Vercel projects remain independently linked: `store-limitless-frontend` for the frontend and `store-limitless` for the API proxy. Their existing production environment variables and deployment settings are retained.
+The script requires GitHub CLI authentication with permission to update `Dream2503/Store-Limitless` releases (`gh auth login`). Modes that deploy the Vercel frontend also require Vercel CLI authentication; the worker starts the login flow when needed. The Vercel projects remain independently linked: `store-limitless-frontend` for the frontend and `store-limitless` for the API proxy. Backend mode does not deploy either Vercel project.
+
+**Security:** the current Android APK bundles the credentials from `core/utils/env.py` in its private runtime configuration. Anyone who downloads the APK can extract those credentials. The unified builder checks GitHub repository visibility and refuses to upload this APK to a public repository by default. Prefer a private repository/release or move credentials to a secure server-side service. An explicit `ALLOW_PUBLIC_APK_WITH_EMBEDDED_SECRETS=1` override exists only for a deliberate decision to accept that exposure; rotate the embedded credentials first.
 
 Desktop builds automatically install/check the required Linux build packages and use Wine plus Windows Python to generate Windows executables. Android builds install/check JDK 17, Node.js, Gradle 8.13, Android SDK packages, and Chaquopy's Python 3.12 build interpreter. System package installation may require sudo privileges.
 

@@ -72,13 +72,20 @@
     touch-action: pan-y;
 }
 
-/* Keep nested scrolling contained instead of chaining to the page. */
+/* Contain vertical nested scrollers, but do not trap vertical gestures inside
+   horizontal-only wrappers. On mobile, the file table's overflow-x-auto shell
+   must pass vertical finger movement through to .dashboard-main-scroll. */
 .overflow-y-auto,
 .overflow-auto,
-.overflow-scroll,
+.overflow-scroll {
+    overscroll-behavior: contain;
+}
+
 .overflow-x-auto,
 .overflow-x-scroll {
-    overscroll-behavior: contain;
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
+    -webkit-overflow-scrolling: touch;
 }
 
 /* Let the main dashboard scroller chain a top-edge pull to the browser viewport.

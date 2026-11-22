@@ -8,6 +8,13 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
+import android.graphics.drawable.GradientDrawable
+import android.content.res.ColorStateList
+import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
+import android.widget.FrameLayout
+import android.widget.ProgressBar
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
@@ -28,6 +35,7 @@ import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private lateinit var webView: WebView
+    private lateinit var contentRoot: FrameLayout
     private val startupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     @Volatile private var folderPickerNext = false
@@ -38,6 +46,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureSystemBars()
+        createContentRoot()
 
         webView = WebView(this)
         configureWebView()
@@ -166,45 +176,168 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun configureSystemBars() {
+        // Match the Supabase-inspired dark workspace while keeping Android's
+        // status and gesture-navigation areas visually continuous with the app.
+        window.statusBarColor = COLOR_PAGE
+        window.navigationBarColor = COLOR_PAGE
+        window.decorView.systemUiVisibility = 0
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+    }
+
+    private fun createContentRoot() {
+        contentRoot = FrameLayout(this).apply {
+            setBackgroundColor(COLOR_PAGE)
+            // Android 15+ enforces edge-to-edge for targetSdk 35+. Apply the
+            // system-bar/cutout insets to the native root so the WebView's
+            // viewport starts below the status bar instead of hiding its toolbar.
+            setOnApplyWindowInsetsListener { view, insets ->
+                val topInset: Int
+                val bottomInset: Int
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val safeInsets = insets.getInsets(
+                        WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                    )
+                    topInset = safeInsets.top
+                    bottomInset = safeInsets.bottom
+                } else {
+                    @Suppress("DEPRECATION")
+                    run {
+                        topInset = insets.systemWindowInsetTop
+                        bottomInset = insets.systemWindowInsetBottom
+                    }
+                }
+                view.setPadding(0, topInset, 0, bottomInset)
+                WindowInsets.CONSUMED
+            }
+        }
+        setContentView(contentRoot)
+        contentRoot.requestApplyInsets()
+    }
+
+    private fun showInContent(view: View) {
+        contentRoot.removeAllViews()
+        contentRoot.addView(
+            view,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+    }
+
     private fun launchApp() {
-        setContentView(webView)
+        showInContent(webView)
         webView.loadUrl(frontendUrl)
     }
 
     private fun showStartupFailure(detail: String) {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = android.view.Gravity.CENTER
+            gravity = Gravity.CENTER
             setPadding(dp(28), dp(28), dp(28), dp(28))
-            setBackgroundColor(0xFF171717.toInt())
+            setBackgroundColor(COLOR_PAGE)
         }
         root.addView(TextView(this).apply {
-            text = "Local StoreLimitless server could not start"
+            text = "StoreLimitless couldn't start"
             textSize = 21f
-            setTextColor(0xFFF5F5F5.toInt())
+            gravity = Gravity.CENTER
+            setTextColor(COLOR_TEXT)
         })
         root.addView(TextView(this).apply {
             text = detail + "\n\nFull logs: Phone storage/Android/media/${packageName}/mobile-startup.log and logs.log."
             textSize = 14f
-            setTextColor(0xFFB5B5B5.toInt())
+            gravity = Gravity.CENTER
+            setTextColor(COLOR_MUTED)
             setPadding(0, dp(16), 0, dp(20))
         })
         root.addView(Button(this).apply {
             text = "Retry startup"
             setOnClickListener { startLocalBackend() }
         })
-        setContentView(root)
+        showInContent(root)
     }
 
     private fun showStartupMessage(message: String) {
-        val statusView = TextView(this).apply {
-            text = message
-            textSize = 15f
-            gravity = android.view.Gravity.CENTER
-            setPadding(dp(32), dp(32), dp(32), dp(32))
-            setTextColor(0xFF202020.toInt())
+        val screen = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(COLOR_PAGE, 0xFF101713.toInt(), COLOR_PAGE)
+            )
         }
-        setContentView(statusView)
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(28), dp(34), dp(28), dp(30))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(COLOR_SURFACE)
+                setStroke(dp(1), COLOR_BORDER)
+                cornerRadius = dp(22).toFloat()
+            }
+        }
+
+        val mark = TextView(this).apply {
+            text = "S"
+            textSize = 34f
+            gravity = Gravity.CENTER
+            setTextColor(0xFFFFFFFF.toInt())
+            typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF1B8A5A.toInt(), 0xFF075333.toInt())
+            ).apply { cornerRadius = dp(19).toFloat() }
+        }
+        card.addView(mark, LinearLayout.LayoutParams(dp(68), dp(68)).apply {
+            bottomMargin = dp(22)
+        })
+
+        card.addView(TextView(this).apply {
+            text = "StoreLimitless"
+            textSize = 25f
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+            setTextColor(COLOR_TEXT)
+        })
+
+        card.addView(TextView(this).apply {
+            text = "YOUR PRIVATE CLOUD WORKSPACE"
+            textSize = 10f
+            letterSpacing = 0.18f
+            gravity = Gravity.CENTER
+            setTextColor(COLOR_ACCENT)
+            setPadding(0, dp(9), 0, dp(26))
+        })
+
+        val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(COLOR_ACCENT)
+            progressTintList = ColorStateList.valueOf(COLOR_ACCENT)
+            backgroundTintList = ColorStateList.valueOf(COLOR_BORDER)
+        }
+        card.addView(progress, LinearLayout.LayoutParams(dp(176), dp(4)).apply {
+            bottomMargin = dp(20)
+        })
+
+        card.addView(TextView(this).apply {
+            text = message.replace("…", "...")
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(COLOR_MUTED)
+        })
+
+        screen.addView(card, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        showInContent(screen)
     }
 
     private fun requestNotificationPermission() {
@@ -397,5 +530,11 @@ class MainActivity : Activity() {
         private const val TAG = "StoreLimitlessMobile"
         private const val MAX_FOLDER_FILES = 5_000
         private const val NOTIFICATION_PERMISSION_REQUEST = 4109
+        private const val COLOR_PAGE = 0xFF0B0E0C.toInt()
+        private const val COLOR_SURFACE = 0xFF171D19.toInt()
+        private const val COLOR_BORDER = 0xFF2E3A32.toInt()
+        private const val COLOR_TEXT = 0xFFF5F7F6.toInt()
+        private const val COLOR_MUTED = 0xFF9AA79E.toInt()
+        private const val COLOR_ACCENT = 0xFF3ECF8E.toInt()
     }
 }

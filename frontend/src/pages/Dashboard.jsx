@@ -1044,12 +1044,15 @@ export default function DashboardPage({active = true} = {}) {
             return;
         }
         if (action === "details") {
-            if (actionItems.length > 1) {
+            const activeDetailsItems = actionItems.filter((candidate) =>
+                !candidate.is_deleted && !candidate.object?.is_deleted && !candidate.object?.deleted_at
+            );
+            if (activeDetailsItems.length > 1) {
                 setDetailsTarget(null);
-                setDetailsSelection(actionItems);
-            } else {
+                setDetailsSelection(activeDetailsItems);
+            } else if (activeDetailsItems.length === 1) {
                 setDetailsSelection(null);
-                setDetailsTarget(item);
+                setDetailsTarget(activeDetailsItems[0]);
             }
             return;
         }
@@ -2774,7 +2777,7 @@ export default function DashboardPage({active = true} = {}) {
             onRename={renameItem}
         />)}
 
-        {detailsSelection && (<MultiSelectionDetailsModal
+        {detailsSelection?.length > 0 && (<MultiSelectionDetailsModal
             items={detailsSelection}
             onClose={() => setDetailsSelection(null)}
         />)}
@@ -2821,7 +2824,9 @@ export default function DashboardPage({active = true} = {}) {
 
 /** Shows metadata that is meaningful across a multi-item selection. */
 function MultiSelectionDetailsModal({items, onClose}) {
-    const selected = Array.isArray(items) ? items : [];
+    const selected = Array.isArray(items) ? items.filter((item) =>
+        !item?.is_deleted && !item?.object?.is_deleted && !item?.object?.deleted_at
+    ) : [];
     const files = selected.filter((item) => item.type === "file");
     const folders = selected.filter((item) => item.type === "folder");
     const getFolderPath = (item) => String(item.path ?? item.object?.path ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
@@ -2894,11 +2899,9 @@ function MultiSelectionDetailsModal({items, onClose}) {
                         file size</p><p
                         className="mt-1 text-xl font-semibold tabular-nums text-[#3ecf8e]">{formatFileSize(knownBytes)}</p>{folders.length > 0 &&
                         <p className="mt-1 text-[11px] leading-relaxed text-[#718477]">Includes known sizes throughout selected folders. Nested selections and files inside selected folders are counted only once.</p>}</div>
-                    <div className="rounded-lg border border-[#293b30] bg-[#0c110e] p-3"><p className="text-xs text-[#8ca296]">File types</p><p
+                    <div className="col-span-2 rounded-lg border border-[#293b30] bg-[#0c110e] p-3"><p className="text-xs text-[#8ca296]">File types</p><p
                         className="mt-1 break-words text-sm text-[#dce9e0]">{uniqueTypes.length ? uniqueTypes.map((type) => `.${type}`).join(", ") : "None"}</p>
                     </div>
-                    <div className="rounded-lg border border-[#293b30] bg-[#0c110e] p-3"><p className="text-xs text-[#8ca296]">Deleted items</p><p
-                        className="mt-1 text-sm text-[#dce9e0]">{selected.filter((item) => item.is_deleted).length}</p></div>
                 </div>
                 <div className="max-h-44 overflow-y-auto rounded-lg border border-[#293b30]">
                     {selected.map((item) => <div key={item.key}

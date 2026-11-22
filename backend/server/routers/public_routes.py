@@ -445,6 +445,16 @@ async def _stream_staged_zip_range(
     state.readers += 1
     position = range_start
     try:
+        # The first GET can reach the reader before the background builder has
+        # opened its output file. Wait for file creation (or a builder failure)
+        # rather than failing the download with FileNotFoundError.
+        async with state.condition:
+            await state.condition.wait_for(
+                lambda: state.path.exists() or state.completed or state.error is not None
+            )
+        if state.error is not None and not state.path.exists():
+            raise OSError("ZIP archive creation failed") from state.error
+
         with state.path.open("rb") as source:
             while position <= range_end:
                 async with state.condition:

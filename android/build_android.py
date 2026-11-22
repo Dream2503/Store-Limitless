@@ -23,9 +23,10 @@ ANDROID_DIR = ROOT / "android"
 ENV_FILE = ROOT / "core" / "utils" / "env.py"
 BUILD_DIR = ROOT / "build"
 GENERATED_ASSETS = BUILD_DIR / "generated" / "mobile-assets"
-GENERATED_CONFIG = GENERATED_ASSETS / "mobile-env.json"
+GENERATED_RUNTIME_ASSETS = GENERATED_ASSETS / "runtime"
+GENERATED_CONFIG = GENERATED_RUNTIME_ASSETS / "mobile-env.json"
 CA_CERT_SOURCE = ANDROID_DIR / "app" / "src" / "main" / "res" / "raw" / "prod_ca_2021.crt"
-GENERATED_CA_CERT = GENERATED_ASSETS / "postgres-ca.crt"
+GENERATED_CA_CERT = GENERATED_RUNTIME_ASSETS / "postgres-ca.crt"
 APK_OUTPUT_DIR = ROOT / "releases" / "android"
 APK_OUTPUT = APK_OUTPUT_DIR / "StoreLimitless.apk"
 
@@ -159,7 +160,7 @@ def main() -> int:
         )
 
     config = load_environment()
-    GENERATED_ASSETS.mkdir(parents=True, exist_ok=True)
+    GENERATED_RUNTIME_ASSETS.mkdir(parents=True, exist_ok=True)
     if not CA_CERT_SOURCE.is_file():
         raise SystemExit(f"Supabase root CA source file is missing: {CA_CERT_SOURCE}")
     try:
@@ -203,12 +204,12 @@ def main() -> int:
 
     with zipfile.ZipFile(apk) as archive:
         names = set(archive.namelist())
-        if "assets/mobile-env.json" not in names:
+        if "assets/runtime/mobile-env.json" not in names:
             raise SystemExit(
-                "The APK is missing assets/mobile-env.json. Check the generated "
+                "The APK is missing assets/runtime/mobile-env.json. Check the generated "
                 "asset source directory in android/app/build.gradle.kts."
             )
-        certificate_asset = "assets/postgres-ca.crt"
+        certificate_asset = "assets/runtime/postgres-ca.crt"
         if certificate_asset not in names:
             raise SystemExit(
                 f"The APK is missing {certificate_asset}. Check the generated "

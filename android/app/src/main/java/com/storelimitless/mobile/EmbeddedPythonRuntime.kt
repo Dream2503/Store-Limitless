@@ -173,7 +173,7 @@ internal object EmbeddedPythonRuntime {
         val temporary = File(destinationRoot, ".postgres-ca.crt.tmp")
 
         try {
-            context.resources.openRawResource(R.raw.prod_ca_2021).use { input ->
+            context.assets.open("postgres-ca.crt").use { input ->
                 FileOutputStream(temporary).use { output ->
                     input.copyTo(output)
                     output.fd.sync()

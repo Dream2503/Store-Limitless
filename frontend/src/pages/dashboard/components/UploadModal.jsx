@@ -345,6 +345,14 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
         const torrentLinks = uploadMode === "link" ? links.map((value, index) => ({
             value, index
         })).filter(({value}) => value.toLowerCase().startsWith("magnet:?")) : [];
+        const httpDirectoryLinks = uploadMode === "link" ? links.map((value, index) => ({value, index})).filter(({value}) => {
+            try {
+                const parsed = new URL(value);
+                return ["http:", "https:"].includes(parsed.protocol) && parsed.pathname.endsWith("/");
+            } catch {
+                return false;
+            }
+        }) : [];
 
         if (uploadRunRef.current) return;
         uploadRunRef.current = true;
@@ -745,67 +753,70 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             // queue and replace the active tray item when their turn begins.
             if (modal) onClose?.(); else navigate(directoryToRoute(directory));
 
-            if (torrentLinks.length === 1 && links.length === 1) {
+            if ((torrentLinks.length === 1 || httpDirectoryLinks.length === 1) && links.length === 1) {
                 // Keep the existing single-torrent selection flow. Multi-link queues use
                 // the frontend's sequential worker below, including torrent magnets.
                 void (async () => {
                     try {
+                        const isTorrentSelection = torrentLinks.length === 1;
+                        const sourceLink = isTorrentSelection ? torrentLinks[0] : httpDirectoryLinks[0];
+                        const previewRoute = isTorrentSelection ? "torrent-preview" : "http-directory-preview";
+                        const sourceLabel = isTorrentSelection ? "torrent" : "HTTP directory";
                         await publishBatch({
-                            status: "uploading", message: "Inspecting torrent metadata", current_name: "Inspecting torrent metadata"
+                            status: "uploading",
+                            message: `Inspecting ${sourceLabel}`,
+                            current_name: `Inspecting ${sourceLabel}`,
                         });
-                        const previews = await Promise.all(torrentLinks.map(async ({value, index}) => {
-                            const params = new URLSearchParams({link: value});
-                            let response;
-                            for (let attempt = 0; attempt < 3; attempt += 1) {
-                                try {
-                                    response = await fetch(`${API_URL}/auth/torrent-preview?${params.toString()}`, {
-                                        headers: {Authorization: `Bearer ${token}`}, cache: "no-store",
-                                    });
-                                } catch (error) {
-                                    if (attempt === 2) throw error;
-                                    await new Promise((resolve) => window.setTimeout(resolve, 1000 * (attempt + 1)));
-                                    continue;
-                                }
-
-                                // A transient Cloudflare/Vercel upstream 502/503 can occur
-                                // while the Colab tunnel is reconnecting. Retry those responses,
-                                // but do not repeat slow metadata discovery for validation errors.
-                                if (![502, 503].includes(response.status) || attempt === 2) break;
-                                await response.body?.cancel();
+                        const params = new URLSearchParams({link: sourceLink.value});
+                        let response;
+                        for (let attempt = 0; attempt < 3; attempt += 1) {
+                            try {
+                                response = await fetch(`${API_URL}/auth/${previewRoute}?${params.toString()}`, {
+                                    headers: {Authorization: `Bearer ${token}`}, cache: "no-store",
+                                });
+                            } catch (error) {
+                                if (attempt === 2) throw error;
                                 await new Promise((resolve) => window.setTimeout(resolve, 1000 * (attempt + 1)));
+                                continue;
                             }
-
-                            if (!response.ok) {
-                                let detail = `Could not inspect torrent (${response.status})`;
-                                try {
-                                    const payload = await response.json();
-                                    detail = payload.detail || detail;
-                                } catch {
-                                    // Keep the HTTP status message when the response is not JSON.
-                                }
-                                throw new Error(detail);
+                            if (![502, 503].includes(response.status) || attempt === 2) break;
+                            await response.body?.cancel();
+                            await new Promise((resolve) => window.setTimeout(resolve, 1000 * (attempt + 1)));
+                        }
+                        if (!response?.ok) {
+                            let detail = `Could not inspect ${sourceLabel} (${response?.status || "network error"})`;
+                            try {
+                                const payload = await response.json();
+                                detail = payload.detail || detail;
+                            } catch {
+                                // Keep the HTTP status message when the response is not JSON.
                             }
-                            const preview = await response.json();
-                            if (!Array.isArray(preview.files) || preview.files.length === 0) {
-                                throw new Error(`Torrent ${preview.name || value} contains no selectable files.`);
-                            }
-                            return {
-                                link: value, queueIndex: index, name: String(preview.name || "Torrent"), files: preview.files.map((item) => ({
-                                    index: Number(item.index),
-                                    path: String(item.path || ""),
-                                    name: String(item.path || "").split("/").slice(1).join("/") || String(item.path || "").split("/").pop(),
-                                    size: Number(item.size) || 0,
-                                })),
-                            };
-                        }));
+                            throw new Error(detail);
+                        }
+                        const preview = await response.json();
+                        if (!Array.isArray(preview.files) || preview.files.length === 0) {
+                            throw new Error(`${preview.name || sourceLabel} contains no selectable files.`);
+                        }
+                        const previews = [{
+                            link: sourceLink.value,
+                            queueIndex: sourceLink.index,
+                            sourceType: isTorrentSelection ? "torrent" : "http-directory",
+                            name: String(preview.name || (isTorrentSelection ? "Torrent" : "HTTP directory")),
+                            files: preview.files.map((item) => ({
+                                index: Number(item.index),
+                                path: String(item.path || item.name || ""),
+                                name: String(item.name || item.path || "").split("/").pop(),
+                                size: Number(item.size) || 0,
+                            })),
+                        }];
                         await publishBatch({
                             status: "queued",
-                            message: "Torrent metadata ready. Select files to begin.",
+                            message: `${sourceLabel} listing ready. Select files to begin.`,
                             current_name: "",
                             torrent_files: previews,
-                            items: previews.map((torrent) => ({
-                                name: torrent.name,
-                                size: torrent.files.reduce((total, item) => total + item.size, 0),
+                            items: previews.map((source) => ({
+                                name: source.name,
+                                size: source.files.reduce((total, item) => total + item.size, 0),
                                 status: "queued",
                                 message: "Ready to select files",
                             })),

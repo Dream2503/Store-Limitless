@@ -2,8 +2,6 @@ package com.storelimitless.mobile
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlarmManager
-import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -12,7 +10,6 @@ import android.os.Bundle
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
-import android.text.InputType
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -22,7 +19,6 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -37,9 +33,6 @@ class MainActivity : Activity() {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     @Volatile private var folderPickerNext = false
     private var folderPickerRequest = false
-    private var appLoaded = false
-    private var showingConfigScreen = false
-
     private val fileChooserRequestCode = 4107
     private val folderChooserRequestCode = 4108
     private val frontendUrl = "http://127.0.0.1:5173"
@@ -50,27 +43,10 @@ class MainActivity : Activity() {
         webView = WebView(this)
         configureWebView()
 
-        // Always show the single environment editor on launch. Existing values are
-        // restored from encrypted storage so the user can review or replace the block.
-        val savedConfig = EncryptedConfigStore.load(this)
-        showConfigScreen(savedConfig)
+        startLocalBackend()
 
         MobileTransferScheduler.restoreActiveState(this)
         requestNotificationPermission()
-    }
-
-    private fun isConfigurationComplete(config: JSONObject?): Boolean {
-        if (config == null) return false
-        val databaseUrl = config.optString("DATABASE_URL").trim()
-        val secret = config.optString("SECRET_KEY").trim()
-        val hasDiscord = config.optString("DISCORD_TOKEN").isNotBlank() &&
-            config.optString("DISCORD_FILE_DUMP_ID").toLongOrNull()?.let { it > 0L } == true
-        val hasTelegram = config.optString("TELEGRAM_API_ID").toIntOrNull()?.let { it > 0 } == true &&
-            config.optString("TELEGRAM_API_HASH").isNotBlank() &&
-            config.optString("TELEGRAM_TOKEN").isNotBlank() &&
-            config.optString("TELEGRAM_FILE_DUMP_ID").toLongOrNull()?.let { it != 0L } == true
-        return (databaseUrl.startsWith("postgresql://", true) || databaseUrl.startsWith("postgres://", true)) &&
-            secret.length >= 32 && (hasDiscord || hasTelegram)
     }
 
     private fun configureWebView() {
@@ -163,171 +139,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showConfigScreen(existing: JSONObject?) {
-        showingConfigScreen = true
-        window.setFlags(
-            android.view.WindowManager.LayoutParams.FLAG_SECURE,
-            android.view.WindowManager.LayoutParams.FLAG_SECURE
-        )
-
-        val scroll = ScrollView(this)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(28), dp(24), dp(32))
-            setBackgroundColor(0xFF171717.toInt())
-        }
-
-        container.addView(TextView(this).apply {
-            text = "Configure StoreLimitless"
-            textSize = 23f
-            setTextColor(0xFFF5F5F5.toInt())
-        })
-
-        container.addView(TextView(this).apply {
-            text = "Paste your environment variables below in one go. Both KEY=value and KEY: type = \"value\" formats are supported. Values are stored encrypted on this device, then the local API and interface start automatically."
-            textSize = 14f
-            setTextColor(0xFFB5B5B5.toInt())
-            setPadding(0, dp(10), 0, dp(16))
-        })
-
-        val keys = listOf(
-            "DATABASE_URL", "SECRET_KEY", "GOOGLE_API_KEY",
-            "DISCORD_TOKEN", "DISCORD_FILE_DUMP_ID",
-            "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_TOKEN",
-            "TELEGRAM_FILE_DUMP_ID", "TELEGRAM_USER_SESSION_STRING",
-            "STORELIMITLESS_PROXY_TOKEN"
-        )
-        val input = EditText(this).apply {
-            setTextSize(14f)
-            setTextColor(0xFFF5F5F5.toInt())
-            setHintTextColor(0xFF777777.toInt())
-            hint = "DATABASE_URL: str = \"postgresql://...\\nSECRET_KEY: str = \"...\""
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            setBackgroundColor(0xFF262626.toInt())
-            minLines = 14
-            maxLines = 24
-            gravity = android.view.Gravity.TOP or android.view.Gravity.START
-            inputType = InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
-                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-            isVerticalScrollBarEnabled = true
-            setHorizontallyScrolling(false)
-            existing?.let { config ->
-                val lines = keys.mapNotNull { key ->
-                    val value = config.optString(key).takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    "$key=$value"
-                }
-                if (lines.isNotEmpty()) setText(lines.joinToString("\n"))
-            }
-        }
-        container.addView(
-            input,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(360)
-            )
-        )
-
-        container.addView(TextView(this).apply {
-            text = "Required: DATABASE_URL, SECRET_KEY, and at least one complete storage provider (Discord or Telegram). Optional keys can be omitted. The text is not sent to any remote service by this setup screen."
-            textSize = 12f
-            setTextColor(0xFF9B9B9B.toInt())
-            setPadding(0, dp(14), 0, dp(16))
-        })
-
-        container.addView(Button(this).apply {
-            text = if (appLoaded) "Save and restart" else "Save and start"
-            setOnClickListener {
-                val config = try {
-                    parseEnvironmentText(input.text.toString())
-                } catch (error: Exception) {
-                    showMessage(error.message ?: "Could not parse environment variables.")
-                    return@setOnClickListener
-                }
-
-                val databaseUrl = config.optString("DATABASE_URL").trim()
-                val secret = config.optString("SECRET_KEY").trim()
-                val hasDiscord = config.optString("DISCORD_TOKEN").isNotBlank() &&
-                    config.optString("DISCORD_FILE_DUMP_ID").toLongOrNull()?.let { it > 0L } == true
-                val hasTelegram = config.optString("TELEGRAM_API_ID").toIntOrNull()?.let { it > 0 } == true &&
-                    config.optString("TELEGRAM_API_HASH").isNotBlank() &&
-                    config.optString("TELEGRAM_TOKEN").isNotBlank() &&
-                    config.optString("TELEGRAM_FILE_DUMP_ID").toLongOrNull()?.let { it != 0L } == true
-
-                when {
-                    !(databaseUrl.startsWith("postgresql://", true) || databaseUrl.startsWith("postgres://", true)) ->
-                        showMessage("DATABASE_URL must be a valid PostgreSQL connection URL.")
-                    secret.length < 32 ->
-                        showMessage("SECRET_KEY must contain at least 32 characters.")
-                    !hasDiscord && !hasTelegram ->
-                        showMessage("Provide a complete Discord or Telegram storage-provider configuration.")
-                    else -> {
-                        try {
-                            EncryptedConfigStore.save(this@MainActivity, config)
-                            input.text?.clear()
-                            if (appLoaded) {
-                                showMessage("Configuration saved. Restarting the local server.")
-                                restartApplication()
-                            } else {
-                                startLocalBackend()
-                            }
-                        } catch (error: Exception) {
-                            Log.e(TAG, "Could not save local server configuration", error)
-                            showMessage(error.message ?: "Could not save configuration.")
-                        }
-                    }
-                }
-            }
-        })
-
-        if (appLoaded) {
-            container.addView(Button(this).apply {
-                text = "Cancel"
-                setOnClickListener {
-                    showingConfigScreen = false
-                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                    setContentView(webView)
-                }
-            })
-        }
-
-        scroll.addView(container)
-        setContentView(scroll)
-    }
-
-    private fun parseEnvironmentText(raw: String): JSONObject {
-        val parsed = JSONObject()
-        val assignment = Regex(
-            """^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=]+)?\s*=\s*(.*?)\s*$"""
-        )
-        raw.lineSequence().forEachIndexed { index, original ->
-            val line = original.trim()
-            if (line.isEmpty() || line.startsWith("#")) return@forEachIndexed
-            val match = assignment.matchEntire(line)
-                ?: throw IllegalArgumentException("Invalid environment-variable syntax on line ${index + 1}.")
-            val key = match.groupValues[1]
-            var value = match.groupValues[2].trim()
-            if (value.length >= 2 &&
-                ((value.first() == '"' && value.last() == '"') ||
-                 (value.first() == '\'' && value.last() == '\''))
-            ) {
-                value = value.substring(1, value.length - 1)
-            }
-            if (key in setOf(
-                    "DATABASE_URL", "SECRET_KEY", "GOOGLE_API_KEY",
-                    "DISCORD_TOKEN", "DISCORD_FILE_DUMP_ID",
-                    "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_TOKEN",
-                    "TELEGRAM_FILE_DUMP_ID", "TELEGRAM_USER_SESSION_STRING",
-                    "STORELIMITLESS_PROXY_TOKEN"
-                )
-            ) {
-                parsed.put(key, value)
-            }
-        }
-        return parsed
-    }
-
     private fun startLocalBackend() {
         showStartupMessage("Starting StoreLimitless localhost servers…")
         startupExecutor.execute {
@@ -357,33 +168,8 @@ class MainActivity : Activity() {
     }
 
     private fun launchApp() {
-        showingConfigScreen = false
-        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-        appLoaded = true
         setContentView(webView)
         webView.loadUrl(frontendUrl)
-    }
-
-    private fun restartApplication() {
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-            ?: run {
-                showMessage("Close and reopen StoreLimitless to apply the new server settings.")
-                return
-            }
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            4110,
-            launchIntent,
-            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        getSystemService(AlarmManager::class.java)?.set(
-            AlarmManager.RTC,
-            System.currentTimeMillis() + 750L,
-            pendingIntent
-        )
-        finishAffinity()
-        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     private fun showStartupFailure(detail: String) {
@@ -405,8 +191,8 @@ class MainActivity : Activity() {
             setPadding(0, dp(16), 0, dp(20))
         })
         root.addView(Button(this).apply {
-            text = "Edit local server configuration"
-            setOnClickListener { showConfigScreen(EncryptedConfigStore.load(this@MainActivity)) }
+            text = "Retry startup"
+            setOnClickListener { startLocalBackend() }
         })
         setContentView(root)
     }
@@ -574,19 +360,13 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun openSettings() {
             runOnUiThread {
-                showConfigScreen(EncryptedConfigStore.load(this@MainActivity))
+                showMessage("Edit core/utils/env.py on your build computer and rebuild the Android APK to change server credentials.")
             }
         }
     }
 
     @Deprecated("Deprecated in Android API")
     override fun onBackPressed() {
-        if (showingConfigScreen && appLoaded) {
-            showingConfigScreen = false
-            setContentView(webView)
-            return
-        }
-
         if (MobileTransferScheduler.hasActiveTransfers(this)) {
             moveTaskToBack(true)
             showMessage("Transfers are running in the background. Reopen StoreLimitless to monitor them.")

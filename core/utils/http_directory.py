@@ -781,6 +781,7 @@ async def download_http_directory(
             "upload_speed": 0.0,
             "upload_eta": None,
             "status": "queued",
+            "download_complete": False,
             "message": "Queued for download",
         }
         items.append(item)
@@ -855,7 +856,11 @@ async def download_http_directory(
 
         progress.name = listing.root_name
         progress.ingestion_type = "http_directory"
-        progress.download_active = any(item.get("status") in {"queued", "downloading"} for item in items)
+        progress.download_active = any(
+            not bool(item.get("download_complete"))
+            and item.get("status") not in {"error", "cancelled", "skipped", "completed"}
+            for item in items
+        )
         progress.download_transfer = download_transfer
         progress.download_total = download_total
         progress.transfer = upload_transfer
@@ -869,9 +874,11 @@ async def download_http_directory(
         progress.file_counts = {
             "discovered": len(items),
             "pending": sum(item.get("status") == "queued" for item in items),
-            "downloading": sum(item.get("status") == "downloading" for item in items),
-            "downloaded": sum(item.get("status") in {"uploading", "completed"} for item in items),
-            "waiting_upload": 0,
+            "downloading": sum(
+                item.get("status") == "downloading" for item in items
+            ),
+            "downloaded": sum(bool(item.get("download_complete")) for item in items),
+            "waiting_upload": sum(item.get("status") == "waiting_upload" for item in items),
             "uploading": sum(item.get("status") == "uploading" for item in items),
             "completed": sum(item.get("status") == "completed" for item in items),
             "failed": sum(item.get("status") == "error" for item in items),
@@ -920,6 +927,27 @@ async def download_http_directory(
                         downloaded = max(0, int(child_progress.download_transfer or 0))
                         uploaded = max(0, int(child_progress.transfer or 0))
                         stored_size = max(0, int(child_progress.total or download_size))
+                        download_complete = bool(download_size > 0 and downloaded >= download_size)
+                        if uploaded > 0 and not download_complete:
+                            stage = "uploading"
+                            message = (
+                                f"Downloading + uploading · "
+                                f"{downloaded * 100 / download_size:.1f}% downloaded"
+                                if download_size else "Downloading + uploading"
+                            )
+                        elif uploaded > 0:
+                            stage = "uploading"
+                            message = (
+                                f"Uploading · {uploaded * 100 / max(1, stored_size):.1f}%"
+                                if stored_size else "Uploading"
+                            )
+                        elif download_complete:
+                            stage = "waiting_upload"
+                            message = "Download complete · waiting for upload"
+                        else:
+                            stage = "downloading"
+                            message = str(child_progress.message or "Downloading file")[:300]
+
                         item.update({
                             "name": target_path,
                             "path": target_path,
@@ -928,12 +956,11 @@ async def download_http_directory(
                             "transfer": uploaded,
                             "download_transfer": downloaded,
                             "download_total": download_size,
+                            "download_complete": download_complete,
                             "upload_transfer": uploaded,
                             "upload_total": max(stored_size, download_size),
-                            # Unknown-length downloads remain in the download stage until
-                            # the producer completes and publishes its final byte count.
-                            "status": "uploading" if download_size > 0 and downloaded >= download_size else "downloading",
-                            "message": str(child_progress.message or "Downloading file")[:300],
+                            "status": stage,
+                            "message": message,
                         })
                         await sleep(0)
 
@@ -948,6 +975,7 @@ async def download_http_directory(
                     "transfer": final_size,
                     "download_transfer": final_size,
                     "download_total": final_size,
+                    "download_complete": True,
                     "upload_transfer": final_size,
                     "upload_total": final_size,
                     "download_speed": 0.0,

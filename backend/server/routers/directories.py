@@ -79,8 +79,14 @@ async def create_zip_download_link(
 
     write_log("INFO", Database, "ZIP LINK", user.username, f"Created ZIP link file_count={len(file_ids)} folder_count={len(folder_ids)}")
     return {
-        "public_token": create_public_zip_token(file_ids, user.username, folder_ids=folder_ids, session_token=session_token),
-        "expires_in": 900,
+        "public_token": create_public_zip_token(
+            file_ids,
+            user.username,
+            folder_ids=folder_ids,
+            expires_in=6 * 60 * 60,
+            session_token=session_token,
+        ),
+        "expires_in": 6 * 60 * 60,
     }
 
 

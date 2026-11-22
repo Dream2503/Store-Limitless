@@ -5,10 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import shutil
 import time
+import zlib
 import unicodedata
-from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from typing import cast
@@ -23,9 +22,8 @@ from backend.database.models import Directory, File, User
 from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
 from backend.database.redis_server import Redis
 from backend.server.jwt_handler import get_current_user
-from backend.server.security import resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
-from backend.server.zip_stream import ZipStreamEntry, stream_zip64, zip64_stored_content_length
-from core.config import TRANSFER_PATH
+from backend.server.security import create_public_zip_token, resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
+from backend.server.zip_stream import VirtualZip64Archive, ZipStreamEntry, stream_zip64
 from core.data_center import Database
 from core.stream import Stream
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
@@ -496,296 +494,143 @@ def _safe_zip_download_filename(value: str | None) -> str:
     return filename
 
 
-# ZIP archives are staged as they are streamed to the browser. The independent
-# builder keeps running if a tunnel/client connection is cancelled, so a later
-# Range request can seek directly to the requested byte instead of rebuilding
-# the preceding gigabytes of ZIP output.
-ZIP_CACHE_DIR = TRANSFER_PATH / "zip_downloads"
-ZIP_CACHE_TTL_SECONDS = 6 * 60 * 60
-ZIP_CACHE_RESERVE_BYTES = 512 * 1024 * 1024
-ZIP_CACHE_READ_CHUNK_BYTES = 4 * 1024 * 1024
+# ZIP downloads retain only small CRC32 metadata. The archive itself is never
+# assembled or written to disk: virtual byte offsets are mapped directly to
+# source-file byte ranges by VirtualZip64Archive.
+ZIP_CRC_CACHE_TTL_SECONDS = 6 * 60 * 60
+_ZIP_CRC_MEMORY: dict[str, tuple[int, int]] = {}
+_ZIP_CRC_LOCKS: dict[str, asyncio.Lock] = {}
 
 
-@dataclass(slots=True)
-class _ZipArchiveState:
-    path: Path
-    archive_length: int
-    etag: str
-    expires_at: int
-    condition: asyncio.Condition = field(default_factory=asyncio.Condition)
-    bytes_written: int = 0
-    completed: bool = False
-    error: Exception | None = None
-    task: asyncio.Task[None] | None = None
-    readers: int = 0
+def _zip_range_headers(
+        range_header: str | None,
+        if_range: str | None,
+        etag: str,
+        total: int,
+) -> tuple[int, int, bool] | None:
+    """Resolve one HTTP byte range. Return None when the range is invalid."""
+
+    if range_header and if_range and if_range.strip() != etag:
+        range_header = None
+
+    if not range_header:
+        return 0, total - 1, False
+
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+    if match is None or "," in range_header:
+        return None
+
+    first, last = match.groups()
+    if first:
+        start = int(first)
+        end = int(last) if last else total - 1
+        if start >= total or end < start:
+            return None
+        return start, min(end, total - 1), True
+
+    suffix_length = int(last or 0)
+    if suffix_length <= 0:
+        return None
+    return max(0, total - suffix_length), total - 1, True
 
 
-_ZIP_ARCHIVES: dict[str, _ZipArchiveState] = {}
-_ZIP_ARCHIVE_CREATE_LOCK = asyncio.Lock()
+def _zip_crc_key(archive_key: str, entry_index: int) -> str:
+    """Build a Redis key for one checksum within an immutable archive snapshot."""
+
+    return f"storelimitless:zip-crc:{archive_key}:{entry_index}"
 
 
-def _write_zip_chunk(output, chunk: bytes) -> None:
-    """Write and flush one staged ZIP chunk so range readers can consume it."""
+async def _read_zip_crc_cache(cache_key: str) -> int | None:
+    """Read a small CRC32 value from the process cache or Redis."""
 
-    output.write(chunk)
-    output.flush()
+    now = int(time.time())
+    memory_value = _ZIP_CRC_MEMORY.get(cache_key)
+    if memory_value is not None:
+        checksum, expires_at = memory_value
+        if expires_at > now:
+            return checksum
+        _ZIP_CRC_MEMORY.pop(cache_key, None)
 
-
-def _read_zip_chunk(source, offset: int, length: int) -> bytes:
-    """Read one requested archive range from its exact file offset."""
-
-    source.seek(offset)
-    return source.read(length)
-
-
-async def _build_staged_zip_archive(state: _ZipArchiveState, entries: list[ZipStreamEntry]) -> None:
-    """Build one archive independently of any individual HTTP response."""
-
-    started_at = time.monotonic()
     try:
-        state.path.parent.mkdir(parents=True, exist_ok=True)
-        with state.path.open("wb") as output:
-            async for chunk in stream_zip64(entries):
-                if not chunk:
-                    continue
-                await asyncio.to_thread(_write_zip_chunk, output, chunk)
-                async with state.condition:
-                    state.bytes_written += len(chunk)
-                    state.condition.notify_all()
-
-        if state.bytes_written != state.archive_length:
-            raise OSError(
-                f"ZIP writer produced {state.bytes_written} bytes; expected {state.archive_length}"
-            )
-
-        async with state.condition:
-            state.completed = True
-            state.condition.notify_all()
-
-        write_log(
-            "INFO",
-            Database,
-            "ZIP DOWNLOAD",
-            "server",
-            f"ZIP archive staged bytes={state.bytes_written} expected={state.archive_length} "
-            f"duration={time.monotonic() - started_at:.1f}s path={state.path.name}",
-        )
-    except asyncio.CancelledError:
-        state.error = RuntimeError("ZIP archive staging expired")
-        async with state.condition:
-            state.condition.notify_all()
-        raise
+        cached = await Redis.get_json(cache_key)
     except Exception as error:
-        state.error = error
         write_log(
-            "ERROR",
+            "WARNING",
             Database,
-            "ZIP DOWNLOAD",
+            "ZIP CRC CACHE",
             "server",
-            f"ZIP archive staging failed bytes={state.bytes_written} expected={state.archive_length} "
-            f"error={type(error).__name__}: {sanitize_sensitive_urls(str(error))[:300]}",
+            f"CRC cache read failed error={type(error).__name__}: {sanitize_sensitive_urls(str(error))[:180]}",
         )
-        async with state.condition:
-            state.condition.notify_all()
+        return None
+
+    if isinstance(cached, int) and not isinstance(cached, bool) and 0 <= cached <= 0xFFFFFFFF:
+        _ZIP_CRC_MEMORY[cache_key] = (cached, now + ZIP_CRC_CACHE_TTL_SECONDS)
+        return cached
+    return None
 
 
-async def _stream_staged_zip_range(
-        state: _ZipArchiveState,
-        range_start: int,
-        range_end: int,
-) -> AsyncGenerator[bytes]:
-    """Serve bytes as soon as they are staged, waiting safely for the writer."""
+async def _write_zip_crc_cache(cache_key: str, checksum: int, expires_at: int) -> None:
+    """Persist only a four-byte checksum value; never persist generated ZIP bytes."""
 
-    state.readers += 1
-    position = range_start
+    ttl = max(60, min(ZIP_CRC_CACHE_TTL_SECONDS, expires_at - int(time.time())))
+    normalized = int(checksum) & 0xFFFFFFFF
+    _ZIP_CRC_MEMORY[cache_key] = (normalized, int(time.time()) + ttl)
+
+    # Bound the tiny process-local fast cache even if many distinct archives are used.
+    if len(_ZIP_CRC_MEMORY) > 20000:
+        now = int(time.time())
+        expired = [key for key, (_, expiry) in _ZIP_CRC_MEMORY.items() if expiry <= now]
+        for key in expired[:10000]:
+            _ZIP_CRC_MEMORY.pop(key, None)
+
     try:
-        # The first GET can reach the reader before the background builder has
-        # opened its output file. Wait for file creation (or a builder failure)
-        # rather than failing the download with FileNotFoundError.
-        async with state.condition:
-            await state.condition.wait_for(
-                lambda: state.path.exists() or state.completed or state.error is not None
-            )
-        if state.error is not None and not state.path.exists():
-            raise OSError("ZIP archive creation failed") from state.error
-
-        with state.path.open("rb") as source:
-            while position <= range_end:
-                async with state.condition:
-                    await state.condition.wait_for(
-                        lambda: state.bytes_written > position or state.completed or state.error is not None
-                    )
-                    available = state.bytes_written - position
-                    if available <= 0:
-                        if state.error is not None:
-                            raise OSError("ZIP archive creation failed") from state.error
-                        break
-                    read_length = min(
-                        ZIP_CACHE_READ_CHUNK_BYTES,
-                        available,
-                        range_end - position + 1,
-                    )
-
-                chunk = await asyncio.to_thread(_read_zip_chunk, source, position, read_length)
-                if not chunk:
-                    if state.error is not None:
-                        raise OSError("ZIP archive creation failed") from state.error
-                    if state.completed:
-                        break
-                    await asyncio.sleep(0.05)
-                    continue
-
-                position += len(chunk)
-                yield chunk
-
-        if position <= range_end:
-            if state.error is not None:
-                raise OSError("ZIP archive creation failed") from state.error
-            raise OSError(
-                f"ZIP archive ended at byte {position}; expected to serve through byte {range_end}"
-            )
-    finally:
-        state.readers = max(0, state.readers - 1)
+        await Redis.set_json(cache_key, normalized, ex=ttl)
+    except Exception as error:
+        write_log(
+            "WARNING",
+            Database,
+            "ZIP CRC CACHE",
+            "server",
+            f"CRC cache write failed error={type(error).__name__}: {sanitize_sensitive_urls(str(error))[:180]}",
+        )
 
 
-async def _expire_staged_zip_archive(cache_key: str, state: _ZipArchiveState) -> None:
-    """Remove an archive after its signed download token expires."""
-
-    await asyncio.sleep(max(0, state.expires_at - int(time.time())))
-    while state.readers:
-        await asyncio.sleep(5)
-
-    if state.task is not None and not state.task.done():
-        state.task.cancel()
-        await asyncio.gather(state.task, return_exceptions=True)
-
-    state.path.unlink(missing_ok=True)
-    if _ZIP_ARCHIVES.get(cache_key) is state:
-        _ZIP_ARCHIVES.pop(cache_key, None)
-
-
-def _cleanup_orphaned_zip_archives() -> None:
-    """Remove old staged ZIPs left behind by a previous application process."""
-
-    ZIP_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cutoff = time.time() - ZIP_CACHE_TTL_SECONDS
-    for path in ZIP_CACHE_DIR.glob("*.zip"):
-        if path.stem in _ZIP_ARCHIVES:
-            continue
-        try:
-            if path.stat().st_mtime < cutoff:
-                path.unlink(missing_ok=True)
-        except OSError:
-            continue
-
-
-def _create_staged_zip_state(
-        cache_key: str,
-        archive_length: int,
+async def _virtual_zip_response(
+        entries: list[ZipStreamEntry],
+        archive: VirtualZip64Archive,
+        entry_files: dict[int, File],
+        archive_key: str,
         archive_etag: str,
         expires_at: int,
-) -> _ZipArchiveState:
-    """Reserve enough local disk space for one resumable ZIP archive."""
-
-    _cleanup_orphaned_zip_archives()
-    ZIP_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
-    outstanding_bytes = sum(
-        max(0, state.archive_length - state.bytes_written)
-        for state in _ZIP_ARCHIVES.values()
-        if not state.completed and state.error is None
-    )
-    free_bytes = shutil.disk_usage(ZIP_CACHE_DIR).free
-    required_bytes = archive_length + outstanding_bytes + ZIP_CACHE_RESERVE_BYTES
-    if free_bytes < required_bytes:
-        raise HTTPException(
-            status_code=507,
-            detail=(
-                "Not enough temporary disk space to prepare a resumable ZIP. "
-                f"Required approximately {required_bytes / (1024 ** 3):.2f} GiB including reserve; "
-                f"available {free_bytes / (1024 ** 3):.2f} GiB."
-            ),
-        )
-
-    archive_path = ZIP_CACHE_DIR / f"{cache_key}.zip"
-    archive_path.unlink(missing_ok=True)
-    state = _ZipArchiveState(
-        path=archive_path,
-        archive_length=archive_length,
-        etag=archive_etag,
-        expires_at=expires_at,
-    )
-    _ZIP_ARCHIVES[cache_key] = state
-    return state
-
-
-async def _staged_zip_response(
-        state: _ZipArchiveState,
         request: Request,
         filename: str,
 ) -> Response:
-    """Serve an initial stream or an efficient byte-range read from the staged ZIP."""
+    """Serve a ZIP as a virtual byte sequence with HTTP range and resume support."""
 
-    if state.task is not None and state.task.done() and state.error is not None:
-        raise HTTPException(status_code=500, detail="The ZIP archive could not be prepared. Check the server log for details.")
+    selected_range = _zip_range_headers(
+        request.headers.get("range"),
+        request.headers.get("if-range"),
+        archive_etag,
+        archive.length,
+    )
+    if selected_range is None:
+        return Response(status_code=416, headers={
+            "Content-Range": f"bytes */{archive.length}",
+            "Accept-Ranges": "bytes",
+            "ETag": archive_etag,
+            "Content-Length": "0",
+            **_public_cors_headers(request),
+        })
 
-    archive_length = state.archive_length
-    range_header = request.headers.get("range")
-    if_range = request.headers.get("if-range")
-    if range_header and if_range and if_range.strip() != state.etag:
-        range_header = None
-
-    range_start = 0
-    range_end = archive_length - 1
-    partial = False
-    if range_header:
-        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
-        if not match or "," in range_header:
-            return Response(status_code=416, headers={
-                "Content-Range": f"bytes */{archive_length}",
-                "Accept-Ranges": "bytes",
-                "ETag": state.etag,
-                "Content-Length": "0",
-                **_public_cors_headers(request),
-            })
-
-        first, last = match.groups()
-        if first:
-            range_start = int(first)
-            range_end = int(last) if last else archive_length - 1
-        else:
-            suffix_length = int(last or 0)
-            if suffix_length <= 0:
-                return Response(status_code=416, headers={
-                    "Content-Range": f"bytes */{archive_length}",
-                    "Accept-Ranges": "bytes",
-                    "ETag": state.etag,
-                    "Content-Length": "0",
-                    **_public_cors_headers(request),
-                })
-            range_start = max(0, archive_length - suffix_length)
-            range_end = archive_length - 1
-
-        if range_start >= archive_length or range_end < range_start:
-            return Response(status_code=416, headers={
-                "Content-Range": f"bytes */{archive_length}",
-                "Accept-Ranges": "bytes",
-                "ETag": state.etag,
-                "Content-Length": "0",
-                **_public_cors_headers(request),
-            })
-
-        range_end = min(range_end, archive_length - 1)
-        partial = True
-
+    range_start, range_end, partial = selected_range
     response_length = range_end - range_start + 1
     headers = {
         "Content-Disposition": _content_disposition(_safe_zip_download_filename(filename), attachment=True),
-        # Keep this exact media type so cloudflared recognizes the response as live streaming.
+        # Keep this media type so Cloudflare Tunnel treats the response as live streaming.
         "Content-Type": "text/event-stream",
         "Cache-Control": "private, no-store, no-cache, must-revalidate, no-transform",
         "Accept-Ranges": "bytes",
-        "ETag": state.etag,
+        "ETag": archive_etag,
         "X-Content-Type-Options": "nosniff",
         "X-Accel-Buffering": "no",
         "Referrer-Policy": "no-referrer",
@@ -793,16 +638,60 @@ async def _staged_zip_response(
         **_public_cors_headers(request),
     }
     if partial:
-        headers["Content-Range"] = f"bytes {range_start}-{range_end}/{archive_length}"
+        headers["Content-Range"] = f"bytes {range_start}-{range_end}/{archive.length}"
 
-    # Cloudflare Tunnel buffers ordinary responses by default. It documents
-    # text/event-stream as the signal for live streaming. Content-Disposition
-    # keeps normal browser downloads saving the body with the requested ZIP name.
     if request.method == "HEAD":
         return Response(status_code=206 if partial else 200, headers=headers, media_type="text/event-stream")
 
+    async def get_crc32(entry_index: int, entry: ZipStreamEntry) -> int:
+        """Return a cached CRC, calculating it from the original file only when required."""
+
+        cache_key = _zip_crc_key(archive_key, entry_index)
+        cached = await _read_zip_crc_cache(cache_key)
+        if cached is not None:
+            return cached
+
+        lock = _ZIP_CRC_LOCKS.setdefault(cache_key, asyncio.Lock())
+        async with lock:
+            cached = await _read_zip_crc_cache(cache_key)
+            if cached is not None:
+                return cached
+
+            file = entry_files.get(entry_index)
+            if file is None:
+                return 0
+
+            try:
+                source = await Stream.prepare(file)
+                checksum = 0
+                async for chunk in source.stream():
+                    checksum = zlib.crc32(chunk, checksum)
+                checksum &= 0xFFFFFFFF
+            except (OSError, ValueError) as error:
+                raise OSError(f'Cannot calculate ZIP checksum for "{file.name}": {error}') from error
+
+            await _write_zip_crc_cache(cache_key, checksum, expires_at)
+            return checksum
+
+    async def cache_streamed_crc(entry_index: int, entry: ZipStreamEntry, checksum: int) -> None:
+        """Cache checksums as a normal forward-only download finishes each file."""
+
+        if entry_index in entry_files:
+            await _write_zip_crc_cache(
+                _zip_crc_key(archive_key, entry_index),
+                checksum,
+                expires_at,
+            )
+
+    if range_start == 0 and range_end == archive.length - 1:
+        # A full GET is naturally sequential. Compute CRCs during transfer rather
+        # than pre-reading every source file before sending the first byte.
+        body = stream_zip64(entries, on_crc32=cache_streamed_crc)
+    else:
+        body = archive.stream_range(range_start, range_end, get_crc32)
+
     return StreamingResponse(
-        _stream_staged_zip_range(state, range_start, range_end),
+        body,
         status_code=206 if partial else 200,
         headers=headers,
         media_type="text/event-stream",

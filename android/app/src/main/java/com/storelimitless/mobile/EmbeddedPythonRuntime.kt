@@ -53,6 +53,11 @@ internal object EmbeddedPythonRuntime {
             "StoreLimitless storage is not writable: ${storageRoot.absolutePath}."
         }
 
+        // Install the bundled Supabase root CA into shared media before Python
+        // initializes the PostgreSQL adapter. Recopying on startup also updates
+        // the file automatically when a future APK bundles a rotated CA.
+        installDatabaseCaCertificate(app, storageRoot)
+
         // Older Android builds used a file-based flock lock for logging.
         // The Android runtime now uses an in-process lock, so remove that
         // obsolete zero-byte lock file from the visible data directory.
@@ -161,6 +166,34 @@ internal object EmbeddedPythonRuntime {
         File(sharedRoot, "cache").deleteRecursively()
         File(sharedRoot, "tmp").deleteRecursively()
         File(sharedRoot, "home").deleteRecursively()
+    }
+
+    private fun installDatabaseCaCertificate(context: Context, destinationRoot: File) {
+        val certificate = File(destinationRoot, "postgres-ca.crt")
+        val temporary = File(destinationRoot, ".postgres-ca.crt.tmp")
+
+        try {
+            context.resources.openRawResource(R.raw.prod_ca_2021).use { input ->
+                FileOutputStream(temporary).use { output ->
+                    input.copyTo(output)
+                    output.fd.sync()
+                }
+            }
+
+            if (certificate.exists()) {
+                check(certificate.delete()) {
+                    "Could not replace the previous Supabase PostgreSQL CA certificate."
+                }
+            }
+            check(temporary.renameTo(certificate)) {
+                "Could not install the bundled Supabase PostgreSQL CA certificate."
+            }
+            check(certificate.isFile && certificate.length() > 0) {
+                "The installed Supabase PostgreSQL CA certificate is empty."
+            }
+        } finally {
+            temporary.delete()
+        }
     }
 
     private fun installFrontendAssets(context: Context, destination: File) {

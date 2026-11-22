@@ -23,6 +23,7 @@ class Directory(BaseModel):
     path: Path
     modified_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     deleted_at: datetime | None = None
+    public_slug: str = ""
     username: str
 
     def __repr__(self) -> str:
@@ -33,6 +34,7 @@ class Directory(BaseModel):
             f"path={self.path!r}, "
             f"modified_at={self.modified_at}, "
             f"deleted_at={self.deleted_at}, "
+            f"public_slug={self.public_slug!r}, "
             f"username={self.username!r})"
         )
 
@@ -52,14 +54,16 @@ class Directory(BaseModel):
 
         with POOL.connection() as connection:
             try:
-                self.id = cast("dict[str, int]", connection.execute(
+                inserted = cast("dict[str, int | str]", connection.execute(
                     """
                     INSERT INTO directories (path, modified_at, deleted_at, username)
                     VALUES (%s, %s, %s, %s)
-                    RETURNING id;
+                    RETURNING id, public_slug;
                     """,
                     (str(self.path), self.modified_at, self.deleted_at, self.username),
-                ).fetchone())["id"]
+                ).fetchone())
+                self.id = int(inserted["id"])
+                self.public_slug = str(inserted["public_slug"])
                 connection.commit()
                 await Redis.set(f"user:{self.username}:directories", self)
 

@@ -428,6 +428,7 @@ export default function ClipboardPage() {
                             }
                         }}
                         rows={7}
+                        wrap="off"
                         placeholder="Paste or type your text here…"
                         aria-label="Clipboard text"
                         className="clipboard-textarea w-full resize-y rounded-lg border px-3 py-3 text-sm leading-6 outline-none"
@@ -509,7 +510,7 @@ export default function ClipboardPage() {
                                 </button>
                                 <p className="clipboard-muted mt-2 text-[10px]">{item.name || "Clipboard image"}</p>
                             </div>
-                            : <pre className="clipboard-entry-content whitespace-pre-wrap break-words px-4 py-4 text-sm leading-6">{item.content}</pre>}
+                            : <pre className="clipboard-entry-content whitespace-pre px-4 py-4 text-sm leading-6">{item.content}</pre>}
                     </article>)}
                 </div>
             )}

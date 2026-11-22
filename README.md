@@ -11,7 +11,7 @@ The web UI is branded **DriveBot** in places, while the overall application and 
 > **Scope:** This document covers the StoreLimitless application, including its internal backend, frontend, storage/transfer code, FTP interface,
 > runtime data, and packaging workflow. The separate Python SDK source package is not part of the tracked application tree. The unified root `build.sh`
 > is the only public release-build entry point: no arguments build four desktop executables, deploy the Vercel frontend, build Android, and publish all
-> five release assets; `frontend` updates only the Vercel frontend and APK; `backend` builds all desktop variants, deploys the Vercel API proxy, and
+> five release assets; `frontend` updates only the Vercel frontend and APK; `backend` builds all desktop variants without deploying either Vercel project, and
 > updates all five release assets. The internal service under `backend/server/` is documented because the frontend, uploads, streaming, and FTP integration depend on it.
 
 
@@ -1356,13 +1356,13 @@ Run **only `./build.sh`** for release builds. It coordinates the desktop PyInsta
 |---|---|---|---|---|
 | `./build.sh` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | Frontend project | Always | Replaces all five assets |
 | `./build.sh frontend` | None | Frontend project | Always | Replaces only `StoreLimitless.apk`; keeps the four desktop assets untouched |
-| `./build.sh backend` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | API proxy project | Always | Replaces all five assets |
+| `./build.sh backend` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | None (Vercel projects unchanged) | Always | Replaces all five assets |
 
 The no-argument mode performs the full desktop build, deploys the Vercel frontend, builds Android, then uploads the four desktop executables and `StoreLimitless.apk` to the GitHub release.
 
 The `frontend` mode is intentionally narrow. It deploys the frontend and rebuilds Android, then uses GitHub CLI's clobber behavior for the exact `StoreLimitless.apk` filename. It does not run the desktop builder, remove desktop output files, or upload the four desktop assets. It first verifies that the existing GitHub release already has all four Linux/Windows assets, so a partial release cannot be mistaken for a complete one.
 
-The `backend` mode builds all four desktop executables, deploys the Vercel API proxy (not the frontend project), builds Android, and replaces the five named release assets.
+The `backend` mode builds all four desktop executables, leaves both Vercel projects unchanged, builds Android, and replaces the five named release assets.
 
 ### Configuration and requirements
 

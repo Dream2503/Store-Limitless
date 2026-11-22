@@ -572,7 +572,7 @@ async def _read_zip_crc_cache(cache_key: str) -> int | None:
 async def _write_zip_crc_cache(cache_key: str, checksum: int, expires_at: int) -> None:
     """Persist only a four-byte checksum value; never persist generated ZIP bytes."""
 
-    ttl = max(60, min(ZIP_CRC_CACHE_TTL_SECONDS, expires_at - int(time.time())))
+    ttl = max(1, min(ZIP_CRC_CACHE_TTL_SECONDS, expires_at - int(time.time())))
     normalized = int(checksum) & 0xFFFFFFFF
     _ZIP_CRC_MEMORY[cache_key] = (normalized, int(time.time()) + ttl)
 
@@ -749,7 +749,7 @@ def _append_zip_file_entry(
     size = max(0, int(file.size or 0))
     entry = ZipStreamEntry(
         name=name,
-        source=None if size == 0 and not file.links else _stream_zip_file(file),
+        source=None if size == 0 else _stream_zip_file(file),
         size=size,
         range_source=(
             (lambda start, end, source_file=file: _stream_zip_file_range(source_file, start, end))
@@ -986,7 +986,6 @@ async def public_folder_zip_download(
         "entry_name": f"{root_name}/",
     }]
 
-    directories_by_id = {int(item.id): item for item in descendants if item.id is not None}
     directory_path_by_id = {
         int(item.id): Path(item.path)
         for item in descendants
@@ -1017,7 +1016,7 @@ async def public_folder_zip_download(
         if parent_path is None or not parent_path.is_relative_to(root_path):
             continue
         relative_parent = parent_path.relative_to(root_path)
-        file_name = Path(str(file.name).replace("\\\\", "/")).name or "download"
+        file_name = Path(str(file.name).replace("\\", "/")).name or "download"
         entry_name = "/".join([root_name, *relative_parent.parts, file_name])
         _record_zip_file_identity(archive_identity, entry_name, file)
         _append_zip_file_entry(entries, entry_files, entry_name, file)
@@ -1172,7 +1171,7 @@ async def public_zip_download(
             if parent_path is None or file.username != username or not parent_path.is_relative_to(root_path):
                 continue
             relative_parent = parent_path.relative_to(root_path)
-            file_name = Path(str(file.name).replace("\\\\", "/")).name or "download"
+            file_name = Path(str(file.name).replace("\\", "/")).name or "download"
             entry_name = "/".join([root_name, *relative_parent.parts, file_name])
             _record_zip_file_identity(archive_identity, entry_name, file)
             _append_zip_file_entry(entries, entry_files, entry_name, file)
@@ -1185,7 +1184,7 @@ async def public_zip_download(
         ):
             continue
 
-        file_name = Path(str(file.name).replace("\\\\", "/")).name or "download"
+        file_name = Path(str(file.name).replace("\\", "/")).name or "download"
         _record_zip_file_identity(archive_identity, file_name, file)
         _append_zip_file_entry(entries, entry_files, file_name, file)
 

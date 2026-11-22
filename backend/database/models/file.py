@@ -48,7 +48,7 @@ class File(BaseModel):
             f"modified_at={self.modified_at}, "
             f"deleted_at={self.deleted_at}, "
             f"data_center={self.data_center!r}, "
-            f"links={self.links!r}, "
+            f"link_parts={len(self.links)}, "
             f"username={self.username!r}, "
             f"public_slug={self.public_slug!r})"
         )

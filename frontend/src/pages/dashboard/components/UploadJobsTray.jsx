@@ -198,15 +198,25 @@ function ItemRow({
     const name = getFileName(item);
     const downloading = status === "downloading";
     const uploading = status === "uploading";
-    const concurrentTransfer = uploading && item.download_complete === false;
-    const downloadTransfer = item.download_complete
-        ? size
-        : Math.min(size || Number.MAX_SAFE_INTEGER, num(item.download_transfer ?? (downloading ? item.transfer : 0)));
+    const downloadTotal = num(item.download_total) || size;
+    const uploadTotal = num(item.upload_total) || size;
+    const downloadComplete = isItemDownloadComplete(item);
+    const hasDownloadMetrics = item.download_total != null
+        || item.download_transfer != null
+        || item.download_complete != null;
+    // Keep both phases visible for every download-backed file while storage upload
+    // is unfinished, including after the source download itself reaches 100%.
+    const showTwoPhaseProgress = uploading && hasDownloadMetrics;
+    const showWaitingDownloadProgress = ["waiting_upload", "downloaded"].includes(status) && hasDownloadMetrics;
+    const concurrentTransfer = showTwoPhaseProgress && !downloadComplete;
+    const downloadTransfer = downloadComplete
+        ? downloadTotal || size || num(item.download_transfer)
+        : Math.min(downloadTotal || size || Number.MAX_SAFE_INTEGER, num(item.download_transfer ?? (downloading ? item.transfer : 0)));
     const uploadTransfer = status === "completed"
-        ? size
-        : Math.min(size || Number.MAX_SAFE_INTEGER, num(item.upload_transfer ?? (uploading ? item.transfer : 0)));
-    const downloadPercent = size > 0 ? Math.min(100, downloadTransfer * 100 / size) : 0;
-    const uploadPercent = size > 0 ? Math.min(100, uploadTransfer * 100 / size) : 0;
+        ? uploadTotal || size || num(item.upload_transfer)
+        : Math.min(uploadTotal || size || Number.MAX_SAFE_INTEGER, num(item.upload_transfer ?? (uploading ? item.transfer : 0)));
+    const downloadPercent = downloadTotal > 0 ? Math.min(100, downloadTransfer * 100 / downloadTotal) : 0;
+    const uploadPercent = uploadTotal > 0 ? Math.min(100, uploadTransfer * 100 / uploadTotal) : 0;
     const downloadSpeed = item.download_speed == null ? num(defaultDownloadSpeed) : num(item.download_speed);
     const uploadSpeed = item.upload_speed == null ? num(defaultUploadSpeed) : num(item.upload_speed);
     const downloadEta = nullableMetric(item.download_eta == null ? defaultDownloadEta : item.download_eta, MAX_REASONABLE_ETA_SECONDS);
@@ -221,21 +231,33 @@ function ItemRow({
             <span className="min-w-0 flex-1 truncate text-[13px] text-[#d5e0d9]" title={name}>{name}</span>
             <span className={`shrink-0 text-[12px] tabular-nums ${TEXT[meta.tone]}`}>{statusLabel}</span>
         </div>
-        {concurrentTransfer ? <div className="ml-[23px] mt-1.5 min-w-0 space-y-2">
+        {showTwoPhaseProgress ? <div className="ml-[23px] mt-1.5 min-w-0 space-y-2">
             <div className="min-w-0 space-y-1">
                 <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">
-                    <span>Download</span><span className="font-mono tabular-nums">{size > 0 ? `${downloadPercent.toFixed(0)}%` : "…"}</span>
+                    <span>Download</span><span className="font-mono tabular-nums">{downloadTotal > 0 ? downloadPercent.toFixed(0) + "%" : "…"}</span>
                 </div>
-                <ProgressBar percent={downloadPercent} muted indeterminate={size <= 0}/>
-                <TransferDetails transfer={downloadTransfer} total={size} status="downloading" inline speed={downloadSpeed} eta={downloadEta}/>
+                <ProgressBar percent={downloadPercent} muted indeterminate={downloadTotal <= 0}/>
+                {downloadTotal > 0
+                    ? <TransferDetails transfer={downloadTransfer} total={downloadTotal} status="downloading" inline speed={downloadSpeed} eta={downloadEta}/>
+                    : <p className="font-mono text-[11px] text-[#789083]">{formatFileSize(downloadTransfer)} downloaded · {formatRate(downloadSpeed)}</p>}
             </div>
             <div className="min-w-0 space-y-1">
                 <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">
-                    <span>Upload</span><span className="font-mono tabular-nums">{size > 0 ? `${uploadPercent.toFixed(0)}%` : "…"}</span>
+                    <span>Upload</span><span className="font-mono tabular-nums">{uploadTotal > 0 ? uploadPercent.toFixed(0) + "%" : "…"}</span>
                 </div>
-                <ProgressBar percent={uploadPercent} indeterminate={size <= 0}/>
-                <TransferDetails transfer={uploadTransfer} total={size} status="uploading" inline speed={uploadSpeed} eta={uploadEta}/>
+                <ProgressBar percent={uploadPercent} indeterminate={uploadTotal <= 0}/>
+                {uploadTotal > 0
+                    ? <TransferDetails transfer={uploadTransfer} total={uploadTotal} status="uploading" inline speed={uploadSpeed} eta={uploadEta}/>
+                    : <p className="font-mono text-[11px] text-[#789083]">{formatFileSize(uploadTransfer)} uploaded · {formatRate(uploadSpeed)}</p>}
             </div>
+        </div> : showWaitingDownloadProgress ? <div className="ml-[23px] mt-1.5 min-w-0 space-y-1">
+            <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">
+                <span>Download complete</span><span className="font-mono tabular-nums">{downloadTotal > 0 ? "100%" : "Done"}</span>
+            </div>
+            <ProgressBar percent={100} muted/>
+            {downloadTotal > 0
+                ? <TransferDetails transfer={downloadTotal} total={downloadTotal} status="downloading" inline/>
+                : <p className="font-mono text-[11px] text-[#789083]">{formatFileSize(downloadTransfer)} downloaded</p>}
         </div> : showPercent && <div className="ml-[23px] mt-1.5 min-w-0 space-y-1">
             <ProgressBar percent={percent} indeterminate={size <= 0}/>
             <div className="flex min-w-0 items-center justify-between gap-2">

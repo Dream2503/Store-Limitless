@@ -167,6 +167,11 @@ class MainActivity : Activity() {
 
     private fun showConfigScreen(existing: JSONObject?) {
         showingConfigScreen = true
+        window.setFlags(
+            android.view.WindowManager.LayoutParams.FLAG_SECURE,
+            android.view.WindowManager.LayoutParams.FLAG_SECURE
+        )
+
         val scroll = ScrollView(this)
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -175,96 +180,76 @@ class MainActivity : Activity() {
         }
 
         container.addView(TextView(this).apply {
-            text = "Configure StoreLimitless Local Server"
+            text = "Configure StoreLimitless"
             textSize = 23f
             setTextColor(0xFFF5F5F5.toInt())
         })
 
         container.addView(TextView(this).apply {
-            text = "This APK runs its own FastAPI server on this phone. Enter the PostgreSQL and storage-provider settings used by your StoreLimitless LOCAL installation. The bundled React interface runs at localhost:5173 and its API runs at localhost:8000."
+            text = "Paste your environment variables below in one go. Both KEY=value and KEY: type = \"value\" formats are supported. Values are stored encrypted on this device, then the local API and interface start automatically."
             textSize = 14f
             setTextColor(0xFFB5B5B5.toInt())
-            setPadding(0, dp(10), 0, dp(20))
+            setPadding(0, dp(10), 0, dp(16))
         })
 
-        val fields = linkedMapOf<String, EditText>()
-        fun field(key: String, label: String, hint: String, secret: Boolean = false): EditText {
-            container.addView(TextView(this).apply {
-                text = label
-                textSize = 13f
-                setTextColor(0xFFD0D0D0.toInt())
-                setPadding(0, dp(12), 0, dp(6))
-            })
-
-            val input = EditText(this).apply {
-                setSingleLine(true)
-                textSize = 14f
-                setTextColor(0xFFF5F5F5.toInt())
-                setHintTextColor(0xFF777777.toInt())
-                this.hint = hint
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                setBackgroundColor(0xFF262626.toInt())
-                inputType = if (secret) {
-                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                } else {
-                    InputType.TYPE_CLASS_TEXT
+        val keys = listOf(
+            "DATABASE_URL", "SECRET_KEY", "GOOGLE_API_KEY",
+            "DISCORD_TOKEN", "DISCORD_FILE_DUMP_ID",
+            "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_TOKEN",
+            "TELEGRAM_FILE_DUMP_ID", "TELEGRAM_USER_SESSION_STRING",
+            "STORELIMITLESS_PROXY_TOKEN"
+        )
+        val input = EditText(this).apply {
+            setTextSize(14f)
+            setTextColor(0xFFF5F5F5.toInt())
+            setHintTextColor(0xFF777777.toInt())
+            hint = "DATABASE_URL: str = \"postgresql://...\\nSECRET_KEY: str = \"...\""
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            setBackgroundColor(0xFF262626.toInt())
+            minLines = 14
+            maxLines = 24
+            gravity = android.view.Gravity.TOP or android.view.Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            isVerticalScrollBarEnabled = true
+            setHorizontallyScrolling(false)
+            existing?.let { config ->
+                val lines = keys.mapNotNull { key ->
+                    val value = config.optString(key).takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    "$key=$value"
                 }
-                val oldValue = existing?.optString(key).orEmpty()
-                if (oldValue.isNotBlank()) setText(oldValue)
+                if (lines.isNotEmpty()) setText(lines.joinToString("\\n"))
             }
-            container.addView(input)
-            fields[key] = input
-            return input
         }
-
-        field("DATABASE_URL", "Supabase / PostgreSQL connection URL", "postgresql://postgres:password@host:5432/postgres")
-        field("SECRET_KEY", "JWT signing secret", "Use the SECRET_KEY from your LOCAL server configuration", true)
-
-        container.addView(TextView(this).apply {
-            text = "Discord storage provider"
-            textSize = 18f
-            setTextColor(0xFFF5F5F5.toInt())
-            setPadding(0, dp(24), 0, dp(4))
-        })
-        field("DISCORD_TOKEN", "Discord bot token", "Discord bot token", true)
-        field("DISCORD_FILE_DUMP_ID", "Discord file-dump channel ID", "Numeric Discord channel ID")
+        container.addView(
+            input,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(360)
+            )
+        )
 
         container.addView(TextView(this).apply {
-            text = "Telegram storage provider"
-            textSize = 18f
-            setTextColor(0xFFF5F5F5.toInt())
-            setPadding(0, dp(24), 0, dp(4))
-        })
-        field("TELEGRAM_API_ID", "Telegram API ID", "Numeric Telegram API ID")
-        field("TELEGRAM_API_HASH", "Telegram API hash", "Telegram API hash", true)
-        field("TELEGRAM_TOKEN", "Telegram bot token", "Telegram bot token", true)
-        field("TELEGRAM_FILE_DUMP_ID", "Telegram file-dump chat/channel ID", "Numeric Telegram chat ID")
-
-        container.addView(TextView(this).apply {
-            text = "Optional integrations"
-            textSize = 18f
-            setTextColor(0xFFF5F5F5.toInt())
-            setPadding(0, dp(24), 0, dp(4))
-        })
-        field("GOOGLE_API_KEY", "Google API key", "For Google Drive imports", true)
-        field("TELEGRAM_USER_SESSION_STRING", "Telegram user session string", "Optional: Telegram message-link imports", true)
-        field("STORELIMITLESS_PROXY_TOKEN", "StoreLimitless proxy token", "Optional proxy token", true)
-
-        container.addView(TextView(this).apply {
-            text = "The API server runs inside this APK and connects directly to PostgreSQL and the selected storage provider. At least one complete Discord or Telegram provider is required for uploads."
+            text = "Required: DATABASE_URL, SECRET_KEY, and at least one complete storage provider (Discord or Telegram). Optional keys can be omitted. The text is not sent to any remote service by this setup screen."
             textSize = 12f
             setTextColor(0xFF9B9B9B.toInt())
-            setPadding(0, dp(18), 0, dp(18))
+            setPadding(0, dp(14), 0, dp(16))
         })
 
         container.addView(Button(this).apply {
-            text = if (appLoaded) "Save settings and restart" else "Save configuration and start local server"
+            text = if (appLoaded) "Save and restart" else "Save and start"
             setOnClickListener {
-                val config = JSONObject()
-                fields.forEach { (key, input) -> config.put(key, input.text.toString().trim()) }
+                val config = try {
+                    parseEnvironmentText(input.text.toString())
+                } catch (error: Exception) {
+                    showMessage(error.message ?: "Could not parse environment variables.")
+                    return@setOnClickListener
+                }
 
-                val databaseUrl = config.optString("DATABASE_URL")
-                val secret = config.optString("SECRET_KEY")
+                val databaseUrl = config.optString("DATABASE_URL").trim()
+                val secret = config.optString("SECRET_KEY").trim()
                 val hasDiscord = config.optString("DISCORD_TOKEN").isNotBlank() &&
                     config.optString("DISCORD_FILE_DUMP_ID").toLongOrNull()?.let { it > 0L } == true
                 val hasTelegram = config.optString("TELEGRAM_API_ID").toIntOrNull()?.let { it > 0 } == true &&
@@ -274,14 +259,15 @@ class MainActivity : Activity() {
 
                 when {
                     !(databaseUrl.startsWith("postgresql://", true) || databaseUrl.startsWith("postgres://", true)) ->
-                        showMessage("Enter a valid PostgreSQL connection URL.")
+                        showMessage("DATABASE_URL must be a valid PostgreSQL connection URL.")
                     secret.length < 32 ->
-                        showMessage("JWT signing secret must contain at least 32 characters.")
+                        showMessage("SECRET_KEY must contain at least 32 characters.")
                     !hasDiscord && !hasTelegram ->
-                        showMessage("Configure Discord or Telegram as a storage provider.")
+                        showMessage("Provide a complete Discord or Telegram storage-provider configuration.")
                     else -> {
                         try {
                             EncryptedConfigStore.save(this@MainActivity, config)
+                            input.text?.clear()
                             if (appLoaded) {
                                 showMessage("Configuration saved. Restarting the local server.")
                                 restartApplication()
@@ -302,6 +288,7 @@ class MainActivity : Activity() {
                 text = "Cancel"
                 setOnClickListener {
                     showingConfigScreen = false
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
                     setContentView(webView)
                 }
             })
@@ -309,6 +296,38 @@ class MainActivity : Activity() {
 
         scroll.addView(container)
         setContentView(scroll)
+    }
+
+    private fun parseEnvironmentText(raw: String): JSONObject {
+        val parsed = JSONObject()
+        val assignment = Regex(
+            """^\\s*(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\s*(?::\\s*[^=]+)?\\s*=\\s*(.*?)\\s*$"""
+        )
+        raw.lineSequence().forEachIndexed { index, original ->
+            val line = original.trim()
+            if (line.isEmpty() || line.startsWith("#")) return@forEachIndexed
+            val match = assignment.matchEntire(line)
+                ?: throw IllegalArgumentException("Invalid environment-variable syntax on line ${index + 1}.")
+            val key = match.groupValues[1]
+            var value = match.groupValues[2].trim()
+            if (value.length >= 2 &&
+                ((value.first() == '"' && value.last() == '"') ||
+                 (value.first() == '\'' && value.last() == '\''))
+            ) {
+                value = value.substring(1, value.length - 1)
+            }
+            if (key in setOf(
+                    "DATABASE_URL", "SECRET_KEY", "GOOGLE_API_KEY",
+                    "DISCORD_TOKEN", "DISCORD_FILE_DUMP_ID",
+                    "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_TOKEN",
+                    "TELEGRAM_FILE_DUMP_ID", "TELEGRAM_USER_SESSION_STRING",
+                    "STORELIMITLESS_PROXY_TOKEN"
+                )
+            ) {
+                parsed.put(key, value)
+            }
+        }
+        return parsed
     }
 
     private fun startLocalBackend() {
@@ -341,6 +360,7 @@ class MainActivity : Activity() {
 
     private fun launchApp() {
         showingConfigScreen = false
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         appLoaded = true
         setContentView(webView)
         webView.loadUrl(frontendUrl)

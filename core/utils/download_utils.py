@@ -1649,14 +1649,21 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
         if not selected or any(index < 0 or index >= file_count for index in selected):
             raise ValueError("Torrent file selection is empty or contains invalid file indexes")
 
-        handle.prioritize_files([4 if index in selected else 0 for index in range(file_count)])
-
         selected_order: list[int] = sorted(
             index for index in selected
             if not (callable(padding_check) and padding_check(index))
         )
         if not selected_order:
             raise OSError("Torrent selection did not contain any uploadable files")
+
+        # Download only one selected torrent file at a time. Keep that file's
+        # priority active while it downloads and streams to storage; the next
+        # file is enabled only after the current file is fully uploaded and saved.
+        active_download_index: int | None = selected_order[0]
+        handle.prioritize_files([
+            4 if index == active_download_index else 0
+            for index in range(file_count)
+        ])
 
         file_sizes: dict[int, int] = {index: int(torrent_files.file_size(index)) for index in selected_order}
         total_upload_bytes: int = sum(file_sizes.values())
@@ -1695,6 +1702,34 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
         scheduled_count: int = 0
         first_saved_id: int | None = None
 
+        def advance_torrent_download() -> None:
+            """Enable only the next file after the current download+upload lifecycle ends."""
+
+            nonlocal active_download_index
+            next_index = next(
+                (index for index in selected_order if index not in processed_indices),
+                None,
+            )
+            if next_index == active_download_index:
+                return
+
+            active_download_index = next_index
+            current_handle = handle
+            if current_handle is None:
+                return
+            current_handle.prioritize_files([
+                4 if index == active_download_index else 0
+                for index in range(file_count)
+            ])
+            if active_download_index is not None:
+                write_log(
+                    "INFO",
+                    data_center,
+                    "TORRENT",
+                    file.username,
+                    f"Advanced sequential torrent download to file index {active_download_index}",
+                )
+
         while len(processed_indices) < len(selected_order):
             # Collect finished uploads while libtorrent continues downloading.
             for index, task in list(active_uploads.items()):
@@ -1708,9 +1743,11 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     # One file's provider failure must not cancel downloads/uploads for
                     # other selected torrent files. The worker already recorded its error.
                     processed_indices.add(index)
+                    advance_torrent_download()
                     continue
 
                 processed_indices.add(index)
+                advance_torrent_download()
                 saved_count += 1
 
                 if first_saved_id is None:
@@ -1940,6 +1977,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         "message": f"Download failed: {sanitize_sensitive_urls(str(error))[:160]}",
                     })
                     processed_indices.add(index)
+                    advance_torrent_download()
                     write_log(
                         "ERROR",
                         data_center,
@@ -2097,20 +2135,20 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
 
             is_finished = bool(getattr(status, "is_finished", False))
             is_seeding = bool(getattr(status, "is_seeding", False))
-            if is_finished or is_seeding:
-                pending_downloads = [
-                    index for index in selected_order
-                    if index not in processed_indices and index not in active_uploads
-                ]
-                if pending_downloads and all(
-                        index < len(file_progress) and file_progress[index] >= file_sizes[index]
-                        for index in pending_downloads
-                ):
-                    # libtorrent can report completion just before its writer exposes
-                    # a fully downloaded file on disk. Give the storage writer time to flush.
+            if (is_finished or is_seeding) and active_download_index is not None:
+                active_size = file_sizes[active_download_index]
+                active_downloaded = (
+                    file_progress[active_download_index]
+                    if active_download_index < len(file_progress) else 0
+                )
+                if active_downloaded >= active_size:
+                    # libtorrent may report this single-file priority set as finished
+                    # before its writer exposes the last bytes on disk.
                     await sleep(0.25)
-                elif pending_downloads:
-                    raise RuntimeError("Torrent reported completion before every selected file finished downloading")
+                else:
+                    raise RuntimeError(
+                        "Torrent reported completion before the active selected file finished downloading"
+                    )
 
             await sleep(0.1)
 

@@ -2,12 +2,13 @@
 File model and persistence operations. File metadata is stored in PostgreSQL and mirrored in Redis for lookup, listing, trash, and restore operations.
 """
 
-from asyncio import to_thread
+from asyncio import Lock, to_thread
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import cast
 
 from pydantic import BaseModel, ConfigDict, Field
+from psycopg.types.json import Jsonb
 
 from backend.database.connection import POOL
 from backend.database.redis_server import Redis
@@ -16,6 +17,7 @@ from core.utils import write_log
 
 
 SYSTEM_CLIPBOARD_FILE_NAME = ".clipboard.json"
+_FILE_LINK_UPDATE_LOCKS: dict[tuple[str, int], Lock] = {}
 
 
 class File(BaseModel):
@@ -30,7 +32,7 @@ class File(BaseModel):
     modified_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     deleted_at: datetime | None = None
     data_center: str
-    links: list[str]
+    links: list[tuple[str, str | None]]
     username: str
     public_slug: str = ""
 
@@ -105,7 +107,7 @@ class File(BaseModel):
                         self.size,
                         self.modified_at,
                         self.data_center,
-                        self.links,
+                        Jsonb(self.links),
                         self.deleted_at,
                         self.username,
                     ),
@@ -236,7 +238,7 @@ class File(BaseModel):
                         self.modified_at,
                         self.deleted_at,
                         self.data_center,
-                        self.links,
+                        Jsonb(self.links),
                         self.id,
                     ),
                 ).fetchone()
@@ -251,6 +253,55 @@ class File(BaseModel):
                 connection.rollback()
                 write_log("ERROR", Database, "UPDATE FILE", self.username, f"Failed to update file: {e}")
                 raise
+
+    async def update_cdn_link(self, part_index: int, cdn_url: str | None) -> None:
+        """Atomically refresh one chunk's cached CDN URL in PostgreSQL and Redis."""
+
+        if self.id is None:
+            raise ValueError("File has no ID")
+        if cdn_url is None:
+            return
+        if part_index < 0 or part_index >= len(self.links):
+            raise IndexError(f"Chunk index {part_index} is outside file {self.id}'s link list")
+
+        lock = _FILE_LINK_UPDATE_LOCKS.setdefault((self.username, self.id), Lock())
+        async with lock:
+            message_reference, current_cdn_url = self.links[part_index]
+            if current_cdn_url == cdn_url:
+                return
+
+            with POOL.connection() as connection:
+                try:
+                    updated = connection.execute(
+                        """
+                        UPDATE files
+                        SET links = jsonb_set(
+                            links,
+                            ARRAY[%s::text, '1'],
+                            to_jsonb(%s::text),
+                            true
+                        )
+                        WHERE id = %s
+                          AND username = %s
+                        RETURNING links;
+                        """,
+                        (str(part_index), cdn_url, self.id, self.username),
+                    ).fetchone()
+
+                    if updated is None:
+                        raise ValueError(f"File {self.id} no longer exists for user {self.username!r}")
+
+                    connection.commit()
+                except Exception:
+                    connection.rollback()
+                    raise
+
+            raw_links = updated["links"]
+            self.links = [
+                (str(pair[0]), str(pair[1]) if pair[1] is not None else None)
+                for pair in raw_links
+            ]
+            await Redis.set(f"user:{self.username}:files", self)
 
     async def move_to_trash(self) -> None:
         """Mark the file as deleted by setting deleted_at and modified_at to the current UTC time, then persist the change."""

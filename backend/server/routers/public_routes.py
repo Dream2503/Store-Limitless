@@ -367,6 +367,7 @@ class _ZipArchiveState:
 
 
 _ZIP_ARCHIVES: dict[str, _ZipArchiveState] = {}
+_ZIP_ARCHIVE_CREATE_LOCK = asyncio.Lock()
 
 
 def _write_zip_chunk(output, chunk: bytes) -> None:
@@ -870,27 +871,37 @@ async def public_zip_download(
         json.dumps(archive_identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest() + '"'
 
-    state = _create_staged_zip_state(
-        cache_key,
-        archive_length,
-        archive_etag,
-        expires_at,
-    )
-    state.task = asyncio.create_task(
-        _build_staged_zip_archive(state, entries),
-        name=f"storelimitless-zip-{cache_key[:12]}",
-    )
-    asyncio.create_task(
-        _expire_staged_zip_archive(cache_key, state),
-        name=f"storelimitless-zip-expiry-{cache_key[:12]}",
-    )
+    async with _ZIP_ARCHIVE_CREATE_LOCK:
+        # HEAD/GET and browser retry requests can arrive together. Only one
+        # request may create the staged archive for a given signed token.
+        existing_archive = _ZIP_ARCHIVES.get(cache_key)
+        if existing_archive is not None and existing_archive.expires_at > int(time.time()):
+            return await _staged_zip_response(existing_archive, request, filename)
+        if existing_archive is not None:
+            existing_archive.path.unlink(missing_ok=True)
+            _ZIP_ARCHIVES.pop(cache_key, None)
 
-    write_log(
-        "INFO",
-        Database,
-        "ZIP DOWNLOAD",
-        username,
-        f"Started resumable ZIP archive entries={len(entries)} expected_bytes={archive_length} "
-        f"cache={state.path.name}",
-    )
-    return await _staged_zip_response(state, request, filename)
+        state = _create_staged_zip_state(
+            cache_key,
+            archive_length,
+            archive_etag,
+            expires_at,
+        )
+        state.task = asyncio.create_task(
+            _build_staged_zip_archive(state, entries),
+            name=f"storelimitless-zip-{cache_key[:12]}",
+        )
+        asyncio.create_task(
+            _expire_staged_zip_archive(cache_key, state),
+            name=f"storelimitless-zip-expiry-{cache_key[:12]}",
+        )
+
+        write_log(
+            "INFO",
+            Database,
+            "ZIP DOWNLOAD",
+            username,
+            f"Started resumable ZIP archive entries={len(entries)} expected_bytes={archive_length} "
+            f"cache={state.path.name}",
+        )
+        return await _staged_zip_response(state, request, filename)

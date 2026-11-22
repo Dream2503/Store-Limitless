@@ -998,15 +998,22 @@ async def download_http_directory(
                 async with aclosing(download_unprocessed_link(remote_file, entry.url, referer=entry.referer)) as download_stream:
                     async for child_progress in download_stream:
                         declared_download_size = max(0, int(child_progress.download_total or 0))
-                        download_size = max(
-                            entry.size,
-                            declared_download_size,
-                            int(child_progress.total or child_progress.transfer or 0),
-                        )
+                        # Only use a stable source-size declaration here. child_progress.total
+                        # can be the current growing-file size when Content-Length is absent;
+                        # treating it as the final size marks a still-running download complete.
+                        download_size = max(entry.size, declared_download_size)
                         downloaded = max(0, int(child_progress.download_transfer or 0))
                         uploaded = max(0, int(child_progress.transfer or 0))
-                        stored_size = max(0, int(child_progress.total or download_size))
-                        download_complete = bool(download_size > 0 and downloaded >= download_size)
+                        download_active = bool(child_progress.download_active)
+                        download_complete = (
+                            not download_active
+                            and (download_size <= 0 or downloaded >= download_size)
+                        )
+                        if download_complete and download_size <= 0:
+                            download_size = downloaded
+                        if download_size > 0:
+                            downloaded = min(downloaded, download_size)
+                            uploaded = min(uploaded, download_size)
                         if uploaded > 0 and not download_complete:
                             stage = "uploading"
                             message = (
@@ -1030,14 +1037,16 @@ async def download_http_directory(
                         item.update({
                             "name": target_path,
                             "path": target_path,
-                            "size": max(int(item.get("size") or 0), download_size, stored_size),
-                            "total": max(download_size, stored_size),
+                            # Keep denominators tied to a declared/final file size. Do not
+                            # turn the currently-written byte count into a moving total.
+                            "size": max(int(item.get("size") or 0), download_size),
+                            "total": max(int(item.get("total") or 0), download_size),
                             "transfer": uploaded,
                             "download_transfer": downloaded,
                             "download_total": download_size,
                             "download_complete": download_complete,
                             "upload_transfer": uploaded,
-                            "upload_total": max(stored_size, download_size),
+                            "upload_total": download_size,
                             "status": stage,
                             "message": message,
                         })

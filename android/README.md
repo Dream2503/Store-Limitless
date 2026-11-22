@@ -118,12 +118,12 @@ The SDK installer accepts the Android SDK licences non-interactively.
 
 ## Build the Android release APK locally
 
-From the repository root, update the Android testing branch and run:
+From the repository root, update `main` and run the unified build in frontend mode. This deploys the Vercel frontend, builds the APK, and replaces only the Android asset on the GitHub release:
 
 ```bash
-git switch mobile-development
-git pull --ff-only origin mobile-development
-./build-android.sh
+git switch main
+git pull --ff-only origin main
+./build.sh frontend
 ```
 
 The builder reads literal values from your local `core/utils/env.py`,
@@ -147,7 +147,7 @@ adb install -r releases/android/StoreLimitless.apk
 ```
 
 After changing any literal values in `core/utils/env.py`, run
-`./build-android.sh` again. The release variant is signed with the standard
+`./build.sh frontend` again. The release variant is signed with the standard
 local debug key for personal testing. Use your own private keystore before
 distributing it to anyone else.
 

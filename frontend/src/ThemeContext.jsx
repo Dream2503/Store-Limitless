@@ -1,6 +1,5 @@
-import {createContext, useContext, useEffect, useMemo, useState} from "react";
-
-const ThemeContext = createContext(null);
+import {useEffect, useMemo, useState} from "react";
+import {ThemeContext, useTheme} from "./theme-context.js";
 
 /**
  * Owns the application appearance preference.
@@ -30,13 +29,6 @@ export function ThemeProvider({children}) {
     const value = useMemo(() => ({theme, toggleTheme}), [theme]);
 
     return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
-}
-
-/** Read the appearance preference from the application provider. */
-export function useTheme() {
-    const value = useContext(ThemeContext);
-    if (!value) throw new Error("useTheme must be used inside ThemeProvider.");
-    return value;
 }
 
 /** Compact theme switch designed to sit inside the page's existing header. */

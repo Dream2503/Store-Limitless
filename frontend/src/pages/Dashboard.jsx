@@ -225,6 +225,8 @@ export default function DashboardPage({active = true} = {}) {
     const selectionAnchorRef = useRef(null);
     const selectionRestoreRef = useRef({checked: false, snapshot: null});
     const currentSelectionViewKey = makeSelectionViewKey(location.pathname, activeTab, searchQuery);
+    const selectedItemsForViewEffectRef = useRef(selectedItems);
+    selectedItemsForViewEffectRef.current = selectedItems;
     const selectionSnapshotsByViewRef = useRef(null);
     if (selectionSnapshotsByViewRef.current === null) {
         try {
@@ -454,7 +456,7 @@ export default function DashboardPage({active = true} = {}) {
             textArea.style.pointerEvents = "none";
             document.body.appendChild(textArea);
             textArea.select();
-            let copied = false;
+            let copied;
             try {
                 copied = document.execCommand("copy");
             } catch {
@@ -465,7 +467,7 @@ export default function DashboardPage({active = true} = {}) {
             return copied;
         };
 
-        let copied = false;
+        let copied;
         try {
             if (navigator.clipboard?.writeText) {
                 await navigator.clipboard.writeText(url);
@@ -559,6 +561,7 @@ export default function DashboardPage({active = true} = {}) {
                     const data = await response.json();
                     message = data.detail || message;
                 } catch {
+                    // Keep the generic restore message when the response is not JSON.
                 }
                 throw new Error(message);
             }
@@ -1296,7 +1299,7 @@ export default function DashboardPage({active = true} = {}) {
             const icon = document.createElement("span");
             // Keep drag-preview rendering independent from API data shape. A malformed
             // or missing filename must never prevent the preview from being created.
-            let fileIcon = "draft";
+            let fileIcon;
             if (item.type === "folder") {
                 fileIcon = "folder";
             } else {
@@ -1462,6 +1465,7 @@ export default function DashboardPage({active = true} = {}) {
                 try {
                     data = await response.json();
                 } catch {
+                    // The server may return an empty or non-JSON response body.
                 }
                 if (!response.ok) throw new Error(data.detail || data.message || "Failed to move selected items.");
 
@@ -2056,7 +2060,7 @@ export default function DashboardPage({active = true} = {}) {
         const shouldRestoreSelection = Boolean(legacyMatchesCurrentView || directorySnapshot);
 
         if (!shouldRestoreSelection) {
-            if (selectedItems.size > 0) {
+            if (selectedItemsForViewEffectRef.current.size > 0) {
                 // The next render is the intentional reset caused by navigation;
                 // don't persist that reset over the target view's saved snapshot.
                 skipSelectionSnapshotPersistRef.current = true;
@@ -2074,7 +2078,7 @@ export default function DashboardPage({active = true} = {}) {
             animateMoveDragPreviewOut(dragPreviewNodeRef.current);
         }
         dragPreviewNodeRef.current = null;
-    }, [location.pathname, activeTab, searchQuery]);
+    }, [location.pathname, activeTab, searchQuery, currentSelectionViewKey]);
 
     useEffect(() => {
         const legacySnapshot = selectionRestoreRef.current.snapshot;
@@ -2414,7 +2418,7 @@ export default function DashboardPage({active = true} = {}) {
 
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [active, activeTab, bulkActionLoading, cancelBulkConfirmation, clipboard, confirmAction, confirmFocus, contextMenu, currentFolder, detailsSelection, detailsTarget, moveDialogItems, navigate, pasteDialogOpen, renameTarget, searchQuery, selectableItems, selectedItems, showUploadModal]);
+    }, [active, activeTab, bulkActionLoading, cancelBulkConfirmation, clipboard, confirmAction, confirmFocus, contextMenu, currentFolder, detailsSelection, detailsTarget, executeBulkAction, moveDialogItems, navigate, openRenameDialog, openSelectedItem, pasteDialogOpen, renameTarget, requestBulkConfirmation, saveCurrentSelectionSnapshot, searchQuery, selectableItems, selectedItems, showUploadModal]);
 
     const breadcrumbSegments = useMemo(() => {
         // Keep the internal folder paths for navigation, but show `home` as the top-level location label.
@@ -2551,7 +2555,6 @@ export default function DashboardPage({active = true} = {}) {
             openSelectedItem={openSelectedItem}
             handleItemMenuButton={handleItemMenuButton}
             draggingKeys={draggingKeys}
-            deletingId={deletingId}
         />
 
         {contextMenu && (<DashboardContextMenu

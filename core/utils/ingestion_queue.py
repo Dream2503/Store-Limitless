@@ -29,7 +29,7 @@ _HEARTBEAT: Final[float] = 10.0
 
 try:
     UPLOAD_CONCURRENCY: Final[int] = max(
-        1, min(8, int(os.environ.get("STORELIMITLESS_FILE_UPLOADS", "4")))
+        1, min(4, int(os.environ.get("STORELIMITLESS_FILE_UPLOADS", "4")))
     )
 except ValueError:
     UPLOAD_CONCURRENCY = 4

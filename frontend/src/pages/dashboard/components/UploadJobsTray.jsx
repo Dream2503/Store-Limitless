@@ -907,6 +907,7 @@ function describeJob(job) {
         isQueued, isActive, itemCount, title, statusText, statusTone: TEXT[tone], icon, iconTone, percent, transfer, total,
         hasTorrentItems, torrentDownloadTransfer, torrentUploadTransfer, torrentDownloadPercent, torrentUploadPercent,
         downloadTransfer, downloadTotal, downloadActive, downloadPercent, storageTransfer, storageTotal, storagePercent,
+        downloadedCount, finished,
         downloadSpeed: num(job.downloadSpeed), uploadSpeed: num(job.uploadSpeed),
         downloadEta: job.downloadEta == null ? null : num(job.downloadEta),
         uploadEta: job.uploadEta == null ? null : num(job.uploadEta),
@@ -1003,7 +1004,7 @@ function expandBrowserFileQueue(job) {
 function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onDismiss}) {
     const {
         isQueued, isActive, itemCount, title, statusText, statusTone, icon, iconTone, percent, transfer, total,
-        hasTorrentItems, torrentDownloadTransfer, torrentUploadTransfer, torrentDownloadPercent, torrentUploadPercent,
+        downloadedCount, finished, hasTorrentItems, torrentDownloadTransfer, torrentUploadTransfer, torrentDownloadPercent, torrentUploadPercent,
         downloadTransfer, downloadTotal, downloadActive, downloadPercent, storageTransfer, storageTotal, storagePercent,
         downloadSpeed, uploadSpeed, downloadEta, uploadEta,
     } = describeJob(job);

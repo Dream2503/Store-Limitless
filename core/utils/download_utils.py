@@ -147,7 +147,12 @@ def _content_range(response: Response) -> tuple[int, int, int | None] | None:
     return start, end, total
 
 
-def stream_response(response: Response, output: Path, source_url: str | None = None) -> None:
+def stream_response(
+        response: Response,
+        output: Path,
+        source_url: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+) -> None:
     """Stream an HTTP response to disk, resuming interrupted transfers with byte ranges.
 
     The output is appended only after the source confirms the requested Range offset.
@@ -159,6 +164,8 @@ def stream_response(response: Response, output: Path, source_url: str | None = N
         "User-Agent": "Mozilla/5.0",
         "Accept-Encoding": "identity",
     }
+    if extra_headers:
+        request_headers.update({str(key): str(value) for key, value in extra_headers.items()})
     current_response: Response | None = response
     total_size: int = 0
     retry_count: int = 0

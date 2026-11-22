@@ -749,7 +749,7 @@ export default function DashboardPage({active = true} = {}) {
             setPageError(error.message || "The background operation failed.");
             void fetchFiles();
         });
-    }, [confirmAction, bulkActionLoading, activeTab, requestSelectionDelete, fetchFiles]);
+    }, [confirmAction, bulkActionLoading, activeTab, requestSelectionDelete, fetchFiles, setFiles, setFolders, setPageError]);
 
     /**
      * Clear the access token and navigate to the authentication page.

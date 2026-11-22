@@ -37,6 +37,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Run SQLite Redis adapter tests
+        run: python -m unittest discover -s tests -p 'test_*.py' -v
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -50,7 +53,7 @@ jobs:
       - name: Install Android SDK Platform 36
         run: |
           sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
-          yes | sdkmanager --licenses
+          yes | sdkmanager --licenses || true
 
       - name: Set up Gradle 8.13
         uses: gradle/actions/setup-gradle@v4

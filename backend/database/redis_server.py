@@ -73,7 +73,12 @@ def _file_progress_counts(items: list[JsonObject]) -> dict[str, int]:
     ]
     return {
         "discovered": len(items),
-        "pending": sum(status in {"queued", "pending", "available"} for status in statuses),
+        "pending": sum(
+            status in {"queued", "pending", "available", "waiting_slot", "connecting"}
+            for status in statuses
+        ),
+        "waiting_slot": statuses.count("waiting_slot"),
+        "connecting": statuses.count("connecting"),
         "downloading": sum(
             status in {"downloading", "uploading"} and not complete
             for status, complete in zip(statuses, download_complete)

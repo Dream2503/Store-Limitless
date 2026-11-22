@@ -12,7 +12,7 @@ from shutil import which
 import os
 import re
 from time import monotonic
-from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 from requests import Response, get
 
@@ -75,7 +75,7 @@ class _AnchorParser(HTMLParser):
 
 
 class _BhadooRowsParser(HTMLParser):
-    """Extract filenames, sizes and signed download links from rendered Bhadoo file rows."""
+    """Extract files and folders from both legacy and current Bhadoo row layouts."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -86,8 +86,10 @@ class _BhadooRowsParser(HTMLParser):
         self._badge_text: list[str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lowered = tag.lower()
         attributes = {key.lower(): value or "" for key, value in attrs}
-        if tag.lower() == "div":
+
+        if lowered == "div":
             classes = set(str(attributes.get("class") or "").split())
             if self._row is None and "list-group-item" in classes:
                 self._row = {"name": "", "file_href": "", "download_url": "", "size_text": ""}
@@ -95,29 +97,57 @@ class _BhadooRowsParser(HTMLParser):
             elif self._row is not None:
                 self._row_div_depth += 1
 
-        if self._row is None:
-            return
-
-        if tag.lower() == "input":
-            value = str(attributes.get("value") or "").strip()
-            if value and not self._row.get("download_url"):
-                self._row["download_url"] = value
-        elif tag.lower() == "a":
-            href = str(attributes.get("href") or "").strip()
-            classes = set(str(attributes.get("class") or "").split())
-            self._anchor = {"href": href, "is_name": "countitems" in classes, "text": []}
-            if href and "download.aspx" in urlsplit(href).path.lower():
-                self._row["download_url"] = href
-            elif href and ("?a=view" in href or href.rstrip("/").endswith("/")):
-                self._row["file_href"] = href
-        elif tag.lower() == "span" and "badge" in set(str(attributes.get("class") or "").split()):
+        if lowered == "span" and "badge" in set(str(attributes.get("class") or "").split()):
             self._badge_text = []
 
+        if lowered != "a":
+            return
+
+        href = str(attributes.get("href") or "").strip()
+        if not href:
+            return
+
+        classes = set(str(attributes.get("class") or "").split())
+        path = urlsplit(href).path
+
+        # Current Bhadoo renders folders as standalone anchors directly inside
+        # #list, rather than wrapping them in a .list-group-item div.
+        if self._row is None:
+            if "list-group-item" in classes and path.endswith("/"):
+                self._anchor = {
+                    "href": href,
+                    "is_name": True,
+                    "is_folder": True,
+                    "text": [],
+                }
+            return
+
+        query_items = parse_qsl(urlsplit(href).query, keep_blank_values=True)
+        is_view_link = any(
+            key.casefold() == "a" and value.casefold() == "view"
+            for key, value in query_items
+        )
+        self._anchor = {
+            "href": href,
+            "is_name": "countitems" in classes or "list-group-item-action" in classes or is_view_link,
+            "is_folder": False,
+            "text": [],
+        }
+
+        # Older Bhadoo versions use download.aspx. Current versions expose a
+        # normal path-based download link beside the filename's ?a=view link.
+        if "download.aspx" in path.casefold():
+            self._row["download_url"] = href
+        elif is_view_link or path.endswith("/"):
+            self._row["file_href"] = href
+        elif self._row.get("file_href") and not self._row.get("download_url"):
+            self._row["download_url"] = href
+
     def handle_data(self, data: str) -> None:
-        if self._anchor is not None and data.strip():
-            cast_text = self._anchor.get("text")
-            if isinstance(cast_text, list):
-                cast_text.append(data.strip())
+        if self._anchor is not None and data.strip() and self._badge_text is None:
+            anchor_text = self._anchor.get("text")
+            if isinstance(anchor_text, list):
+                anchor_text.append(data.strip())
         if self._badge_text is not None and data.strip():
             self._badge_text.append(data.strip())
 
@@ -125,15 +155,28 @@ class _BhadooRowsParser(HTMLParser):
         lowered = tag.lower()
         if lowered == "a" and self._anchor is not None:
             text = " ".join(str(part) for part in self._anchor.get("text", []) if str(part))
-            if self._anchor.get("is_name") and text and self._row is not None:
-                self._row["name"] = text
-            elif self._row is not None and self._anchor.get("href") and not self._row.get("file_href"):
-                self._row["file_href"] = str(self._anchor.get("href") or "")
+            href = str(self._anchor.get("href") or "")
+
+            if self._row is None and self._anchor.get("is_folder"):
+                self.rows.append({
+                    "name": text,
+                    "file_href": href,
+                    "download_url": "",
+                    "size_text": "",
+                })
+            elif self._row is not None:
+                if self._anchor.get("is_name") and text:
+                    self._row["name"] = text
+                elif href and not self._row.get("file_href"):
+                    self._row["file_href"] = href
+
             self._anchor = None
+
         elif lowered == "span" and self._badge_text is not None:
             if self._row is not None:
                 self._row["size_text"] = " ".join(self._badge_text)
             self._badge_text = None
+
         elif lowered == "div" and self._row is not None:
             self._row_div_depth -= 1
             if self._row_div_depth <= 0:
@@ -142,7 +185,6 @@ class _BhadooRowsParser(HTMLParser):
                 self._row_div_depth = 0
                 self._anchor = None
                 self._badge_text = None
-
 
 def _parse_listing_size(value: object) -> int:
     """Convert visible directory-listing sizes such as 239.55 MB into bytes."""
@@ -514,13 +556,48 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
                         pending.append((_directory_page_url(child_url), relative_parts))
                         continue
 
+                    # Current Bhadoo file rows expose a view link (?a=view) and,
+                    # when enabled, a separate path-based download link. If the
+                    # download button is hidden, the same file path without the
+                    # view query is still the direct download endpoint.
+                    if not raw_download and raw_href:
+                        view_url = urljoin(directory_url, raw_href)
+                        view_parts = urlsplit(view_url)
+                        query_items = [
+                            (key, value)
+                            for key, value in parse_qsl(view_parts.query, keep_blank_values=True)
+                            if key.casefold() != "a"
+                        ]
+                        if any(
+                            key.casefold() == "a" and value.casefold() == "view"
+                            for key, value in parse_qsl(view_parts.query, keep_blank_values=True)
+                        ):
+                            raw_download = urlunsplit((
+                                view_parts.scheme,
+                                view_parts.netloc,
+                                view_parts.path,
+                                urlencode(query_items),
+                                "",
+                            ))
                     if not raw_download:
                         continue
                     download_url = _clean_http_url(urljoin(directory_url, raw_download))
                     if not _is_same_origin(requested, download_url):
                         continue
-                    if "download.aspx" not in urlsplit(download_url).path.casefold():
-                        continue
+
+                    download_path = unquote(urlsplit(download_url).path)
+                    if "download.aspx" not in download_path.casefold():
+                        # Current Bhadoo serves a file directly at its path. Only
+                        # accept paths beneath the submitted folder and current
+                        # listing directory; do not mistake another folder/page
+                        # on the same origin for a downloadable file.
+                        current_directory_path = unquote(urlsplit(directory_url).path)
+                        if (
+                            download_path.endswith("/")
+                            or not download_path.startswith(root_prefix)
+                            or not download_path.startswith(current_directory_path)
+                        ):
+                            continue
 
                     entries.setdefault(
                         relative_parts,

@@ -385,23 +385,23 @@ export default function DashboardPage({active = true} = {}) {
     };
 
     /**
-     * Create a durable public-view link for a single active file.
-     * The signed public stream token lets viewers open the file without an account.
-     * @param {SelectableItem} file
+     * Create a durable public-view link for one active file or folder.
+     * @param {SelectableItem} item
      * @returns {Promise<void>}
      */
-    const createShareLink = async (file) => {
+    const createShareLink = async (item) => {
         const token = getToken();
         if (!token) {
             navigate("/");
             return;
         }
 
+        const resource = item.type === "folder" ? "directory" : "file";
         setShareCopyStatus("");
-        setShareDialog({name: file.name, url: "", loading: true, error: ""});
+        setShareDialog({type: item.type, name: item.name, url: "", loading: true, error: ""});
 
         try {
-            const response = await fetch(`${API_URL}/auth/file/${encodeURIComponent(String(file.id))}/public-link`, {
+            const response = await fetch(`${API_URL}/auth/${resource}/${encodeURIComponent(String(item.id))}/public-link`, {
                 method: "POST",
                 headers: {Authorization: `Bearer ${token}`},
             });
@@ -415,21 +415,23 @@ export default function DashboardPage({active = true} = {}) {
                     }
                     return;
                 }
-                throw new Error(data.detail || "Could not create a share link.");
+                throw new Error(data.detail || `Could not create a share link for this ${item.type}.`);
             }
-            const sharePath = data.share_id
-                ? `/s/${encodeURIComponent(data.share_id)}`
-                : data.public_token
-                    ? `/view/${encodeURIComponent(data.public_token)}`
-                    : null;
+            const sharePath = item.type === "folder"
+                ? (data.share_id ? `/f/${encodeURIComponent(data.share_id)}` : null)
+                : data.share_id
+                    ? `/s/${encodeURIComponent(data.share_id)}`
+                    : data.public_token
+                        ? `/view/${encodeURIComponent(data.public_token)}`
+                        : null;
             if (!sharePath) throw new Error("The server did not return a public link.");
 
             const url = new URL(sharePath, window.location.origin).toString();
-
-            setShareDialog({name: file.name, url, loading: false, error: ""});
+            setShareDialog({type: item.type, name: item.name, url, loading: false, error: ""});
         } catch (error) {
             setShareDialog({
-                name: file.name,
+                type: item.type,
+                name: item.name,
                 url: "",
                 loading: false,
                 error: error instanceof Error ? error.message : "Could not create a share link.",
@@ -1100,7 +1102,7 @@ export default function DashboardPage({active = true} = {}) {
         }
 
         if (action === "share") {
-            if (item.type === "file" && !item.is_deleted && activeTab !== "trash" && actionItems.length === 1) {
+            if (["file", "folder"].includes(item.type) && !item.is_deleted && activeTab !== "trash" && actionItems.length === 1) {
                 void createShareLink(item);
             }
             return;
@@ -2807,7 +2809,7 @@ export default function DashboardPage({active = true} = {}) {
                 <header className="flex items-start gap-3 border-b border-[#29362e] bg-[#151d18] px-5 py-4">
                     <span className="material-symbols-outlined mt-0.5 text-[22px] text-[#3ecf8e]" aria-hidden="true">link</span>
                     <div className="min-w-0 flex-1">
-                        <h2 id="share-dialog-title" className="text-sm font-semibold text-[#e8f0eb]">Share file</h2>
+                        <h2 id="share-dialog-title" className="text-sm font-semibold text-[#e8f0eb]">{shareDialog.type === "folder" ? "Share folder" : "Share file"}</h2>
                         <p className="mt-1 break-words text-xs text-[#8ca296]">{shareDialog.name}</p>
                     </div>
                     <button type="button" onClick={() => {
@@ -2819,7 +2821,7 @@ export default function DashboardPage({active = true} = {}) {
                     </button>
                 </header>
                 <div className="space-y-3 p-5">
-                    <p className="text-sm leading-6 text-[#c6d2ca]">Anyone with this link can open this file’s view page without signing in.</p>
+                    <p className="text-sm leading-6 text-[#c6d2ca]">{shareDialog.type === "folder" ? "Anyone with this link can browse this folder and all files inside it, including nested folders, without signing in. Access is read-only." : "Anyone with this link can open this file’s view page without signing in."}</p>
                     <div className="flex min-w-0 items-stretch gap-2 rounded-lg border border-[#293b30] bg-[#0c110e] px-3">
                         <input
                             type="text"
@@ -2833,7 +2835,7 @@ export default function DashboardPage({active = true} = {}) {
                     </div>
                     {shareDialog.loading && <p className="flex items-center gap-2 text-xs text-[#8ca296]"><span className="material-symbols-outlined animate-spin text-[16px]" aria-hidden="true">progress_activity</span>Generating public link…</p>}
                     {shareDialog.error && <p role="alert" className="text-xs text-[#ff7278]">{shareDialog.error}</p>}
-                    <p className="text-xs leading-5 text-[#718477]">Anyone who receives the link can access the file while the link remains valid. Share it only with people you trust.</p>
+                    <p className="text-xs leading-5 text-[#718477]">Anyone who receives the link can access this {shareDialog.type === "folder" ? "folder and its visible contents" : "file"}. Share it only with people you trust.</p>
                 </div>
                 <footer className="flex items-center justify-between gap-3 border-t border-[#29362e] px-5 py-3">
                     <span aria-live="polite" className={`text-xs ${shareCopyStatus === "Copied!" ? "text-[#3ecf8e]" : shareCopyStatus === "Copy failed" ? "text-[#ff7278]" : "text-[#718477]"}`}>{shareCopyStatus}</span>

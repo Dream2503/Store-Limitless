@@ -1046,6 +1046,23 @@ export default function ViewFile({active = true} = {}) {
             return () => { cancelled = true; };
         }
 
+        // A private file in the Android app is written through the native
+        // Downloads provider. Do not ask WebView to fetch the large file.
+        if (typeof window.AndroidTransfers?.downloadFile === "function") {
+            if (privateFilePending) {
+                setDownloadPending(true);
+                return () => { cancelled = true; };
+            }
+            if (!privateFile) {
+                setDownloadError(privateFileError || "Could not load this file's metadata.");
+                setDownloadPending(false);
+                return () => { cancelled = true; };
+            }
+            setDownloadUrl("native://downloads");
+            setDownloadPending(false);
+            return () => { cancelled = true; };
+        }
+
         setDownloadPending(true);
         (async () => {
             try {
@@ -1070,9 +1087,19 @@ export default function ViewFile({active = true} = {}) {
         })();
 
         return () => { cancelled = true; };
-    }, [active, fileId, navigate, publicFile, publicFileError, publicToken]);
+    }, [active, fileId, navigate, privateFile, privateFileError, privateFilePending, publicFile, publicFileError, publicToken]);
 
     const startBrowserDownload = useCallback(() => {
+        if (!publicToken && typeof window.AndroidTransfers?.downloadFile === "function" && fileId) {
+            const token = getToken();
+            if (!token || !privateFile?.name) {
+                setDownloadError("The signed-in session or file name is unavailable.");
+                return;
+            }
+            window.AndroidTransfers.downloadFile(String(fileId), String(privateFile.name), token);
+            return;
+        }
+
         if (!downloadUrl) return;
         const anchor = document.createElement("a");
         anchor.href = downloadUrl;
@@ -1081,7 +1108,7 @@ export default function ViewFile({active = true} = {}) {
         document.body.appendChild(anchor);
         anchor.click();
         anchor.remove();
-    }, [downloadUrl]);
+    }, [downloadUrl, fileId, privateFile, publicToken]);
 
     /** @type {[VideoSource | null, import("react").Dispatch<import("react").SetStateAction<VideoSource | null>>]} */
     const [source, setSource] = useState(null);

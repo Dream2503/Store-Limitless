@@ -53,9 +53,10 @@ def create_public_zip_token(
 ) -> str:
     """Create a short-lived signed token for downloading selected files and folders."""
 
+    # Login JWTs intentionally have no exp claim: durable auth_sessions rows
+    # control their lifetime. Keep this public download token short-lived on its
+    # own, and bind it to the login token hash so logout still revokes it.
     expires_at = int(time()) + max(60, int(expires_in))
-    if session_token:
-        expires_at = min(expires_at, _session_expiration(session_token))
 
     payload = {
         "file_ids": list(dict.fromkeys(int(file_id) for file_id in file_ids)),

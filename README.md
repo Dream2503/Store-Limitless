@@ -88,7 +88,7 @@ The application provides these user-facing capabilities:
 - Upload multiple local files from the browser, including folders with nested directories. Dropped/selected folder paths are recreated under the
   chosen destination.
 - Submit multiple local files or complete folder trees as one upload task. Remote-link import is deliberately one source per task: use one direct
-  HTTP(S), Google Drive, YouTube, magnet, or supported Telegram message URL at a time. Browser-file batches appear in the tray as queued immediately
+  HTTP(S) file or directory-index URL, Google Drive, YouTube, magnet, or supported Telegram message URL at a time. Browser-file batches appear in the tray as queued immediately
   and run sequentially; chunks within the current browser file may transfer concurrently.
 - After the server registers the task, the upload dialog closes automatically. The task and its per-item statuses remain in the dashboard tray after
   completion, failure, or cancellation until the user removes that task.
@@ -99,8 +99,8 @@ The application provides these user-facing capabilities:
 - Remove completed/failed upload tasks individually and clear upload history. Active uploads/imports can be cancelled from the tray.
 - Apply optimistic UI updates for single and bulk deletes and item moves, then reconcile with the backend in the background. If a mutation fails, the
   tree is refreshed and an error is shown.
-- Import a single remote source per task, including direct HTTP(S) downloads, Google Drive files or public folders, YouTube, magnet torrents, and supported Telegram file-message links.
-- Download direct HTTP (S) file URLs, import Google Drive files, process YouTube URLs, and select individual files from magnet torrents.
+- Import a single remote source per task, including direct HTTP(S) files or public directory indexes, Google Drive files or public folders, YouTube, magnet torrents, and supported Telegram file-message links.
+- Download direct HTTP(S) file URLs, recursively import supported HTTP directory indexes, import Google Drive files, process YouTube URLs, and select individual files from magnet torrents.
 - Show YouTube processing stages in the upload tray: downloading video, downloading audio, merging audio/video, and uploading to the selected storage
   provider.
 - Track upload batches and individual torrent-file states in a persistent, Redis-backed dashboard tray, including queued, downloading, uploading,
@@ -252,7 +252,8 @@ generated caches, virtual environments, and dependency folders are deliberately 
 │       ├── binaries.py               # Redis, FFmpeg, and Cloudflare helpers
 │       ├── discord_.py               # Discord storage provider
 │       ├── download_.py              # Public remote-link download dispatcher
-│       ├── download_utils.py         # Direct HTTP, Google Drive, YouTube, and libtorrent helpers
+│       ├── download_utils.py         # Google Drive, YouTube, and libtorrent helpers
+│       ├── http_directory.py         # Recursive public HTTP directory-index importer
 │       ├── env.py                    # Credentials/configuration constants
 │       ├── progress.py               # Progress tracking and part uploader
 │       ├── telegram_.py              # Telegram storage provider
@@ -484,7 +485,7 @@ not the way the first CDN URL is populated.
 
 `POST /auth/upload-link` starts a background import job for **one remote source URL**. It also accepts StoreLimitless `/s/{id}` share links and legacy signed `/view/{token}` links from the same database: these create a new `files` row for the importing account with the same name, type, size, provider, and complete `links` array, reusing the original stored parts without downloading or uploading bytes. A share link from another StoreLimitless database cannot use this metadata-copy path. Link mode intentionally accepts one HTTP(S) URL or one valid
 torrent magnet URI per task. It no longer treats newline-separated URLs as a multi-link batch; start another import for each additional source. Local
-multi-file and nested-folder uploads remain batch operations.
+multi-file and nested-folder uploads remain batch operations. Public HTTP directory-index URLs are treated as one folder import, not as a single HTML file.
 
 Torrent metadata inspection is tracked in the upload tray. Before payload downloading starts, `GET /auth/torrent-preview` resolves one magnet and
 returns its file list. When metadata is ready, the tray exposes **Select files and start**. Every file is selected by default; deselect unwanted files.
@@ -498,6 +499,7 @@ The server chooses the downloader from the URL host or URI scheme:
   `Range` requests. Resume is safe only when the origin confirms the exact requested byte offset and supports byte-range responses.
 - **Google Drive file links** (`drive.google.com`) use the Google Drive downloader. Single-file imports write into a growing, unbuffered destination so the upload worker can consume chunks while the file is still downloading. The current single-file metadata path requests information through the Google Drive API, so the configured Google API key and access to the file are required.
 - **Google Drive folder links** preserve relative folder paths. File downloads run through a bounded worker pool and each completed file is queued for upload as soon as it is ready, rather than waiting for the entire folder to finish downloading. Per-file source-download and storage-upload progress is published to the Upload tray; public-link access and Google Drive compatibility still apply.
+- **HTTP directory indexes** are detected on trailing-slash HTTP(S) URLs that return an HTML listing. StoreLimitless follows same-origin file and subdirectory links beneath the submitted path, recreates the directory tree under the selected destination, and imports each file through the shared upload queue. The crawler limits each import to 200 listing pages and 1,000 files.
 - **YouTube links** (`youtube.com`, its subdomains, and `youtu.be`) use `yt-dlp` and FFmpeg to download/process media. The downloader resolves a
   stable media filename from metadata/output paths and publishes separate progress phases for video download, audio download, audio/video merging, and
   storage upload. Merging does not necessarily have a meaningful percentage.
@@ -683,7 +685,7 @@ JavaScript. To use the modern folder picker on a LAN, serve the web app in a sec
 
 ### Centralized upload and download managers
 
-All storage uploads pass through the Redis-backed upload manager and its shared FIFO lease. Only one file is uploaded at a time across ingestion sources and backend workers; each provider can still upload that file's storage parts concurrently up to its configured `MAX_PARALLEL_UPLOADS` limit. Direct links, YouTube imports, browser uploads, torrent files, Google Drive folder imports, and video-processing derivatives use the same upload coordination path.
+All storage uploads pass through the Redis-backed upload manager and its shared FIFO lease. Only one file is uploaded at a time across ingestion sources and backend workers; each provider can still upload that file's storage parts concurrently up to its configured `MAX_PARALLEL_UPLOADS` limit. Direct links, HTTP directory-index imports, YouTube imports, browser uploads, torrent files, Google Drive folder imports, and video-processing derivatives use the same upload coordination path.
 
 Downloads from remote storage use a separate bounded download manager. It fetches up to **eight storage-part links concurrently** and yields the parts in their original order. Ordinary file streams and ZIP downloads do not stage complete files on disk. ZIP downloads use a virtual ZIP64 layout: archive offsets are mapped to the relevant source-file byte ranges, while the existing storage-part cache remains bounded independently. The eight-way limit is shared across active download streams; it does not increase the provider's upload concurrency.
 
@@ -959,7 +961,7 @@ On the standalone upload page:
 - **Folder picker:** the Choose folder control uses `window.showDirectoryPicker()` when supported, recursively gathers files and records relative paths,
   then recreates those nested paths at upload time. Browsers/security contexts without that API use a hidden `webkitdirectory` input as a fallback;
   browser-owned multi-file confirmation prompts may therefore still appear on ordinary HTTP LAN origins.
-- In **Link** mode, submit one publicly accessible HTTP(S) URL, one valid magnet URI, or one supported Telegram message link per task. Multi-link input
+- In **Link** mode, submit one publicly accessible HTTP(S) file URL or directory-index URL, one valid magnet URI, or one supported Telegram message link per task. Multi-link input
   is disabled. Begin another import to process another remote source.
 - In **File** mode, users can select multiple local files or folders, or drop files/folders into the upload area. Transfers use the chunked upload
   workflow documented in [Upload and storage flow](#upload-and-storage-flow).

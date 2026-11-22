@@ -304,8 +304,7 @@ export default function PublicFolder() {
             startY: event.clientY,
             moved: false,
             baseSelection: new Set(selectedItems),
-            preserve: event.ctrlKey || event.metaKey || event.shiftKey,
-            startItemKey: itemKey,
+            preserve: event.ctrlKey || event.metaKey || event.shiftKey || Boolean(itemKey && selectedItems.has(itemKey)),
         };
 
         // Preserve ordinary click/double-click behavior on an item. Empty-space
@@ -473,6 +472,7 @@ export default function PublicFolder() {
             if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) return;
             drag.moved = true;
             suppressClickRef.current = true;
+            event.preventDefault();
 
             const left = Math.min(drag.startX, event.clientX);
             const top = Math.min(drag.startY, event.clientY);

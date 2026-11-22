@@ -16,7 +16,7 @@ import java.io.FileOutputStream
 internal object EmbeddedPythonRuntime {
     private const val TAG = "StoreLimitlessPython"
     private const val FRONTEND_DIR = "frontend-dist"
-    private const val FRONTEND_ASSET_REVISION = "2"
+    private const val FRONTEND_ASSET_REVISION = "3"
     @Volatile private var module: PyObject? = null
 
     @Synchronized

@@ -375,6 +375,7 @@ function mergeTorrentProgress(items, owns, progressItems) {
             total: num(p.total) || num(item.size),
             download_transfer: num(p.download_transfer ?? p.transfer),
             download_total: num(p.download_total ?? p.total) || num(item.size),
+            download_complete: typeof p.download_complete === "boolean" ? p.download_complete : item.download_complete,
             download_speed: num(p.download_speed),
             download_eta: nullableMetric(p.download_eta, MAX_REASONABLE_ETA_SECONDS),
             upload_transfer: num(p.upload_transfer),

@@ -258,7 +258,9 @@ async def upload_growing_file(
             progress.download_transfer = size
         yield progress
         file.size = size
-        file.links = [results[index] for index in sorted(results)]
+        # New uploads know the provider message reference; the CDN URL is
+        # deliberately empty until the first successful download resolves it.
+        file.links = [(results[index], None) for index in sorted(results)]
 
     finally:
         pending_tasks: list[Task[tuple[int, str]]] = list(upload_tasks)

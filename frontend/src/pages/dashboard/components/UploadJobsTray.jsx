@@ -294,7 +294,7 @@ function TorrentLinkPanel({torrent, items, parentStatus, index}) {
     else if (hasDownloading && hasUploading) status = "Downloading + uploading";
     else if (hasUploading) status = "Uploading";
     else if (hasDownloading) status = "Downloading";
-    else if (has("downloaded")) status = "Downloaded, waiting to upload";
+    else if (has("downloaded") || has("waiting_upload")) status = "Downloaded, waiting to upload";
     else if (parentStatus === "cancelled") status = "Cancelled";
     else if (selectedCount) status = "Queued";
     else if (parentStatus === "queued") status = `${previewFiles.length} files available`;

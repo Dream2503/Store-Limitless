@@ -1042,31 +1042,26 @@ async def public_zip_download(
         request: Request,
         filename: str = Query(default="StoreLimitless-files.zip", max_length=180),
 ) -> Response:
-    """Stage a ZIP64 archive progressively while streaming it, enabling direct byte-range resume."""
+    """Serve selected files/folders as a virtual ZIP64 byte sequence without disk staging."""
 
     try:
         payload = verify_public_zip_token(token)
     except ValueError as error:
-        raise HTTPException(status_code=404, detail="Invalid or expired ZIP download link", headers=_public_cors_headers(request)) from error
+        raise HTTPException(
+            status_code=404,
+            detail="Invalid or expired ZIP download link",
+            headers=_public_cors_headers(request),
+        ) from error
 
     await _ensure_private_link_session_active(payload, request)
 
     username = cast("str", payload["username"])
     file_ids = cast("list[int]", payload.get("file_ids", []))
     folder_ids = cast("list[int]", payload.get("folder_ids", []))
-
-    cache_key = sha256(token.encode("utf-8")).hexdigest()
-    cached_archive = _ZIP_ARCHIVES.get(cache_key)
-    expires_at = int(payload.get("exp") or (int(time.time()) + ZIP_CACHE_TTL_SECONDS))
-    if cached_archive is not None and cached_archive.expires_at > int(time.time()):
-        return await _staged_zip_response(cached_archive, request, filename)
-    if cached_archive is not None:
-        cached_archive.path.unlink(missing_ok=True)
-        _ZIP_ARCHIVES.pop(cache_key, None)
+    expires_at = int(payload.get("exp") or (int(time.time()) + ZIP_CRC_CACHE_TTL_SECONDS))
 
     all_directories = await Directory.get_all(username)
-    # The UI intentionally hides these internal marker records; ZIP archives must
-    # not expose them either when a whole directory tree is downloaded.
+    # Internal marker records are not user files and must never enter a public archive.
     all_files = [
         file for file in await File.get_all(username)
         if file.name != ".__folder__"
@@ -1110,8 +1105,7 @@ async def public_zip_download(
             )
         selected_folders.append(folder)
 
-    # If a selected folder contains another selected folder, only archive the parent
-    # once. This also prevents a selected file inside a selected folder being added twice.
+    # If both a parent and its child are selected, archive only the parent.
     selected_folders.sort(key=lambda folder: (len(Path(folder.path).parts), str(folder.path).casefold()))
     folder_roots: list[Directory] = []
     folder_root_paths: list[Path] = []
@@ -1122,44 +1116,10 @@ async def public_zip_download(
         folder_roots.append(folder)
         folder_root_paths.append(folder_path)
 
-    async def stream_file(file: File) -> AsyncGenerator[bytes]:
-        try:
-            source = await Stream.prepare(file)
-        except (OSError, ValueError) as error:
-            # Preparation happens before Stream.stream() can record a storage failure.
-            write_log(
-                "ERROR",
-                Database,
-                "ZIP DOWNLOAD",
-                file.username,
-                f"Entry preparation failed file_id={file.id} name={file.name!r} "
-                f"error={type(error).__name__}: {sanitize_sensitive_urls(str(error))[:250]}",
-            )
-            raise OSError(f'Cannot read "{file.name}": {error}') from error
-
-        try:
-            async for chunk in source.stream():
-                yield chunk
-        except (OSError, ValueError) as error:
-            # Stream.stream() already recorded the underlying failure.
-            raise OSError(f'Cannot read "{file.name}": {error}') from error
-
     entries: list[ZipStreamEntry] = []
+    entry_files: dict[int, File] = {}
     archive_identity: list[dict[str, object]] = []
     used_root_names: set[str] = set()
-
-    def record_file_identity(entry_name: str, file: File) -> None:
-        """Track metadata that must stay stable across byte-range resume requests."""
-
-        archive_identity.append({
-            "kind": "file",
-            "name": entry_name,
-            "id": file.id,
-            "size": max(0, int(file.size or 0)),
-            "modified_at": file.modified_at.isoformat(),
-            "data_center": file.data_center,
-            "links": file.links,
-        })
 
     def unique_root_name(value: str) -> str:
         base = str(value or "").strip().strip(". ") or "folder"
@@ -1174,126 +1134,67 @@ async def public_zip_download(
     for folder in folder_roots:
         root_path = Path(folder.path)
         root_name = unique_root_name(root_path.name)
-        entries.append(ZipStreamEntry(name=f"{root_name}/", source=None, size=0))
+        root_entry_name = f"{root_name}/"
+        entries.append(ZipStreamEntry(name=root_entry_name, source=None, size=0))
         archive_identity.append({
             "kind": "directory",
             "id": folder.id,
             "path": str(root_path),
             "modified_at": folder.modified_at.isoformat(),
-            "entry_name": f"{root_name}/",
+            "entry_name": root_entry_name,
         })
 
         descendant_directories = sorted(
             (
                 directory for directory in all_directories
-                if directory.id != folder.id and directory.username == username
+                if directory.id != folder.id
+                and directory.username == username
                 and Path(directory.path).is_relative_to(root_path)
             ),
             key=lambda directory: (len(Path(directory.path).parts), str(directory.path).casefold()),
         )
         for directory in descendant_directories:
             relative = Path(directory.path).relative_to(root_path)
-            if relative.parts:
-                directory_entry_name = f"{root_name}/{relative.as_posix().rstrip('/')}/"
-                entries.append(ZipStreamEntry(
-                    name=directory_entry_name,
-                    source=None,
-                    size=0,
-                ))
-                archive_identity.append({
-                    "kind": "directory",
-                    "id": directory.id,
-                    "path": str(directory.path),
-                    "modified_at": directory.modified_at.isoformat(),
-                    "entry_name": directory_entry_name,
-                })
+            if not relative.parts:
+                continue
+            entry_name = f"{root_name}/{relative.as_posix().rstrip('/')}/"
+            entries.append(ZipStreamEntry(name=entry_name, source=None, size=0))
+            archive_identity.append({
+                "kind": "directory",
+                "id": directory.id,
+                "path": str(directory.path),
+                "modified_at": directory.modified_at.isoformat(),
+                "entry_name": entry_name,
+            })
 
         for file in all_files:
             parent_path = directory_path_by_id.get(int(file.directory_id))
             if parent_path is None or file.username != username or not parent_path.is_relative_to(root_path):
                 continue
-
             relative_parent = parent_path.relative_to(root_path)
-            file_name = Path(str(file.name).replace("\\", "/")).name or "download"
-            relative_parts = [root_name, *relative_parent.parts, file_name]
-            entry_name = "/".join(relative_parts)
-            record_file_identity(entry_name, file)
-            if not file.links and int(file.size or 0) == 0:
-                entries.append(ZipStreamEntry(name=entry_name, source=None, size=0))
-            else:
-                entries.append(ZipStreamEntry(
-                    name=entry_name,
-                    source=stream_file(file),
-                    size=max(0, int(file.size or 0)),
-                ))
+            file_name = Path(str(file.name).replace("\\\\", "/")).name or "download"
+            entry_name = "/".join([root_name, *relative_parent.parts, file_name])
+            _record_zip_file_identity(archive_identity, entry_name, file)
+            _append_zip_file_entry(entries, entry_files, entry_name, file)
 
     for file in selected_files:
         parent_path = directory_path_by_id.get(int(file.directory_id))
-        if parent_path is not None and any(parent_path == root or parent_path.is_relative_to(root) for root in folder_root_paths):
+        if parent_path is not None and any(
+                parent_path == root or parent_path.is_relative_to(root)
+                for root in folder_root_paths
+        ):
             continue
 
-        # Explicit file selections live at the archive root. Stored file names are
-        # leaf names; the ZIP writer additionally rejects unsafe relative paths.
-        file_name = Path(str(file.name).replace("\\", "/")).name or "download"
-        record_file_identity(file_name, file)
-        if not file.links and int(file.size or 0) == 0:
-            entries.append(ZipStreamEntry(name=file_name, source=None, size=0))
-        else:
-            entries.append(ZipStreamEntry(
-                name=file_name,
-                source=stream_file(file),
-                size=max(0, int(file.size or 0)),
-            ))
+        file_name = Path(str(file.name).replace("\\\\", "/")).name or "download"
+        _record_zip_file_identity(archive_identity, file_name, file)
+        _append_zip_file_entry(entries, entry_files, file_name, file)
 
-    if not entries:
-        raise HTTPException(
-            status_code=422,
-            detail="The selected items do not contain any active files or folders",
-            headers=_public_cors_headers(request),
-        )
-    if len(entries) > 10000:
-        raise HTTPException(
-            status_code=413,
-            detail="This selection contains too many ZIP entries (maximum 10,000)",
-            headers=_public_cors_headers(request),
-        )
-
-    archive_length = zip64_stored_content_length(entries)
-    archive_etag = '"' + sha256(
-        json.dumps(archive_identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest() + '"'
-
-    async with _ZIP_ARCHIVE_CREATE_LOCK:
-        # HEAD/GET and browser retry requests can arrive together. Only one
-        # request may create the staged archive for a given signed token.
-        existing_archive = _ZIP_ARCHIVES.get(cache_key)
-        if existing_archive is not None and existing_archive.expires_at > int(time.time()):
-            return await _staged_zip_response(existing_archive, request, filename)
-        if existing_archive is not None:
-            existing_archive.path.unlink(missing_ok=True)
-            _ZIP_ARCHIVES.pop(cache_key, None)
-
-        state = _create_staged_zip_state(
-            cache_key,
-            archive_length,
-            archive_etag,
-            expires_at,
-        )
-        state.task = asyncio.create_task(
-            _build_staged_zip_archive(state, entries),
-            name=f"storelimitless-zip-{cache_key[:12]}",
-        )
-        asyncio.create_task(
-            _expire_staged_zip_archive(cache_key, state),
-            name=f"storelimitless-zip-expiry-{cache_key[:12]}",
-        )
-
-        write_log(
-            "INFO",
-            Database,
-            "ZIP DOWNLOAD",
-            username,
-            f"Started resumable ZIP archive entries={len(entries)} expected_bytes={archive_length} "
-            f"cache={state.path.name}",
-        )
-        return await _staged_zip_response(state, request, filename)
+    return await _serve_virtual_zip(
+        entries,
+        entry_files,
+        archive_identity,
+        expires_at,
+        request,
+        filename,
+        username,
+    )

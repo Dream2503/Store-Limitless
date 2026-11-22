@@ -120,3 +120,11 @@ tasks.register<Sync>("preparePythonSources") {
 tasks.named("preBuild").configure {
     dependsOn("syncFrontendAssets", "preparePythonSources")
 }
+
+ // Chaquopy's source merge task reads generatedPythonDirectory. Wire it
+ // directly to the task which creates that directory for reliable task ordering.
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("PythonSources")) {
+        dependsOn("preparePythonSources")
+    }
+}

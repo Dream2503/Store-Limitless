@@ -17,5 +17,6 @@ python-jose
 redis>=8.1
 telethon
 requests
+playwright>=1.49,<2
 uvicorn
 yt-dlp

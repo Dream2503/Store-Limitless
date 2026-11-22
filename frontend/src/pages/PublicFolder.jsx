@@ -880,15 +880,6 @@ export default function PublicFolder() {
                                 )}
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[#29362e] pt-3 text-[11px] text-[#718477]">
-                                <span><kbd className="rounded border border-[#3a483e] bg-[#151d18] px-1.5 py-0.5 text-[#c6d2ca]">↑ ↓ ← →</kbd> Navigate / select</span>
-                                <span><kbd className="rounded border border-[#3a483e] bg-[#151d18] px-1.5 py-0.5 text-[#c6d2ca]">Enter</kbd> Open</span>
-                                <span><kbd className="rounded border border-[#3a483e] bg-[#151d18] px-1.5 py-0.5 text-[#c6d2ca]">Ctrl / ⌘ + A</kbd> Select all</span>
-                                <span><kbd className="rounded border border-[#3a483e] bg-[#151d18] px-1.5 py-0.5 text-[#c6d2ca]">Alt + Enter</kbd> Details</span>
-                                <span><kbd className="rounded border border-[#3a483e] bg-[#151d18] px-1.5 py-0.5 text-[#c6d2ca]">Backspace</kbd> Parent folder</span>
-                                <span><kbd className="rounded border border-[#3a483e] bg-[#151d18] px-1.5 py-0.5 text-[#c6d2ca]">Esc</kbd> Clear selection</span>
-                                <span>Shift-click / Ctrl-click / drag to select multiple items</span>
-                            </div>
                         </div>
                         <p className="mt-4 text-center text-[11px] text-[#718477]">Shared publicly by StoreLimitless · Viewing only</p>
                     </>

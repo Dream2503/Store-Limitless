@@ -858,8 +858,8 @@ export default function ViewFile({active = true} = {}) {
         });
     };
 
-    // Folder navigation takes priority over media-player arrow shortcuts.
-    // Capture the event before it reaches the video player's seek handler.
+    // Route arrows to folder navigation only when focus is outside the video player.
+    // Player-focused arrows are left for the video seek shortcuts below.
     useEffect(() => {
         if (!active || !canNavigateFiles) return undefined;
 

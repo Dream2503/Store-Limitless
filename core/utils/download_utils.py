@@ -2063,7 +2063,6 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
 
             peers = int(getattr(status, "num_peers", 0) or 0)
             seeds = int(getattr(status, "num_seeds", 0) or 0)
-            seeds = int(getattr(status, "num_seeds", 0) or 0)
             uploading_any = any(item.get("status") == "uploading" for item in tray_items)
             if peers and uploading_any:
                 progress.message = f"Downloading + uploading torrent files ({peers} peers, {seeds} seeds)"

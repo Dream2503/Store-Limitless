@@ -627,6 +627,8 @@ async def _staged_zip_response(
     response_length = range_end - range_start + 1
     headers = {
         "Content-Disposition": _content_disposition(_safe_zip_download_filename(filename), attachment=True),
+        # Keep this exact media type so cloudflared recognizes the response as live streaming.
+        "Content-Type": "text/event-stream",
         "Cache-Control": "private, no-store, no-cache, must-revalidate, no-transform",
         "Accept-Ranges": "bytes",
         "ETag": state.etag,

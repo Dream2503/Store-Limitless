@@ -264,24 +264,49 @@ def _bhadoo_list_page(session: Session, page_url: str, page_index: int, page_tok
     headers = {
         **REQUEST_HEADERS,
         "Accept": "*/*",
-        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         "Referer": page_url,
         "Origin": origin,
         "X-Requested-With": "XMLHttpRequest",
     }
-    # Match jQuery's $.post form encoding exactly, including its empty values for null fields.
-    form_body = urlencode({
+    form_values = {
         "password": "",
         "page_token": page_token or "",
         "page_index": page_index,
-    })
+    }
     response = session.post(
         page_url,
-        data=form_body,
+        json=form_values,
         headers=headers,
         timeout=(30, 60),
     )
     try:
+        # Older Bhadoo workers use request.formData(); newer/custom workers use
+        # request.json(). Prefer JSON, then retry form encoding only when the
+        # response explicitly indicates an unsupported content type/form parser.
+        if not response.ok:
+            error_body = " ".join((response.text or "").split())[:1200]
+            lowered_error = error_body.casefold()
+            legacy_form_markers = (
+                "formdata",
+                "form data",
+                "unsupported media type",
+                "content-type",
+            )
+            if response.status_code in {400, 415, 500} and any(
+                marker in lowered_error for marker in legacy_form_markers
+            ):
+                response.close()
+                form_headers = {
+                    **headers,
+                    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                }
+                response = session.post(
+                    page_url,
+                    data=urlencode(form_values),
+                    headers=form_headers,
+                    timeout=(30, 60),
+                )
+
         if response.status_code in {401, 403}:
             raise PermissionError(
                 "The Bhadoo directory rejected the listing request. It may require a password, "

@@ -2109,7 +2109,14 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             for item in tray_items
             if int(item["file_index"]) in file_sizes
         )
-        final_progress.download_transfer = total_upload_bytes
+        final_progress.download_transfer = sum(
+            min(
+                file_sizes[int(item["file_index"])],
+                max(0, int(item.get("download_transfer") or 0)),
+            )
+            for item in tray_items
+            if int(item["file_index"]) in file_sizes
+        )
         final_progress.download_total = total_upload_bytes
         final_progress.download_active = False
         final_progress.ingestion_type = "torrent"

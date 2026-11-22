@@ -355,25 +355,20 @@ class SQLiteRedisClient:
             self._ensure_type(connection, name, "hash")
             added = 0
             for field, item_value in entries.items():
-                cursor = connection.execute(
+                exists = connection.execute(
+                    "SELECT 1 FROM redis_hashes WHERE key = ? AND field = ?",
+                    (str(name), str(field)),
+                ).fetchone()
+                if exists is None:
+                    added += 1
+                connection.execute(
                     """
                     INSERT INTO redis_hashes(key, field, value) VALUES (?, ?, ?)
                     ON CONFLICT(key, field) DO UPDATE SET value = excluded.value
                     """,
                     (str(name), str(field), str(item_value)),
                 )
-                added += max(0, cursor.rowcount) if self._hfield_missing(connection, name, field) else 0
-            # SQLite's upsert rowcount is 1 for both insert and update. Count new
-            # fields separately so hset follows Redis return semantics.
             return added
-
-    @staticmethod
-    def _hfield_missing(connection: sqlite3.Connection, name: str, field: str) -> bool:
-        row = connection.execute(
-            "SELECT 1 FROM redis_hashes WHERE key = ? AND field = ?",
-            (str(name), str(field)),
-        ).fetchone()
-        return row is None
 
     async def hdel(self, name: str, *keys: str) -> int:
         return await asyncio.to_thread(self._hdel, name, keys)
@@ -465,23 +460,20 @@ class SQLiteRedisClient:
             self._ensure_type(connection, name, "zset")
             added = 0
             for member, score in mapping.items():
-                cursor = connection.execute(
+                exists = connection.execute(
+                    "SELECT 1 FROM redis_zsets WHERE key = ? AND member = ?",
+                    (str(name), str(member)),
+                ).fetchone()
+                if exists is None:
+                    added += 1
+                connection.execute(
                     """
                     INSERT INTO redis_zsets(key, member, score) VALUES (?, ?, ?)
                     ON CONFLICT(key, member) DO UPDATE SET score = excluded.score
                     """,
                     (str(name), str(member), float(score)),
                 )
-                if cursor.rowcount and self._zmember_missing(connection, name, member):
-                    added += 1
             return added
-
-    @staticmethod
-    def _zmember_missing(connection: sqlite3.Connection, name: str, member: str) -> bool:
-        return connection.execute(
-            "SELECT 1 FROM redis_zsets WHERE key = ? AND member = ?",
-            (str(name), str(member)),
-        ).fetchone() is None
 
     async def zrange(
         self,

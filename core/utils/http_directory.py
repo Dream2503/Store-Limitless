@@ -130,11 +130,16 @@ def _extract_page_entries(
         root_path: str,
         parser: _AnchorParser,
 ) -> tuple[list[tuple[str, tuple[str, ...]]], list[str]]:
-    """Resolve safe links that remain inside the submitted directory path."""
+    """Resolve safe file links and same-origin subdirectories from one listing page."""
 
     files: list[tuple[str, tuple[str, ...]]] = []
     directories: list[str] = []
     root_prefix = root_path if root_path.endswith("/") else f"{root_path}/"
+    page_path = unquote(urlsplit(page_url).path)
+    current_relative = page_path[len(root_prefix):] if page_path.startswith(root_prefix) else ""
+    current_directory_parts = tuple(
+        safe_torrent_component(part) for part in current_relative.split("/") if part
+    )
 
     for attributes in parser.links:
         href = str(attributes.get("href") or "").strip()
@@ -146,47 +151,68 @@ def _extract_page_entries(
         except ValueError:
             continue
 
-        if not _is_same_origin(page_url, candidate):
-            continue
-
         parsed = urlsplit(candidate)
         decoded_path = unquote(parsed.path)
-        if not decoded_path.startswith(root_prefix):
-            continue
-
-        relative_value = decoded_path[len(root_prefix):]
-        relative_parts_raw = tuple(part for part in relative_value.split("/") if part)
-        if not relative_parts_raw or any(part in {".", ".."} or "\x00" in part for part in relative_parts_raw):
-            continue
-
-        try:
-            relative_parts = tuple(safe_torrent_component(part) for part in torrent_relative_parts("/".join(relative_parts_raw)))
-        except ValueError:
-            continue
-
+        same_origin = _is_same_origin(page_url, candidate)
         hint = " ".join((
             attributes.get("class", ""),
             attributes.get("title", ""),
             attributes.get("aria-label", ""),
             attributes.get("data-type", ""),
         )).casefold()
-        is_directory = parsed.path.endswith("/") or bool(re.search(r"\b(folder|directory)\b", hint))
+        is_directory = parsed.path.endswith("/") or bool(re.search(r"\\b(folder|directory)\\b", hint))
+        download_name = str(attributes.get("download") or "").strip()
+        usable_download_name = download_name if download_name.lower() not in {"true", "download"} else ""
 
-        if is_directory:
-            directories.append(_directory_page_url(candidate))
+        # Standard directory indexes expose file and folder paths beneath the
+        # current URL. This is the preferred form because the path itself carries
+        # the nested directory structure.
+        if same_origin and decoded_path.startswith(root_prefix):
+            relative_value = decoded_path[len(root_prefix):]
+            relative_parts_raw = tuple(part for part in relative_value.split("/") if part)
+            if not relative_parts_raw or any(part in {".", ".."} or "\\x00" in part for part in relative_parts_raw):
+                continue
+
+            try:
+                relative_parts = tuple(
+                    safe_torrent_component(part)
+                    for part in torrent_relative_parts("/".join(relative_parts_raw))
+                )
+            except ValueError:
+                continue
+
+            if is_directory:
+                directories.append(_directory_page_url(candidate))
+                continue
+
+            if usable_download_name:
+                try:
+                    relative_parts = (*relative_parts[:-1], safe_torrent_component(usable_download_name))
+                except ValueError:
+                    pass
+            files.append((candidate, relative_parts))
             continue
 
-        download_name = str(attributes.get("download") or "").strip()
-        if download_name and download_name.lower() not in {"true", "download"}:
-            try:
-                relative_parts = (*relative_parts[:-1], safe_torrent_component(download_name))
-            except ValueError:
-                pass
+        # Some indexes point a filename anchor at a separate download host or
+        # endpoint. Accept those only when the anchor explicitly identifies a
+        # filename, then place it beside the current listing directory.
+        if is_directory:
+            continue
+        text_name = str(attributes.get("text") or "").strip()
+        url_leaf = unquote(decoded_path.rstrip("/").rsplit("/", 1)[-1])
+        candidate_name = usable_download_name or text_name
+        if not re.search(r"\\.[A-Za-z0-9]{1,12}$", candidate_name):
+            candidate_name = url_leaf if re.search(r"\\.[A-Za-z0-9]{1,12}$", url_leaf) else ""
+        if not candidate_name:
+            continue
 
+        try:
+            relative_parts = (*current_directory_parts, safe_torrent_component(candidate_name))
+        except ValueError:
+            continue
         files.append((candidate, relative_parts))
 
     return files, directories
-
 
 def _inspect_http_directory_sync(link: str) -> tuple[HttpDirectoryListing | None, Response | None]:
     """Inspect a trailing-slash URL; return an open response for direct-file fallbacks."""

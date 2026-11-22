@@ -550,7 +550,8 @@ class MainActivity : Activity() {
     private inner class NativeAuthBridge {
         @JavascriptInterface
         fun getSavedToken(): String {
-            return getSharedPreferences(AUTH_PREFERENCES, MODE_PRIVATE)
+            return this@MainActivity
+                .getSharedPreferences(AUTH_PREFERENCES, Activity.MODE_PRIVATE)
                 .getString(AUTH_TOKEN_KEY, "")
                 .orEmpty()
         }
@@ -558,7 +559,8 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun saveToken(token: String) {
             if (token.isBlank() || token.length > MAX_AUTH_TOKEN_LENGTH) return
-            val saved = getSharedPreferences(AUTH_PREFERENCES, MODE_PRIVATE)
+            val saved = this@MainActivity
+                .getSharedPreferences(AUTH_PREFERENCES, Activity.MODE_PRIVATE)
                 .edit()
                 .putString(AUTH_TOKEN_KEY, token)
                 .commit()
@@ -567,7 +569,8 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun clearToken() {
-            getSharedPreferences(AUTH_PREFERENCES, MODE_PRIVATE)
+            this@MainActivity
+                .getSharedPreferences(AUTH_PREFERENCES, Activity.MODE_PRIVATE)
                 .edit()
                 .remove(AUTH_TOKEN_KEY)
                 .commit()

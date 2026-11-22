@@ -9,6 +9,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
+from shutil import which
 import json
 import os
 import re
@@ -422,111 +423,228 @@ def _bhadoo_list_page(session: Session, page_url: str, page_index: int, page_tok
     return files, str(next_token) if next_token else None
 
 
+def _browser_executable() -> str | None:
+    """Find an installed Chromium-family browser before using Playwright's managed one."""
+
+    for name in (
+        "chromium",
+        "chromium-browser",
+        "google-chrome-stable",
+        "google-chrome",
+        "chrome",
+        "msedge",
+        "microsoft-edge",
+    ):
+        executable = which(name)
+        if executable:
+            return executable
+    return None
+
+
 def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
-    """Try the rendered directory HTML first, using its real signed download links."""
+    """Render Bhadoo's real page in Chromium and extract its client-populated file rows."""
+
+    try:
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+        from playwright.sync_api import sync_playwright
+    except ImportError as error:
+        raise RuntimeError(
+            "Bhadoo directory links need the Playwright browser renderer. Install the project requirements "
+            "and run 'python -m playwright install chromium'."
+        ) from error
 
     requested = _clean_http_url(link)
     requested_parts = urlsplit(requested)
     root_path = unquote(requested_parts.path)
     if not re.match(r"^/\d+:/", root_path) or not root_path.endswith("/"):
         raise ValueError("Not a Bhadoo GDIndex folder URL")
-    root_name = safe_torrent_component(root_path.rstrip("/").rsplit("/", 1)[-1] or "Google Drive")
     root_prefix = root_path if root_path.endswith("/") else f"{root_path}/"
-    session = Session()
-    session.headers.update(REQUEST_HEADERS)
-    try:
-        pending: list[tuple[str, tuple[str, ...]]] = [(requested, ())]
-        visited: set[str] = set()
-        entries: dict[tuple[str, ...], HttpDirectoryEntry] = {}
-        pages_scanned = 0
+    root_name = safe_torrent_component(root_path.rstrip("/").rsplit("/", 1)[-1] or "Google Drive")
 
-        while pending:
-            page_url, parent_parts = pending.pop(0)
-            page_key = urlunsplit((urlsplit(page_url).scheme, urlsplit(page_url).netloc, unquote(urlsplit(page_url).path), "", ""))
-            if page_key in visited:
-                continue
-            visited.add(page_key)
-            if pages_scanned >= MAX_DIRECTORY_PAGES:
-                raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_PAGES} HTML listing pages")
+    browser_args = ["--disable-dev-shm-usage", "--disable-background-networking", "--disable-features=Translate,BackForwardCache"]
+    if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0:
+        browser_args.append("--no-sandbox")
 
-            response = session.get(
-                page_url,
-                stream=True,
-                allow_redirects=True,
-                headers={"Referer": page_url},
-                timeout=(30, 60),
+    pending: list[tuple[str, tuple[str, ...]]] = [(requested, ())]
+    visited: set[str] = set()
+    entries: dict[tuple[str, ...], HttpDirectoryEntry] = {}
+    pages_scanned = 0
+
+    with sync_playwright() as playwright:
+        executable = _browser_executable()
+        launch_options: dict[str, object] = {"headless": True, "args": browser_args}
+        if executable:
+            launch_options["executable_path"] = executable
+
+        try:
+            browser = playwright.chromium.launch(**launch_options)
+        except Exception as error:
+            if executable:
+                raise RuntimeError(
+                    f"Could not start the installed browser at {executable!r}. "
+                    "Install Chromium or run 'python -m playwright install chromium'."
+                ) from error
+            raise RuntimeError(
+                "No Chromium browser is installed for Playwright. Run 'python -m playwright install chromium' "
+                "or install Chromium/Google Chrome on the server."
+            ) from error
+
+        try:
+            context = browser.new_context(
+                user_agent=REQUEST_HEADERS["User-Agent"],
+                accept_downloads=False,
+                ignore_https_errors=False,
+                viewport={"width": 1440, "height": 1000},
             )
-            try:
-                response.raise_for_status()
-                final_url = _clean_http_url(response.url)
+            page = context.new_page()
+            page.set_default_timeout(45000)
+            page.set_default_navigation_timeout(60000)
+
+            while pending:
+                directory_url, parent_parts = pending.pop(0)
+                page_key = urlunsplit((
+                    urlsplit(directory_url).scheme,
+                    urlsplit(directory_url).netloc,
+                    unquote(urlsplit(directory_url).path),
+                    "",
+                    "",
+                ))
+                if page_key in visited:
+                    continue
+                visited.add(page_key)
+                if pages_scanned >= MAX_DIRECTORY_PAGES:
+                    raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_PAGES} rendered listing pages")
+
+                response = page.goto(directory_url, wait_until="domcontentloaded", timeout=60000)
+                if response is not None and response.status >= 400:
+                    raise OSError(f"Bhadoo directory page returned HTTP {response.status}: {directory_url}")
+
+                final_url = _clean_http_url(page.url)
                 if not _is_same_origin(requested, final_url):
-                    raise OSError("The Bhadoo listing redirected to another host; refusing to crawl it")
+                    raise OSError("The Bhadoo page redirected to another host; refusing to render it")
                 final_path = unquote(urlsplit(final_url).path)
                 if not final_path.startswith(root_prefix):
-                    raise OSError("The Bhadoo listing redirected outside the submitted folder")
-                response.encoding = response.encoding or "utf-8"
-                html_text = _read_html(response)
-            finally:
-                response.close()
+                    raise OSError("The Bhadoo page redirected outside the submitted folder")
 
-            parser = _BhadooRowsParser()
-            parser.feed(html_text)
-            parser.close()
-            pages_scanned += 1
-
-            for row in parser.rows:
-                raw_name = str(row.get("name") or "").strip()
-                raw_href = str(row.get("file_href") or "").strip()
-                raw_download = str(row.get("download_url") or "").strip()
-                if not raw_name and raw_href:
-                    raw_name = unquote(urlsplit(urljoin(page_url, raw_href)).path.rstrip("/").rsplit("/", 1)[-1])
-                if not raw_name or raw_name in {".", ".."}:
-                    continue
-                is_directory = bool(raw_href) and urlsplit(urljoin(page_url, raw_href)).path.endswith("/") and not raw_download
                 try:
-                    safe_name = safe_torrent_component(raw_name)
-                except ValueError:
-                    continue
-                relative_parts = (*parent_parts, safe_name)
+                    page.wait_for_function(
+                        """() => {
+                            const list = document.querySelector('#list');
+                            if (!list) return false;
+                            if (list.querySelector('.list-group-item')) return true;
+                            return Boolean(list.querySelector('.alert-danger'));
+                        }""",
+                        timeout=45000,
+                    )
+                except PlaywrightTimeoutError as error:
+                    title = (page.title() or "").strip()
+                    raise TimeoutError(
+                        f"The directory page did not finish rendering its file list{f' ({title})' if title else ''}. "
+                        "Check whether the source site is reachable or requires a browser login."
+                    ) from error
 
-                if is_directory:
-                    child_url = _clean_http_url(urljoin(page_url, raw_href))
-                    child_path = unquote(urlsplit(child_url).path)
-                    if not _is_same_origin(requested, child_url) or not child_path.startswith(root_prefix):
+                # The index lazily loads more rows when the user scrolls to the bottom.
+                # Drive the same UI event until its own nextPageToken says the last page is loaded.
+                for _ in range(MAX_DIRECTORY_PAGES - pages_scanned):
+                    state = page.evaluate(
+                        """() => {
+                            const list = document.querySelector('#list');
+                            const jq = window.jQuery;
+                            if (!list || !jq) return {rows: 0, page: -1, next: '__unavailable__'};
+                            const wrapped = jq(list);
+                            return {
+                                rows: list.querySelectorAll('.list-group-item').length,
+                                page: Number(wrapped.data('curPageIndex') ?? 0),
+                                next: wrapped.data('nextPageToken'),
+                                loading: Boolean(document.querySelector('#spinner')),
+                            };
+                        }"""
+                    )
+                    if state.get("next") is None or state.get("next") == "__unavailable__":
+                        break
+
+                    current_page = int(state.get("page") or 0)
+                    page.evaluate("window.scrollTo(0, document.body.scrollHeight); window.dispatchEvent(new Event('scroll'));")
+                    try:
+                        page.wait_for_function(
+                            """(previousPage) => {
+                                const list = document.querySelector('#list');
+                                const jq = window.jQuery;
+                                if (!list || !jq) return false;
+                                const wrapped = jq(list);
+                                return Number(wrapped.data('curPageIndex') ?? 0) > previousPage
+                                    || wrapped.data('nextPageToken') === null;
+                            }""",
+                            arg=current_page,
+                            timeout=20000,
+                        )
+                    except PlaywrightTimeoutError as error:
+                        raise TimeoutError(
+                            "Bhadoo stopped responding while loading the next directory page."
+                        ) from error
+                    page.wait_for_function("!document.querySelector('#spinner')", timeout=20000)
+
+                html_text = page.content()
+                parser = _BhadooRowsParser()
+                parser.feed(html_text)
+                parser.close()
+                pages_scanned += 1
+
+                for row in parser.rows:
+                    raw_name = str(row.get("name") or "").strip()
+                    raw_href = str(row.get("file_href") or "").strip()
+                    raw_download = str(row.get("download_url") or "").strip()
+                    if not raw_name and raw_href:
+                        raw_name = unquote(urlsplit(urljoin(directory_url, raw_href)).path.rstrip("/").rsplit("/", 1)[-1])
+                    if not raw_name or raw_name in {".", ".."}:
                         continue
-                    pending.append((_directory_page_url(child_url), relative_parts))
-                    continue
 
-                if not raw_download:
-                    continue
-                download_url = _clean_http_url(urljoin(page_url, raw_download))
-                if not _is_same_origin(requested, download_url):
-                    continue
-                if "download.aspx" not in urlsplit(download_url).path.casefold():
-                    continue
-                entries.setdefault(
-                    relative_parts,
-                    HttpDirectoryEntry(
-                        download_url,
+                    is_directory = bool(raw_href) and urlsplit(urljoin(directory_url, raw_href)).path.endswith("/") and not raw_download
+                    try:
+                        safe_name = safe_torrent_component(raw_name)
+                    except ValueError:
+                        continue
+                    relative_parts = (*parent_parts, safe_name)
+
+                    if is_directory:
+                        child_url = _clean_http_url(urljoin(directory_url, raw_href))
+                        child_path = unquote(urlsplit(child_url).path)
+                        if not _is_same_origin(requested, child_url) or not child_path.startswith(root_prefix):
+                            continue
+                        pending.append((_directory_page_url(child_url), relative_parts))
+                        continue
+
+                    if not raw_download:
+                        continue
+                    download_url = _clean_http_url(urljoin(directory_url, raw_download))
+                    if not _is_same_origin(requested, download_url):
+                        continue
+                    if "download.aspx" not in urlsplit(download_url).path.casefold():
+                        continue
+
+                    entries.setdefault(
                         relative_parts,
-                        _parse_listing_size(row.get("size_text")),
-                        None,
-                        page_url,
-                    ),
+                        HttpDirectoryEntry(
+                            download_url,
+                            relative_parts,
+                            _parse_listing_size(row.get("size_text")),
+                            None,
+                            directory_url,
+                        ),
+                    )
+                    if len(entries) > MAX_DIRECTORY_FILES:
+                        raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_FILES} files")
+
+            if not entries:
+                raise ValueError(
+                    "Chromium rendered the Bhadoo page, but its file list contained no downloadable rows. "
+                    "The source may require authentication or use an unsupported listing layout."
                 )
-                if len(entries) > MAX_DIRECTORY_FILES:
-                    raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_FILES} files")
 
-        # Some Bhadoo workers return only the JavaScript shell on a backend GET;
-        # their client then fills #list asynchronously. Use the native listing API
-        # only in that case, rather than making it the first choice.
-        if not entries:
-            return _inspect_bhadoo_directory_sync(link)
-
-        ordered_entries = tuple(sorted(entries.values(), key=lambda entry: (entry.relative_parts, entry.url)))
-        return HttpDirectoryListing(root_name=root_name, entries=ordered_entries)
-    finally:
-        session.close()
+            ordered_entries = tuple(sorted(entries.values(), key=lambda entry: (entry.relative_parts, entry.url)))
+            return HttpDirectoryListing(root_name=root_name, entries=ordered_entries)
+        finally:
+            browser.close()
 
 def _inspect_bhadoo_directory_sync(link: str) -> HttpDirectoryListing:
     """Recursively enumerate a Bhadoo GDIndex folder using its native listing API."""

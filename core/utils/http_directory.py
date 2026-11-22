@@ -441,8 +441,6 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
                 # This executes the same JavaScript request path as a real browser visitor.
                 pages_scanned += 1
                 while True:
-                    if pages_scanned >= MAX_DIRECTORY_PAGES:
-                        raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_PAGES} rendered listing pages")
                     state = page.evaluate(
                         """() => {
                             const list = document.querySelector('#list');
@@ -459,6 +457,8 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
                     )
                     if state.get("next") is None or state.get("next") == "__unavailable__":
                         break
+                    if pages_scanned >= MAX_DIRECTORY_PAGES:
+                        raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_PAGES} rendered listing pages")
 
                     current_page = int(state.get("page") or 0)
                     page.evaluate("window.scrollTo(0, document.body.scrollHeight); window.dispatchEvent(new Event('scroll'));")

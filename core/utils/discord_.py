@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from asyncio import AbstractEventLoop, TimeoutError as AsyncTimeoutError, get_running_loop, run_coroutine_threadsafe, sleep, wrap_future
 from traceback import format_exc
+from typing import ClassVar
 
 import discord
-from aiohttp import ClientConnectionError, ClientPayloadError, ClientSession, ClientTimeout
+from aiohttp import ClientConnectionError, ClientPayloadError, ClientSession, ClientTimeout, TCPConnector
 from discord import Intents, Message, TextChannel
 from discord.ext.commands import Bot
 
@@ -21,8 +22,15 @@ class Discord(DataCenter, metaclass=ConfigMeta):
 
     NAME: str = "Discord"
     USES_CDN: bool = True
-    MAX_PARALLEL_DOWNLOADS: int = 2
+    # Start moderately high; tune further only after measuring real CDN throughput.
+    MAX_PARALLEL_DOWNLOADS: int = 4
     MAX_PARALLEL_UPLOADS: int = 2
+    CDN_CONNECTION_LIMIT: ClassVar[int] = 16
+    CDN_CONNECTIONS_PER_HOST: ClassVar[int] = 8
+    CDN_DNS_CACHE_TTL: ClassVar[int] = 300
+    CDN_KEEPALIVE_TIMEOUT: ClassVar[int] = 45
+    _cdn_session: ClassVar[ClientSession | None] = None
+    _cdn_session_loop: ClassVar[AbstractEventLoop | None] = None
     TOKEN: str = DISCORD_TOKEN
     FILE_DUMP_ID: int = DISCORD_FILE_DUMP_ID
     FILE_DUMP: TextChannel
@@ -33,6 +41,76 @@ class Discord(DataCenter, metaclass=ConfigMeta):
     INTENTS.message_content = True
     app: Bot = Bot(command_prefix="!", intents=INTENTS, help_command=None, heartbeat_timeout=36_000)
     ready: bool = False
+
+    @classmethod
+    async def initialize_download_session(cls) -> None:
+        """Create the reusable Discord CDN HTTP connection pool on the API event loop."""
+
+        loop = get_running_loop()
+        current = cls._cdn_session
+
+        if current is not None and not current.closed:
+            if cls._cdn_session_loop is not loop:
+                raise RuntimeError("Discord CDN session is already bound to a different event loop")
+            return
+
+        connector = TCPConnector(
+            limit=cls.CDN_CONNECTION_LIMIT,
+            limit_per_host=cls.CDN_CONNECTIONS_PER_HOST,
+            ttl_dns_cache=cls.CDN_DNS_CACHE_TTL,
+            keepalive_timeout=cls.CDN_KEEPALIVE_TIMEOUT,
+            enable_cleanup_closed=True,
+        )
+        cls._cdn_session = ClientSession(
+            connector=connector,
+            timeout=ClientTimeout(total=None, sock_connect=30, sock_read=120),
+            trust_env=False,
+        )
+        cls._cdn_session_loop = loop
+        write_log(
+            "INFO",
+            Discord,
+            "CDN",
+            "server",
+            (
+                "Initialized reusable CDN HTTP pool "
+                f"connections={cls.CDN_CONNECTION_LIMIT} "
+                f"per_host={cls.CDN_CONNECTIONS_PER_HOST} "
+                f"dns_ttl={cls.CDN_DNS_CACHE_TTL}s"
+            ),
+        )
+
+    @classmethod
+    async def _get_download_session(cls) -> ClientSession:
+        """Return the shared session, lazily initializing it for test/utility callers."""
+
+        loop = get_running_loop()
+        session = cls._cdn_session
+
+        if session is None or session.closed:
+            await cls.initialize_download_session()
+            session = cls._cdn_session
+
+        if session is None:
+            raise RuntimeError("Discord CDN HTTP session could not be initialized")
+        if cls._cdn_session_loop is not loop:
+            raise RuntimeError("Discord CDN HTTP session cannot be shared across event loops")
+
+        return session
+
+    @classmethod
+    async def close_download_session(cls) -> None:
+        """Close the shared CDN connection pool during application shutdown."""
+
+        session = cls._cdn_session
+        session_loop = cls._cdn_session_loop
+        cls._cdn_session = None
+        cls._cdn_session_loop = None
+
+        if session is not None and not session.closed:
+            if session_loop is not get_running_loop():
+                raise RuntimeError("Discord CDN HTTP session must be closed on its owning event loop")
+            await session.close()
 
     @staticmethod
     async def upload(chunk: bytes, filename: str, progress: Progress) -> tuple[str, str]:
@@ -91,8 +169,8 @@ class Discord(DataCenter, metaclass=ConfigMeta):
     ) -> tuple[bytes, str]:
         """Read an attachment directly from its CDN URL without contacting Discord's API."""
 
-        async with ClientSession(timeout=timeout) as session:
-            async with session.get(url) as response:
+        session = await Discord._get_download_session()
+        async with session.get(url, timeout=timeout) as response:
                 if response.status != 200:
                     raise OSError(f"Discord CDN returned HTTP {response.status}")
 

@@ -11,8 +11,7 @@ The web UI is branded **DriveBot** in places, while the overall application and 
 > **Scope:** This document covers the StoreLimitless application, including its internal backend, frontend, storage/transfer code, FTP interface,
 > runtime data, and packaging workflow. The separate Python SDK source package is not part of the tracked application tree. The build script generates
 > versioned `LOCAL`/`CLOUD` executables under the repository-root `releases/linux` and `releases/windows` directories for selected targets. With no arguments,
-> `build.sh` now builds only the Linux `CLOUD` executable; when platform flags are supplied, each selected OS produces both variants. The script also copies only the
-> `LOCAL` executable for each selected platform into `Store-Limitless-api` under the SDK's standard `StoreLimitlessServer_<VERSION>` filename. Those binaries are generated
+> `build.sh` is the unified release entry point for desktop, Vercel, and Android builds. Its optional `frontend` and `backend` modes selectively rebuild and publish release assets.
 > artifacts, not application source. The internal service under `backend/server/` is documented because the frontend, uploads, streaming, and FTP integration depend on it.
 
 
@@ -1346,59 +1345,49 @@ whether those connections are reachable from other machines.
 
 ## Build and packaged distributions
 
-The root `build.sh` builds the React frontend once, then packages the Python application with PyInstaller. Each selected operating-system target is
-built twice: once with `HOST = "LOCAL"` and once with `HOST = "CLOUD"` in `core/config.py`. The variants use separate PyInstaller work/output
-folders so one mode cannot accidentally reuse the other's intermediate files.
+Run **only `./build.sh`** for release builds. It coordinates the desktop PyInstaller workers, the two Vercel projects, Android/Chaquopy, and GitHub release publishing. Implementation scripts live under `scripts/internal/`; they are not separate public entry points.
 
-### Build commands
+### Build modes
 
-Run the script from the repository root (or another directory; the script resolves paths relative to itself):
+| Command | Desktop builds | Vercel deployment | Android APK | GitHub release update |
+|---|---|---|---|---|
+| `./build.sh` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | Frontend project | Always | Replaces all five assets |
+| `./build.sh frontend` | None | Frontend project | Always | Replaces only `StoreLimitless.apk`; keeps the four desktop assets untouched |
+| `./build.sh backend` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | API proxy project | Always | Replaces all five assets |
+
+The no-argument mode performs the full desktop build, deploys the Vercel frontend, builds Android, then uploads the four desktop executables and `StoreLimitless.apk` to the GitHub release.
+
+The `frontend` mode is intentionally narrow. It deploys the frontend and rebuilds Android, then uses GitHub CLI's clobber behavior for the exact `StoreLimitless.apk` filename. It does not run the desktop builder, remove desktop output files, or upload the four desktop assets. It first verifies that the existing GitHub release already has all four Linux/Windows assets, so a partial release cannot be mistaken for a complete one.
+
+The `backend` mode builds all four desktop executables, deploys the Vercel API proxy (not the frontend project), builds Android, and replaces the five named release assets.
+
+### Configuration and requirements
+
+The release version defaults to `0.1.0`; the GitHub tag defaults to `v$VERSION`. Override them with environment variables when needed:
 
 ```bash
-# No arguments: build only the Linux CLOUD executable (default)
-./build.sh
-
-# Build both LOCAL and CLOUD Linux executables (2 files)
-./build.sh 1 0
-
-# Build both LOCAL and CLOUD Windows executables (2 files; requires Wine on Linux)
-./build.sh 0 1
-
-# Build both variants for both operating systems (4 files)
-./build.sh 1 1
-
-# Choose a release version label for all output filenames
-VERSION=0.2.0 ./build.sh 1 1
+VERSION=0.2.0 GITHUB_RELEASE_TAG=v0.2.0 ./build.sh
 ```
 
-With no arguments, the script builds only the Linux `CLOUD` executable. When arguments are supplied, provide both flags: the first selects Linux and
-the second selects Windows. Each argument must be `0` or `1`, and at least one must be `1`; every selected operating system then builds both `LOCAL`
-and `CLOUD` variants. The `VERSION` environment variable defaults to `0.1.0` and is incorporated into output filenames.
+The script requires GitHub CLI authentication with permission to update `Dream2503/Store-Limitless` releases (`gh auth login`) and Vercel CLI authentication for the selected project. The Vercel projects remain independently linked: `store-limitless-frontend` for the frontend and `store-limitless` for the API proxy. Their existing production environment variables and deployment settings are retained.
 
-The script automatically installs missing Linux build prerequisites on supported package managers (APT, DNF, Pacman, Zypper, and APK),
-including Python/venv support, compiler tools, file, curl, and wget. If system Node.js is absent or too old for Vite 7, it downloads a supported
-Node LTS archive into the temporary build directory and verifies its official SHA-256 checksum before using it. Windows builds also install Wine
-packages when the selected package manager provides them, then create a 64-bit Wine prefix and install Windows Python. Package installation may ask
-for your sudo password. The temporary Node runtime, Python environments, and Wine prefix are removed after a successful build.
+Desktop builds automatically install/check the required Linux build packages and use Wine plus Windows Python to generate Windows executables. Android builds install/check JDK 17, Node.js, Gradle 8.13, Android SDK packages, and Chaquopy's Python 3.12 build interpreter. System package installation may require sudo privileges.
 
-### Build variants and output layout
+### Release asset names
 
-The script writes selected platform variants directly to the repository-root `releases/linux` and `releases/windows` directories. A no-argument run
-produces only the Linux `CLOUD` file. With the default `VERSION=0.1.0`, the
-four possible outputs are:
+With the default version, a full release contains these five named assets:
 
 ```text
-.
-├── linux/
-│   ├── StoreLimitlessServer.CLOUD._0.1.0
-│   └── StoreLimitlessServer.LOCAL._0.1.0
-└── windows/
-    ├── StoreLimitlessServer.CLOUD._0.1.0.exe
-    └── StoreLimitlessServer.LOCAL_0.1.0.exe
+StoreLimitlessServer.LOCAL._0.1.0
+StoreLimitlessServer.CLOUD._0.1.0
+StoreLimitlessServer.LOCAL_0.1.0.exe
+StoreLimitlessServer.CLOUD._0.1.0.exe
+StoreLimitless.apk
 ```
 
-The filename spelling is intentionally preserved, including the slight difference in the Windows `LOCAL` name. The files are standalone PyInstaller
-executables for their respective operating systems; Windows executables are produced through Wine when building on Linux.
+The Windows LOCAL filename intentionally uses an underscore before the version. Release upload uses `--clobber` only for the asset names selected by the mode. Frontend-only builds replace the APK and leave the other four GitHub release assets unchanged.
+
+The desktop builder writes its executables under `releases/linux/` and `releases/windows/`; Android writes `releases/android/StoreLimitless.apk`. Reusable toolchains, virtual environments, Wine state, Gradle/Android SDK state, and PyInstaller caches remain under their configured cache/build locations. The unified transcript is retained in `build.log`.
 
 ### How HOST is set for each build
 

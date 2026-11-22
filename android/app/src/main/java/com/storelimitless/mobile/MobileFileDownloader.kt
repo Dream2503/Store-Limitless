@@ -231,7 +231,8 @@ internal object MobileFileDownloader {
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = 20_000
-            connection.readTimeout = 60_000
+            // Creating a ZIP token may validate many selected files and folders.
+            readTimeout = 0
             connection.useCaches = false
             connection.doOutput = true
             connection.setRequestProperty("Authorization", "Bearer $accessToken")

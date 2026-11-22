@@ -3,7 +3,7 @@
 # asyncssh and Python libtorrent. Android uses pg8000 + SQLiteRedisClient.
 fastapi==0.103.2
 uvicorn==0.23.2
-pydantic==1.10.15
+pydantic==1.10.24
 aiofiles==23.2.1
 python-multipart==0.0.12
 pg8000==1.31.2

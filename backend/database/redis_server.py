@@ -65,11 +65,20 @@ def _file_progress_counts(items: list[JsonObject]) -> dict[str, int]:
     """Summarize ingestion file states for the persisted top-level job."""
 
     statuses = [str(item.get("status") or "queued").casefold() for item in items]
+    download_complete = [
+        bool(item.get("download_complete"))
+        if "download_complete" in item
+        else status in {"downloaded", "waiting_upload", "uploading", "completed"}
+        for item, status in zip(items, statuses)
+    ]
     return {
         "discovered": len(items),
         "pending": sum(status in {"queued", "pending", "available"} for status in statuses),
-        "downloading": statuses.count("downloading"),
-        "downloaded": sum(status in {"downloaded", "waiting_upload", "uploading", "completed"} for status in statuses),
+        "downloading": sum(
+            status in {"downloading", "uploading"} and not complete
+            for status, complete in zip(statuses, download_complete)
+        ),
+        "downloaded": sum(download_complete),
         "waiting_upload": statuses.count("waiting_upload"),
         "uploading": statuses.count("uploading"),
         "completed": statuses.count("completed"),

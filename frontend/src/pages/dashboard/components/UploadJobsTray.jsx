@@ -1180,7 +1180,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                     {items.map((item, i) => {
                         const itemStatus = String(item.status || "queued");
                         const terminal = ["completed", "error", "failed", "cancelled", "skipped"].includes(itemStatus);
-                        const itemIndex = Number(item.file_index ?? item.index ?? i);
+                        const itemIndex = i;
                         const canCancelFile = !job.isBatchItem && !terminal
                             && ["queued", "waiting_slot", "connecting", "downloading", "downloaded", "waiting_upload", "uploading"].includes(itemStatus);
                         return <ItemRow

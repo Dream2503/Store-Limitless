@@ -81,7 +81,7 @@ class Discord(DataCenter, metaclass=ConfigMeta):
                 )
             await sleep(min(2 ** (attempt - 1), 8))
 
-        exit(0)  # do something i dont want the return type to be ``str | None`` i want ``str``
+        raise RuntimeError(f"Discord upload loop ended without a result for {filename}")
 
     @staticmethod
     async def _download_cdn_attachment(

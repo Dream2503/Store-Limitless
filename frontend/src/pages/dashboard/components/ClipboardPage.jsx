@@ -212,6 +212,9 @@ export default function ClipboardPage() {
             event.preventDefault();
             if (preparingImage) return;
             setPreparingImage(true);
+            setDraft("");
+            setImageDraft(null);
+            setComposerOpen(true);
             setError("");
             setNotice("");
             try {
@@ -284,7 +287,7 @@ export default function ClipboardPage() {
                 return;
             }
             if (!response.ok) {
-                throw new Error(payload?.detail || payload?.message || "Could not save clipboard text (HTTP " + response.status + ").");
+                throw new Error(payload?.detail || payload?.message || "Could not save clipboard entry (HTTP " + response.status + ").");
             }
 
             setItems((current) => [payload, ...current]);
@@ -411,7 +414,9 @@ export default function ClipboardPage() {
                         <span className="material-symbols-outlined clipboard-accent" aria-hidden="true">{imageDraft ? "image" : "edit_note"}</span>
                         <h3 className="text-sm font-semibold">{imageDraft ? "New clipboard image" : "New clipboard text"}</h3>
                     </div>
-                    <span className="clipboard-muted text-[10px] tabular-nums">{draft.length.toLocaleString()} / 1,000,000</span>
+                    <span className="clipboard-muted text-[10px] tabular-nums">
+                        {imageDraft ? "Image ready" : preparingImage ? "Preparing image…" : `${draft.length.toLocaleString()} / 1,000,000`}
+                    </span>
                 </div>
                 <div className="p-4">
                     {imageDraft && <div className="clipboard-image-draft mb-4 flex flex-wrap items-start gap-3 rounded-lg border p-3">
@@ -473,7 +478,7 @@ export default function ClipboardPage() {
                     </div>
                     <p className="text-sm font-semibold">Your clipboard is empty</p>
                     <p className="clipboard-muted mx-auto mt-2 max-w-md text-xs leading-5">
-                        Create your first text entry, paste something with Ctrl+V, and it will be waiting for you on your other devices.
+                        Create your first clip by pasting text or a screenshot with Ctrl+V. It will be waiting for you on your other devices.
                     </p>
                     <button type="button" onClick={openComposer} className="clipboard-secondary-button mt-5">
                         <span className="material-symbols-outlined text-[17px]" aria-hidden="true">add</span>

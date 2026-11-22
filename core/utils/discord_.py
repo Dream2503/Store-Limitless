@@ -48,7 +48,7 @@ class Discord(DataCenter, metaclass=ConfigMeta):
                 )
                 message: Message = await wrap_future(send_future)
                 if not message.attachments:
-                    raise OSError(f"Discord upload returned message {message.id} without an attachment")
+                    raise RuntimeError(f"Discord upload returned message {message.id} without an attachment")
 
                 # Capture the URL from this exact successful send response. The
                 # message ID remains the durable refresh key if Discord expires

@@ -73,16 +73,25 @@ class AndroidPostgresConnection:
         values = list(params)
         search_from = 0
         for index, value in enumerate(values):
+            # Advance over the placeholder for *every* positional parameter.
+            # Only searching when the current value is Jsonb incorrectly casts
+            # the first SQL placeholder, even when the Jsonb value belongs to a
+            # later parameter (for example files.directory_id is BIGINT).
+            placeholder = statement.find("%s", search_from)
+            if placeholder < 0:
+                continue
+
             if isinstance(value, Jsonb):
-                placeholder = statement.find("%s", search_from)
-                if placeholder >= 0:
-                    statement = (
-                        statement[:placeholder]
-                        + "CAST(%s AS jsonb)"
-                        + statement[placeholder + 2:]
-                    )
-                    search_from = placeholder + len("CAST(%s AS jsonb)")
+                replacement = "CAST(%s AS jsonb)"
+                statement = (
+                    statement[:placeholder]
+                    + replacement
+                    + statement[placeholder + 2:]
+                )
+                search_from = placeholder + len(replacement)
                 values[index] = json.dumps(value.obj, default=str)
+            else:
+                search_from = placeholder + 2
 
         return statement, tuple(values)
 

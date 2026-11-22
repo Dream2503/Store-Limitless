@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from backend.database.models.file import File
+from core.data_center import DataCenter
 from core.utils.discord_ import Discord
 from core.utils.progress import Progress, upload_growing_file
 from core.utils.telegram_ import Telegram
@@ -159,6 +160,32 @@ class StorageLinkPolicyTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+
+
+
+class DiscordCDNConnectionPoolTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncTearDown(self) -> None:
+        await Discord.close_download_session()
+
+    async def test_cdn_download_session_is_reused_with_bounded_pool(self) -> None:
+        await Discord.initialize_download_session()
+        first_session = Discord._cdn_session
+
+        self.assertIsNotNone(first_session)
+        assert first_session is not None
+        connector = first_session.connector
+        self.assertIsNotNone(connector)
+        assert connector is not None
+        self.assertEqual(connector.limit, 16)
+        self.assertEqual(connector.limit_per_host, 8)
+
+        await Discord.initialize_download_session()
+        self.assertIs(Discord._cdn_session, first_session)
+        self.assertFalse(first_session.closed)
+
+    async def test_download_and_cache_limits_use_selected_performance_settings(self) -> None:
+        self.assertEqual(Discord.MAX_PARALLEL_DOWNLOADS, 4)
+        self.assertEqual(DataCenter.CACHE_LIMIT, 2 * 1024 * 1024 * 1024)
 
 
 if __name__ == "__main__":

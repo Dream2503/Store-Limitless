@@ -444,6 +444,11 @@ function VideoPlayer({file, streamUrl, active = true}) {
         const target = event.target;
         const tagName = target?.tagName?.toLowerCase();
         if (tagName === "input" || tagName === "textarea" || tagName === "select" || target?.isContentEditable) return;
+        const player = wrapRef.current;
+        const targetInsidePlayer = target instanceof Element && Boolean(target.closest(".ytp-player"));
+        const focusInsidePlayer = document.activeElement instanceof Element
+            && Boolean(document.activeElement.closest(".ytp-player"));
+        if (!targetInsidePlayer && !focusInsidePlayer) return;
         const key = event.key;
         if (showShortcuts && key !== "Escape") return;
         revealControls();
@@ -827,6 +832,9 @@ export default function ViewFile({active = true} = {}) {
         : -1;
     const canNavigateFiles = Boolean(fileNavigation && navigationIndex >= 0 && navigationFiles.length > 1);
     const canReturnToFolder = Boolean(fileNavigation && typeof fileNavigation.directory === "string");
+    const folderPath = String(fileNavigation?.directory || "").replaceAll("\\", "/").replace(/\/+$/, "");
+    const folderName = folderPath.split("/").filter(Boolean).at(-1) || "Home";
+    const folderButtonLabel = folderName.toLowerCase() === "home" ? "Home" : folderName;
 
     const navigateToFolder = () => {
         if (!canReturnToFolder) return;
@@ -862,6 +870,14 @@ export default function ViewFile({active = true} = {}) {
                 target.isContentEditable
                 || target.closest("input, textarea, select, [contenteditable='true']")
             )) return;
+
+            // The player owns its arrow keys whenever the event originates inside it
+            // or keyboard focus is still within it. Let the video shortcut handler
+            // seek instead of changing the selected file in the containing folder.
+            const targetInsidePlayer = target instanceof Element && Boolean(target.closest(".ytp-player"));
+            const focusInsidePlayer = document.activeElement instanceof Element
+                && Boolean(document.activeElement.closest(".ytp-player"));
+            if (targetInsidePlayer || focusInsidePlayer) return;
 
             event.preventDefault();
             event.stopPropagation();
@@ -1274,12 +1290,12 @@ export default function ViewFile({active = true} = {}) {
             {canReturnToFolder && <button
                 type="button"
                 onClick={navigateToFolder}
-                aria-label="Back to folder"
-                title="Back to folder"
-                className="flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-[#344239] px-2 text-xs font-medium text-[#c5d0c8] transition-colors hover:border-[#3ecf8e]/50 hover:bg-white/5 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]"
+                aria-label={`Back to ${folderButtonLabel}`}
+                title={`Back to ${folderButtonLabel}`}
+                className="flex h-8 max-w-40 shrink-0 items-center gap-1.5 rounded-md border border-[#344239] px-2 text-xs font-medium text-[#c5d0c8] transition-colors hover:border-[#3ecf8e]/50 hover:bg-white/5 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]"
             >
-                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span>
-                <span className="hidden sm:inline">Folder</span>
+                <span className="material-symbols-outlined shrink-0 text-[18px]" aria-hidden="true">arrow_back</span>
+                <span className="min-w-0 truncate">{folderButtonLabel}</span>
             </button>}
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#3ecf8e]/20 bg-[#3ecf8e]/10 text-[#3ecf8e]">
                 <span className="material-symbols-outlined text-[19px]"

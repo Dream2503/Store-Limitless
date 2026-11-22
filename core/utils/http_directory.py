@@ -952,8 +952,9 @@ async def download_http_directory(
         ]
         progress.file_counts = {
             "discovered": len(items),
-            "pending": sum(item.get("status") in {"queued", "waiting_slot"} for item in items),
+            "pending": sum(item.get("status") in {"queued", "waiting_slot", "connecting"} for item in items),
             "waiting_slot": sum(item.get("status") == "waiting_slot" for item in items),
+            "connecting": sum(item.get("status") == "connecting" for item in items),
             "downloading": sum(
                 item.get("status") == "downloading"
                 or item.get("status") == "uploading" and not bool(item.get("download_complete"))
@@ -1008,11 +1009,13 @@ async def download_http_directory(
                         # treating it as the final size marks a still-running download complete.
                         downloaded = max(0, int(child_progress.download_transfer or 0))
                         uploaded = max(0, int(child_progress.transfer or 0))
-                        waiting_for_slot = str(child_progress.message or "").casefold().startswith(
+                        child_message = str(child_progress.message or "")
+                        waiting_for_slot = child_message.casefold().startswith(
                             "waiting for an available transfer slot"
                         )
+                        connecting = child_message.casefold().startswith("connecting to source")
                         download_active = bool(child_progress.download_active)
-                        source_finished = not waiting_for_slot and not download_active
+                        source_finished = not waiting_for_slot and not connecting and not download_active
 
                         # While the source is running, use its declared size or the
                         # directory listing size. Once the producer stops, its final
@@ -1029,6 +1032,9 @@ async def download_http_directory(
                         if waiting_for_slot:
                             stage = "waiting_slot"
                             message = "Waiting for an available transfer slot"
+                        elif connecting:
+                            stage = "connecting"
+                            message = "Connecting to source"
                         elif uploaded > 0 and not download_complete:
                             stage = "uploading"
                             message = (

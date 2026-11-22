@@ -9,27 +9,12 @@ from time import time
 
 
 from passlib.context import CryptContext
-from jose import JWTError, jwt
 
 from backend.database.models import Directory, File
 from backend.database.connection import POOL
-from backend.server.jwt_handler import ALGORITHM, SECRET_KEY
+from backend.server.jwt_handler import SECRET_KEY
 
 pwd_context: CryptContext = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-def _session_expiration(session_token: str) -> int:
-    """Read the expiration of the validated bearer token used to mint a private link."""
-
-    try:
-        payload = jwt.decode(session_token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError as error:
-        raise ValueError("Invalid login session") from error
-
-    expires_at = payload.get("exp")
-    if not isinstance(expires_at, int) or isinstance(expires_at, bool):
-        raise ValueError("Login session has no valid expiration")
-    return expires_at
-
 
 def hash_password(password: str) -> str:
     """Hash a plaintext password using the configured password context."""

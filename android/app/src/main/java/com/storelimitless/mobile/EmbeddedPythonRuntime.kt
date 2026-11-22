@@ -39,11 +39,10 @@ internal object EmbeddedPythonRuntime {
         val pythonModule = module ?: Python.getInstance().getModule("mobile_runtime").also {
             module = it
         }
-        // Keep all runtime-generated data in the app-owned shared-media
-        // directory: Phone storage/Android/media/<applicationId>.
-        // Android grants the owning app access without broad storage permission.
-        val storageRoot = app.externalMediaDirs
-            .firstOrNull()
+        // Use the same visible layout as desktop data/: transfer/, logs.log,
+        // logs.lock and Telegram session files. Android's app-specific external
+        // media directory is visible to file managers without broad permissions.
+        val storageRoot = app.externalMediaDirs.firstOrNull()
             ?: throw IllegalStateException(
                 "Shared Android media storage is unavailable. Check that phone storage is mounted."
             )
@@ -54,15 +53,21 @@ internal object EmbeddedPythonRuntime {
             "StoreLimitless storage is not writable: ${storageRoot.absolutePath}."
         }
 
-        // Preserve data from earlier APK versions, which stored runtime state
-        // in app-private filesDir. Copy only missing entries; never overwrite
-        // newer files already present in the shared-media location.
-        migrateLegacyFiles(app.filesDir, storageRoot)
-        val logsDirectory = File(storageRoot, "logs")
-        val frontendDirectory = File(storageRoot, FRONTEND_DIR)
-        check(logsDirectory.mkdirs() || logsDirectory.isDirectory) {
-            "Could not create StoreLimitless logs directory."
+        val transferDirectory = File(storageRoot, "transfer")
+        check(transferDirectory.mkdirs() || transferDirectory.isDirectory) {
+            "Could not create StoreLimitless transfer directory."
         }
+
+        // Preserve only useful state from older app-private and shared layouts.
+        // Disposable Python caches are recreated; session files and SQLite state
+        // are copied without overwriting newer shared-storage files.
+        migrateLegacyRuntimeData(app.filesDir, storageRoot, transferDirectory)
+        migratePreviousSharedLayout(storageRoot, transferDirectory)
+
+        // Static frontend assets are packaged with the APK, not user data.
+        // Keep them in private app storage instead of exposing another folder.
+        val logsDirectory = storageRoot
+        val frontendDirectory = File(app.filesDir, FRONTEND_DIR)
         installFrontendAssets(app, frontendDirectory)
 
         val result = pythonModule.callAttr(
@@ -90,21 +95,67 @@ internal object EmbeddedPythonRuntime {
         }
     }
 
-    private fun migrateLegacyFiles(source: File, destination: File) {
-        source.listFiles()?.forEach { oldEntry ->
-            val newEntry = File(destination, oldEntry.name)
-            if (newEntry.exists()) return@forEach
-            if (oldEntry.isDirectory) {
-                check(newEntry.mkdirs() || newEntry.isDirectory) {
-                    "Could not migrate legacy directory: ${oldEntry.name}"
-                }
-                migrateLegacyFiles(oldEntry, newEntry)
-            } else {
-                oldEntry.inputStream().use { input ->
-                    newEntry.outputStream().use { output -> input.copyTo(output) }
-                }
+    private fun copyTreeMissing(source: File, destination: File) {
+        if (!source.exists()) return
+        if (source.isDirectory) {
+            check(destination.mkdirs() || destination.isDirectory) {
+                "Could not create migrated directory: ${destination.absolutePath}"
+            }
+            source.listFiles()?.forEach { child ->
+                copyTreeMissing(child, File(destination, child.name))
+            }
+        } else if (!destination.exists()) {
+            destination.parentFile?.let { parent ->
+                check(parent.mkdirs() || parent.isDirectory)
+            }
+            source.inputStream().use { input ->
+                destination.outputStream().use { output -> input.copyTo(output) }
             }
         }
+    }
+
+    private fun migrateLegacyRuntimeData(
+        oldPrivateRoot: File,
+        sharedRoot: File,
+        transferDirectory: File
+    ) {
+        listOf("logs.log", "logs.lock", "telegram_bot.session", "telegram_user.session")
+            .forEach { name ->
+                copyTreeMissing(File(oldPrivateRoot, name), File(sharedRoot, name))
+            }
+
+        copyTreeMissing(File(oldPrivateRoot, "transfer"), transferDirectory)
+        copyTreeMissing(File(oldPrivateRoot, "redis.sqlite3"), File(transferDirectory, "redis.sqlite3"))
+        copyTreeMissing(File(oldPrivateRoot, "redis.sqlite3-wal"), File(transferDirectory, "redis.sqlite3-wal"))
+        copyTreeMissing(File(oldPrivateRoot, "redis.sqlite3-shm"), File(transferDirectory, "redis.sqlite3-shm"))
+        copyTreeMissing(File(oldPrivateRoot, "backup"), File(transferDirectory, "backup"))
+    }
+
+    private fun migratePreviousSharedLayout(sharedRoot: File, transferDirectory: File) {
+        val oldLogs = File(sharedRoot, "logs")
+        listOf("logs.log", "logs.lock", "mobile-startup.log").forEach { name ->
+            copyTreeMissing(File(oldLogs, name), File(sharedRoot, name))
+        }
+        copyTreeMissing(File(sharedRoot, "backup"), File(transferDirectory, "backup"))
+        copyTreeMissing(File(sharedRoot, "redis.sqlite3"), File(transferDirectory, "redis.sqlite3"))
+        copyTreeMissing(File(sharedRoot, "redis.sqlite3-wal"), File(transferDirectory, "redis.sqlite3-wal"))
+        copyTreeMissing(File(sharedRoot, "redis.sqlite3-shm"), File(transferDirectory, "redis.sqlite3-shm"))
+        copyTreeMissing(File(sharedRoot, "cache"), File(transferDirectory, ".cache"))
+        copyTreeMissing(File(sharedRoot, "tmp"), File(transferDirectory, ".tmp"))
+        copyTreeMissing(File(sharedRoot, "home"), File(transferDirectory, ".home"))
+
+        // The old public frontend copy is disposable and is now kept privately.
+        File(sharedRoot, FRONTEND_DIR).deleteRecursively()
+        if (oldLogs.isDirectory && oldLogs.listFiles().isNullOrEmpty()) {
+            oldLogs.delete()
+        }
+        File(sharedRoot, "backup").deleteRecursively()
+        File(sharedRoot, "redis.sqlite3").delete()
+        File(sharedRoot, "redis.sqlite3-wal").delete()
+        File(sharedRoot, "redis.sqlite3-shm").delete()
+        File(sharedRoot, "cache").deleteRecursively()
+        File(sharedRoot, "tmp").deleteRecursively()
+        File(sharedRoot, "home").deleteRecursively()
     }
 
     private fun installFrontendAssets(context: Context, destination: File) {

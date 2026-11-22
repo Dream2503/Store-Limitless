@@ -41,11 +41,25 @@ internal object EmbeddedPythonRuntime {
         val pythonModule = module ?: Python.getInstance().getModule("mobile_runtime").also {
             module = it
         }
+        // Android exposes this app-owned directory in the shared
+        // Phone storage/Android/media/<package> location. It is visible in
+        // file managers without broad storage permissions.
+        val publicMediaRoot = app.externalMediaDirs
+            .firstOrNull { it != null }
+            ?.let { File(it, "logs") }
+            ?.takeIf { directory ->
+                runCatching { directory.mkdirs() || directory.isDirectory }.getOrDefault(false)
+            }
+        val logsDirectory = publicMediaRoot ?: File(app.filesDir, "logs").apply {
+            check(mkdirs() || isDirectory) { "Could not create the app logs directory." }
+        }
+
         val result = pythonModule.callAttr(
             "start",
             app.filesDir.absolutePath,
             File(app.filesDir, FRONTEND_DIR).absolutePath,
-            config.toString()
+            config.toString(),
+            logsDirectory.absolutePath
         )
         Log.i(TAG, "Embedded localhost server start requested: $result")
         return pythonModule

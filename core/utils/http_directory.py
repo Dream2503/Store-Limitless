@@ -875,7 +875,9 @@ async def download_http_directory(
             "discovered": len(items),
             "pending": sum(item.get("status") == "queued" for item in items),
             "downloading": sum(
-                item.get("status") == "downloading" for item in items
+                item.get("status") == "downloading"
+                or item.get("status") == "uploading" and not bool(item.get("download_complete"))
+                for item in items
             ),
             "downloaded": sum(bool(item.get("download_complete")) for item in items),
             "waiting_upload": sum(item.get("status") == "waiting_upload" for item in items),

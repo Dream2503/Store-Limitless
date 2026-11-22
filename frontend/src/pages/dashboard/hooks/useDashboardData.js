@@ -171,8 +171,12 @@ export default function useDashboardData(currentFolder, navigate) {
                     .map((file) => {
                         const storedPath = directoryPathById.get(String(file.directory_id));
                         const path = storedPath ?? file.directory ?? "";
+                        const totalParts = file.total_parts ?? file.totalParts ?? (Array.isArray(file.links) ? file.links.length : undefined);
                         return {
-                            ...file, directory: displayDirectoryPath(path), is_deleted: Boolean(file.is_deleted ?? file.deleted_at),
+                            ...file,
+                            total_parts: totalParts == null ? undefined : Number(totalParts),
+                            directory: displayDirectoryPath(path),
+                            is_deleted: Boolean(file.is_deleted ?? file.deleted_at),
                         };
                     });
 
@@ -242,7 +246,12 @@ export default function useDashboardData(currentFolder, navigate) {
             .filter((folder) => folder.path !== HOME_PATH && parentDirectoryPath(folder.path) === path);
         const freshFiles = result.fileRecords
             .filter((file) => file && file.name !== ".__folder__")
-            .map((file) => ({...file, directory: displayPath, is_deleted: false}));
+            .map((file) => ({
+                ...file,
+                total_parts: file.total_parts ?? file.totalParts ?? (Array.isArray(file.links) ? file.links.length : undefined),
+                directory: displayPath,
+                is_deleted: false,
+            }));
 
         setFolderRecords((current) => [...current.filter((folder) => folder.is_deleted || parentDirectoryPath(folder.path) !== path), ...freshFolders,]);
         setFiles((current) => [...current.filter((file) => file.is_deleted || (file.directory || "") !== displayPath), ...freshFiles,]);

@@ -924,118 +924,124 @@ async def pause_upload_batch(
 
 @router.post("/upload-batches/{batch_id}/cancel")
 async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_user)) -> JSONResponse:
-    """Cancel the active item and prevent any remaining queued items from starting."""
+    """Cancel the active item and prevent remaining queued items from starting."""
 
-    metadata = await get_upload_batch_metadata(batch_id)
-
-    if metadata is None or metadata.get("username") != user.username:
-        raise HTTPException(status_code=404, detail="Upload task not found")
-
-    if metadata.get("status") in {"completed", "error", "cancelled"}:
-        return JSONResponse({"batch_id": batch_id, "status": str(metadata.get("status"))})
-
-    metadata = await update_upload_batch(
-        batch_id,
-        user.username,
-        cancelled=True,
-        cancelled_at=time(),
-        status="cancelled",
-        message="Upload task cancelled",
+    operation_lock = Redis.redis.lock(
+        f"upload:batch-operation-lock:{batch_id}",
+        timeout=300,
+        blocking_timeout=60,
     )
-    if metadata.get("status") != "cancelled":
-        return JSONResponse({"batch_id": batch_id, "status": str(metadata.get("status") or "queued")})
+    async with operation_lock:
+        metadata = await get_upload_batch_metadata(batch_id)
 
-    child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
-    current_child = str(metadata.get("current_job_id") or "")
+        if metadata is None or metadata.get("username") != user.username:
+            raise HTTPException(status_code=404, detail="Upload task not found")
 
-    if current_child and current_child not in child_ids:
-        child_ids.append(current_child)
+        if metadata.get("status") in {"completed", "error", "cancelled"}:
+            return JSONResponse({"batch_id": batch_id, "status": str(metadata.get("status"))})
 
-    completed_during_cancel = False
+        metadata = await update_upload_batch(
+            batch_id,
+            user.username,
+            cancelled=True,
+            cancelled_at=time(),
+            status="cancelled",
+            message="Upload task cancelled",
+        )
+        if metadata.get("status") != "cancelled":
+            return JSONResponse({"batch_id": batch_id, "status": str(metadata.get("status") or "queued")})
 
-    for child_id in reversed(child_ids):
-        child_meta = await get_upload_job_metadata(child_id)
+        child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
+        current_child = str(metadata.get("current_job_id") or "")
 
-        if not child_meta or child_meta.get("username") != user.username:
-            continue
+        if current_child and current_child not in child_ids:
+            child_ids.append(current_child)
 
-        try:
-            child_progress: Progress = cast("Progress", await Redis.get(child_id, "Progress"))
-            child_status = resolve_upload_job_status(str(child_progress.message or ""), child_meta)
+        completed_during_cancel = False
 
-        except KeyError:
-            continue
+        for child_id in reversed(child_ids):
+            child_meta = await get_upload_job_metadata(child_id)
 
-        if child_status == "completed" and child_id == current_child:
-            # The browser queue can be between a completed child and the combined
-            # next-item transition PATCH. Preserve the just-finished file on cancel.
-            completed_during_cancel = True
-            break
-
-        if child_status != "uploading":
-            continue
-
-        try:
-            await cancel_upload_job_state(child_id, user.username)
-
-        except HTTPException as error:
-            if error.status_code != 409:
-                raise
+            if not child_meta or child_meta.get("username") != user.username:
+                continue
 
             try:
-                finished_progress: Progress = cast("Progress", await Redis.get(child_id, "Progress"))
-                finished_meta = await get_upload_job_metadata(child_id)
-                completed_during_cancel = resolve_upload_job_status(str(finished_progress.message or ""), finished_meta or {}) == "completed"
+                child_progress: Progress = cast("Progress", await Redis.get(child_id, "Progress"))
+                child_status = resolve_upload_job_status(str(child_progress.message or ""), child_meta)
 
             except KeyError:
-                completed_during_cancel = False
+                continue
 
-        break
+            if child_status == "completed" and child_id == current_child:
+                # The browser queue can be between a completed child and the combined
+                # next-item transition PATCH. Preserve the just-finished file on cancel.
+                completed_during_cancel = True
+                break
 
-    metadata = await get_upload_batch_metadata(batch_id) or metadata
-    item_states = [dict(item) if isinstance(item, dict) else {"name": str(item)} for item in metadata.get("items", [])]
-    current_index = int(metadata.get("current_index") or 0)
-    message = "Upload task cancelled"
+            if child_status != "uploading":
+                continue
 
-    # Sparse byte progress is stored separately from the batch JSON. Copy the last
-    # confirmed values into the terminal item so cancellation does not reset its tray progress.
-    if 0 <= current_index < len(item_states):
-        raw_progress = await Redis.redis.hget(upload_batch_progress_key(batch_id), str(current_index))
-        if raw_progress:
             try:
-                progress_state = json.loads(raw_progress)
-                if isinstance(progress_state, dict):
-                    for field in ("transfer", "total", "progress"):
-                        if field in progress_state:
-                            item_states[current_index][field] = progress_state[field]
-            except (TypeError, ValueError):
-                pass
+                await cancel_upload_job_state(child_id, user.username)
 
-    if completed_during_cancel and 0 <= current_index < len(item_states):
-        current_item = item_states[current_index]
-        current_item["status"] = "completed"
-        current_item["message"] = "Completed while cancellation was requested"
-        message = "Cancelled remaining items; the active item completed as cancellation arrived"
+            except HTTPException as error:
+                if error.status_code != 409:
+                    raise
 
-    for item in item_states:
-        # A torrent row can be actively downloading without having entered the
-        # uploading phase. Treat every nonterminal phase as cancelled so stale
-        # download progress cannot remain visible after the parent is cancelled.
-        if item.get("status") not in {"completed", "error", "failed", "cancelled", "skipped"}:
-            item["status"] = "cancelled"
-            item["message"] = "Cancelled or skipped"
+                try:
+                    finished_progress: Progress = cast("Progress", await Redis.get(child_id, "Progress"))
+                    finished_meta = await get_upload_job_metadata(child_id)
+                    completed_during_cancel = resolve_upload_job_status(str(finished_progress.message or ""), finished_meta or {}) == "completed"
 
-    await update_upload_batch(
-        batch_id,
-        user.username,
-        cancelled=True,
-        status="cancelled",
-        message=message,
-        items=item_states,
-        total_items=len(item_states),
-        completed_items=sum(1 for item in item_states if item.get("status") == "completed"),
-    )
-    return JSONResponse({"batch_id": batch_id, "status": "cancelled"})
+                except KeyError:
+                    completed_during_cancel = False
+
+            break
+
+        metadata = await get_upload_batch_metadata(batch_id) or metadata
+        item_states = [dict(item) if isinstance(item, dict) else {"name": str(item)} for item in metadata.get("items", [])]
+        current_index = int(metadata.get("current_index") or 0)
+        message = "Upload task cancelled"
+
+        # Sparse byte progress is stored separately from the batch JSON. Copy the last
+        # confirmed values into the terminal item so cancellation does not reset its tray progress.
+        if 0 <= current_index < len(item_states):
+            raw_progress = await Redis.redis.hget(upload_batch_progress_key(batch_id), str(current_index))
+            if raw_progress:
+                try:
+                    progress_state = json.loads(raw_progress)
+                    if isinstance(progress_state, dict):
+                        for field in ("transfer", "total", "progress"):
+                            if field in progress_state:
+                                item_states[current_index][field] = progress_state[field]
+                except (TypeError, ValueError):
+                    pass
+
+        if completed_during_cancel and 0 <= current_index < len(item_states):
+            current_item = item_states[current_index]
+            current_item["status"] = "completed"
+            current_item["message"] = "Completed while cancellation was requested"
+            message = "Cancelled remaining items; the active item completed as cancellation arrived"
+
+        for item in item_states:
+            # A torrent row can be actively downloading without having entered the
+            # uploading phase. Treat every nonterminal phase as cancelled so stale
+            # download progress cannot remain visible after the parent is cancelled.
+            if item.get("status") not in {"completed", "error", "failed", "cancelled", "skipped"}:
+                item["status"] = "cancelled"
+                item["message"] = "Cancelled or skipped"
+
+        await update_upload_batch(
+            batch_id,
+            user.username,
+            cancelled=True,
+            status="cancelled",
+            message=message,
+            items=item_states,
+            total_items=len(item_states),
+            completed_items=sum(1 for item in item_states if item.get("status") == "completed"),
+        )
+        return JSONResponse({"batch_id": batch_id, "status": "cancelled"})
 
 
 @router.post("/upload-batches/{batch_id}/items/{item_index}/cancel")
@@ -1232,101 +1238,113 @@ async def cancel_upload_batch_item(
 
 
 async def _delete_upload_batch(batch_id: str, username: str, *, cancel_active: bool = False) -> None:
-    """Delete a terminal batch and the child job records belonging to it."""
+    """Serialize whole-batch deletion with any in-flight cancellation workflow."""
 
-    metadata = await get_upload_batch_metadata(batch_id)
+    operation_lock = Redis.redis.lock(
+        f"upload:batch-operation-lock:{batch_id}",
+        timeout=300,
+        blocking_timeout=60,
+    )
+    async with operation_lock:
+        await _delete_upload_batch_locked(batch_id, username, cancel_active=cancel_active)
 
-    if metadata is None:
-        # Serialize stale-index cleanup with late progress writes and concurrent
-        # dismiss requests that use the same per-batch lock.
+
+async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_active: bool = False) -> None:
+        """Delete a terminal batch and the child job records belonging to it."""
+
+        metadata = await get_upload_batch_metadata(batch_id)
+
+        if metadata is None:
+            # Serialize stale-index cleanup with late progress writes and concurrent
+            # dismiss requests that use the same per-batch lock.
+            batch_lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
+            async with batch_lock:
+                latest = await get_upload_batch_metadata(batch_id)
+                if latest is not None and latest.get("username") != username:
+                    raise HTTPException(status_code=404, detail="Upload task not found")
+                if latest is None:
+                    await Redis.redis.srem(user_upload_batches_key(username), batch_id)
+                    await Redis.delete_key(upload_batch_progress_key(batch_id))
+            return
+
+        if metadata.get("username") != username:
+            raise HTTPException(status_code=404, detail="Upload task not found")
+
+        child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
+
+        if metadata.get("status") in {"queued", "uploading", "paused"}:
+            if not cancel_active:
+                raise HTTPException(status_code=409, detail="Cancel the active upload task before removing it")
+
+            metadata = await update_upload_batch(
+                batch_id,
+                username,
+                cancelled=True,
+                cancelled_at=time(),
+                status="cancelled",
+                message="Upload task cancelled and removed",
+            )
+            if metadata.get("status") != "cancelled":
+                raise HTTPException(status_code=409, detail="Upload task is already finishing")
+
+            child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
+            current_child = str(metadata.get("current_job_id") or "")
+
+            if current_child and current_child not in child_ids:
+                child_ids.append(current_child)
+
+            for child_id in reversed(child_ids):
+                child_meta = await get_upload_job_metadata(child_id)
+
+                if not child_meta or child_meta.get("username") != username:
+                    continue
+
+                try:
+                    child_progress: Progress = cast("Progress", await Redis.get(child_id, "Progress"))
+                    child_status = resolve_upload_job_status(str(child_progress.message or ""), child_meta)
+
+                except KeyError:
+                    continue
+
+                if child_status != "uploading":
+                    continue
+
+                try:
+                    await cancel_upload_job_state(child_id, username)
+
+                except HTTPException as error:
+                    if error.status_code != 409:
+                        raise
+
+            await update_upload_batch(
+                batch_id,
+                username,
+                cancelled=True,
+                status="cancelled",
+                message="Upload task cancelled and removed",
+            )
+
+        for child_id in child_ids:
+
+            child_meta = await get_upload_job_metadata(child_id)
+            if child_meta and child_meta.get("username") == username:
+                await cleanup_upload_artifacts(child_id)
+                await Redis.redis.srem(user_upload_jobs_key(username), child_id)
+                await Redis.delete_key(upload_job_key(child_id))
+                await Redis.delete(child_id, "Progress")
+
+        # Use the same lock as update_upload_batch(). Once this block removes
+        # the key, any already-in-flight PATCH will observe the missing batch and
+        # return the idempotent "removed" response instead of leaking a KeyError.
         batch_lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
         async with batch_lock:
             latest = await get_upload_batch_metadata(batch_id)
             if latest is not None and latest.get("username") != username:
                 raise HTTPException(status_code=404, detail="Upload task not found")
-            if latest is None:
-                await Redis.redis.srem(user_upload_batches_key(username), batch_id)
-                await Redis.delete_key(upload_batch_progress_key(batch_id))
-        return
 
-    if metadata.get("username") != username:
-        raise HTTPException(status_code=404, detail="Upload task not found")
-
-    child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
-
-    if metadata.get("status") in {"queued", "uploading", "paused"}:
-        if not cancel_active:
-            raise HTTPException(status_code=409, detail="Cancel the active upload task before removing it")
-
-        metadata = await update_upload_batch(
-            batch_id,
-            username,
-            cancelled=True,
-            cancelled_at=time(),
-            status="cancelled",
-            message="Upload task cancelled and removed",
-        )
-        if metadata.get("status") != "cancelled":
-            raise HTTPException(status_code=409, detail="Upload task is already finishing")
-
-        child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
-        current_child = str(metadata.get("current_job_id") or "")
-
-        if current_child and current_child not in child_ids:
-            child_ids.append(current_child)
-
-        for child_id in reversed(child_ids):
-            child_meta = await get_upload_job_metadata(child_id)
-
-            if not child_meta or child_meta.get("username") != username:
-                continue
-
-            try:
-                child_progress: Progress = cast("Progress", await Redis.get(child_id, "Progress"))
-                child_status = resolve_upload_job_status(str(child_progress.message or ""), child_meta)
-
-            except KeyError:
-                continue
-
-            if child_status != "uploading":
-                continue
-
-            try:
-                await cancel_upload_job_state(child_id, username)
-
-            except HTTPException as error:
-                if error.status_code != 409:
-                    raise
-
-        await update_upload_batch(
-            batch_id,
-            username,
-            cancelled=True,
-            status="cancelled",
-            message="Upload task cancelled and removed",
-        )
-
-    for child_id in child_ids:
-
-        child_meta = await get_upload_job_metadata(child_id)
-        if child_meta and child_meta.get("username") == username:
-            await cleanup_upload_artifacts(child_id)
-            await Redis.redis.srem(user_upload_jobs_key(username), child_id)
-            await Redis.delete_key(upload_job_key(child_id))
-            await Redis.delete(child_id, "Progress")
-
-    # Use the same lock as update_upload_batch(). Once this block removes
-    # the key, any already-in-flight PATCH will observe the missing batch and
-    # return the idempotent "removed" response instead of leaking a KeyError.
-    batch_lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
-    async with batch_lock:
-        latest = await get_upload_batch_metadata(batch_id)
-        if latest is not None and latest.get("username") != username:
-            raise HTTPException(status_code=404, detail="Upload task not found")
-
-        await Redis.redis.srem(user_upload_batches_key(username), batch_id)
-        await Redis.delete_key(upload_batch_progress_key(batch_id))
-        await Redis.delete_key(upload_batch_key(batch_id))
+            await Redis.redis.srem(user_upload_batches_key(username), batch_id)
+            await Redis.delete_key(upload_batch_progress_key(batch_id))
+            await Redis.delete_key(upload_batch_key(batch_id))
 
 
 @router.delete("/upload-batches/{batch_id}")

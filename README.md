@@ -676,10 +676,14 @@ Select at least two active files in the dashboard, open the context menu, choose
 filename dialog. The frontend requests a short-lived ZIP token from `POST /auth/files/zip-link`, then starts a browser download from
 `GET /public/download-zip/{token}?filename=...`.
 
-The FastAPI endpoint streams a ZIP64 archive while it reads each source file from the configured remote storage provider. It does not download all
-files into a temporary server directory or create a complete intermediate archive on disk. Output is streamed in ZIP STORE mode, which avoids
-CPU-heavy compression and permits an exact content length. A ZIP token expires after 15 minutes; create a new link if it expires before the download
-starts. Large downloads still require a stable connection, and a remote-storage failure after response streaming begins can leave an incomplete archive.
+The FastAPI endpoint builds a ZIP64 archive in ZIP STORE mode while reading source files from the configured remote storage provider. It
+writes the archive progressively to the temporary `data/transfer/zip_downloads` cache while simultaneously streaming bytes to the browser. This lets
+the builder continue if the browser or Cloudflare connection is interrupted. Subsequent HTTP byte-range requests seek directly into the staged archive
+instead of regenerating all earlier ZIP entries. The cache is removed when the signed ZIP token expires (up to six hours, bounded by the login session).
+
+The staging directory must have enough free disk space for the full ZIP plus a 512 MiB safety reserve. The endpoint returns HTTP 507 with the required
+and available space when it cannot safely stage the archive. The response uses an attachment filename and the `text/event-stream` transport media type
+to signal live streaming through Cloudflare Tunnel; browsers still save it with the requested `.zip` filename.
 
 ---
 

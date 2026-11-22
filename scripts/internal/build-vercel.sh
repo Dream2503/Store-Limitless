@@ -37,7 +37,7 @@ case "${1:-}" in
         if [[ "${2:-}" == "frontend" || "${2:-}" == "backend" || "${2:-}" == "all" ]]; then
             DEPLOY_MODE="$2"
         elif [[ -n "${2:-}" ]]; then
-            fail "Usage: ./build-vercel.sh [frontend|backend|all] [repository-path] or ./build-vercel.sh [repository-path] [frontend|backend|all]"
+            fail "This internal Vercel worker is invoked by ./build.sh; use ./build.sh frontend or ./build.sh backend."
         fi
         ;;
 esac
@@ -51,9 +51,7 @@ elif [[ -f "$PWD/frontend/package.json" ]]; then
 else
     cat >&2 <<'MESSAGE'
 Could not find the StoreLimitless repository (expected frontend/package.json).
-Place build-vercel.sh in the repository root and run ./build-vercel.sh,
-or run ./build-vercel.sh frontend to deploy only the frontend.
-You can also pass an explicit repository path: ./build-vercel.sh /path/to/Store-Limitless
+This internal Vercel worker is invoked by ./build.sh from the repository checkout.
 MESSAGE
     exit 1
 fi
@@ -172,7 +170,7 @@ validate_release_assets() {
 
     while IFS= read -r asset; do
         [[ -n "$asset" ]] || continue
-        [[ -f "$asset" ]] || fail "Missing release asset: $asset. Build all four executables first with ./build.sh 1 1."
+        [[ -f "$asset" ]] || fail "Missing release asset: $asset. Run ./build.sh to build all four desktop executables first."
         [[ -s "$asset" ]] || fail "Release asset is empty: $asset"
         count=$((count + 1))
     done < <(release_asset_paths)
@@ -600,8 +598,9 @@ fi
 # Restore the user/repository .vercelignore before leaving the deployment flow.
 restore_vercelignore
 
-# Release binaries are built separately by ./build.sh 1 1. Only full deployments
-# publish them, and only after both production deployments have succeeded.
+# Standalone all mode retains its legacy release behavior. The public unified
+# ./build.sh invokes this worker only in frontend/backend modes and publishes
+# the release assets after the Android build succeeds.
 if [[ "$DEPLOY_MODE" == "frontend" ]]; then
     cat <<MESSAGE
 

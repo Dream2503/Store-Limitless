@@ -20,6 +20,7 @@ class Discord(DataCenter, metaclass=ConfigMeta):
     """Send and retrieve storage chunks through a configured Discord text channel."""
 
     NAME: str = "Discord"
+    USES_CDN: bool = True
     MAX_PARALLEL_DOWNLOADS: int = 2
     MAX_PARALLEL_UPLOADS: int = 2
     TOKEN: str = DISCORD_TOKEN

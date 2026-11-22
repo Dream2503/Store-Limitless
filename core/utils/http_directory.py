@@ -1,0 +1,589 @@
+"""Import public HTTP directory-index pages as multi-file folder uploads."""
+
+from __future__ import annotations
+
+from asyncio import Queue, Task, create_task, gather, sleep, to_thread
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from html.parser import HTMLParser
+import os
+from pathlib import Path
+import re
+from time import monotonic
+from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
+from uuid import uuid4
+
+from requests import Response, get
+
+from backend.database.models import Directory, File
+from core.config import TRANSFER_PATH
+from core.data_center import DataCenter
+from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
+from core.utils.download_utils import ensure_torrent_directory, safe_torrent_component, torrent_relative_parts
+from core.utils.progress import Progress
+
+
+MAX_DIRECTORY_PAGES = 200
+MAX_DIRECTORY_FILES = 1000
+MAX_LISTING_BYTES = 4 * 1024 * 1024
+REQUEST_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
+
+
+@dataclass(frozen=True, slots=True)
+class HttpDirectoryEntry:
+    """One downloadable file and its path relative to the imported directory."""
+
+    url: str
+    relative_parts: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class HttpDirectoryListing:
+    """A validated same-origin HTTP directory listing."""
+
+    root_name: str
+    entries: tuple[HttpDirectoryEntry, ...]
+
+
+class _AnchorParser(HTMLParser):
+    """Collect anchor attributes and their readable labels without executing page scripts."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: list[dict[str, str]] = []
+        self._attributes: dict[str, str] | None = None
+        self._text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "a":
+            self._attributes = {key.lower(): value or "" for key, value in attrs}
+            self._text = []
+
+    def handle_data(self, data: str) -> None:
+        if self._attributes is not None and data.strip():
+            self._text.append(data.strip())
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "a" and self._attributes is not None:
+            self._attributes["text"] = " ".join(self._text).strip()
+            self.links.append(self._attributes)
+            self._attributes = None
+            self._text = []
+
+
+def _is_same_origin(left: str, right: str) -> bool:
+    """Compare scheme, hostname, and effective port for two HTTP URLs."""
+
+    first = urlsplit(left)
+    second = urlsplit(right)
+
+    def origin_parts(value: object) -> tuple[str, str, int | None]:
+        parsed = value
+        scheme = parsed.scheme.lower()
+        port = parsed.port or (443 if scheme == "https" else 80)
+        return scheme, (parsed.hostname or "").lower(), port
+
+    return origin_parts(first) == origin_parts(second)
+
+
+def _clean_http_url(value: str) -> str:
+    """Reject non-HTTP URLs and strip fragments from an index-provided link."""
+
+    parsed = urlsplit(value)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("The directory contains a link that is not an HTTP(S) URL")
+    if parsed.username or parsed.password:
+        raise ValueError("Directory links containing embedded credentials are not supported")
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, ""))
+
+
+def _read_html(response: Response) -> str:
+    """Read a bounded HTML listing response."""
+
+    body = bytearray()
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        if not chunk:
+            continue
+        body.extend(chunk)
+        if len(body) > MAX_LISTING_BYTES:
+            raise OSError(f"Directory listing page exceeds the {MAX_LISTING_BYTES // (1024 * 1024)} MiB safety limit")
+    encoding = response.encoding or "utf-8"
+    return bytes(body).decode(encoding, errors="replace")
+
+
+def _is_html_listing(response: Response) -> bool:
+    """Recognize HTML listing pages while leaving ordinary downloads untouched."""
+
+    disposition = response.headers.get("Content-Disposition", "").lower()
+    if "attachment" in disposition:
+        return False
+    content_type = response.headers.get("Content-Type", "").lower()
+    return "text/html" in content_type or "application/xhtml+xml" in content_type
+
+
+def _directory_page_url(value: str) -> str:
+    """Ensure a directory URL ends in a slash for relative-link resolution."""
+
+    parsed = urlsplit(value)
+    path = parsed.path if parsed.path.endswith("/") else f"{parsed.path}/"
+    return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
+
+
+def _extract_page_entries(
+        page_url: str,
+        root_path: str,
+        parser: _AnchorParser,
+) -> tuple[list[tuple[str, tuple[str, ...]]], list[str]]:
+    """Resolve safe links that remain inside the submitted directory path."""
+
+    files: list[tuple[str, tuple[str, ...]]] = []
+    directories: list[str] = []
+    root_prefix = root_path if root_path.endswith("/") else f"{root_path}/"
+
+    for attributes in parser.links:
+        href = str(attributes.get("href") or "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:", "data:")):
+            continue
+
+        try:
+            candidate = _clean_http_url(urljoin(page_url, href))
+        except ValueError:
+            continue
+
+        if not _is_same_origin(page_url, candidate):
+            continue
+
+        parsed = urlsplit(candidate)
+        decoded_path = unquote(parsed.path)
+        if not decoded_path.startswith(root_prefix):
+            continue
+
+        relative_value = decoded_path[len(root_prefix):]
+        relative_parts_raw = tuple(part for part in relative_value.split("/") if part)
+        if not relative_parts_raw or any(part in {".", ".."} or "\x00" in part for part in relative_parts_raw):
+            continue
+
+        try:
+            relative_parts = tuple(safe_torrent_component(part) for part in torrent_relative_parts("/".join(relative_parts_raw)))
+        except ValueError:
+            continue
+
+        hint = " ".join((
+            attributes.get("class", ""),
+            attributes.get("title", ""),
+            attributes.get("aria-label", ""),
+            attributes.get("data-type", ""),
+        )).casefold()
+        is_directory = parsed.path.endswith("/") or bool(re.search(r"\b(folder|directory)\b", hint))
+
+        if is_directory:
+            directories.append(_directory_page_url(candidate))
+            continue
+
+        download_name = str(attributes.get("download") or "").strip()
+        if download_name and download_name.lower() not in {"true", "download"}:
+            try:
+                relative_parts = (*relative_parts[:-1], safe_torrent_component(download_name))
+            except ValueError:
+                pass
+
+        files.append((candidate, relative_parts))
+
+    return files, directories
+
+
+def _inspect_http_directory_sync(link: str) -> tuple[HttpDirectoryListing | None, Response | None]:
+    """Inspect a trailing-slash URL; return an open response for direct-file fallbacks."""
+
+    requested = _clean_http_url(link)
+    requested_parts = urlsplit(requested)
+    requested_path = unquote(requested_parts.path)
+    if not requested_path.endswith("/"):
+        return None, None
+
+    response = get(
+        requested,
+        stream=True,
+        allow_redirects=True,
+        headers=REQUEST_HEADERS,
+        timeout=(30, 60),
+    )
+    try:
+        response.raise_for_status()
+        if not _is_html_listing(response):
+            return None, response
+
+        page_url = _clean_http_url(response.url)
+        final_path = unquote(urlsplit(page_url).path)
+        if final_path.startswith(requested_path):
+            root_path = requested_path
+        elif final_path.endswith("/"):
+            root_path = final_path
+        else:
+            # Some directory hosts redirect /folder/ to /folder/index.html.
+            root_path = final_path.rsplit("/", 1)[0].rstrip("/") + "/"
+
+        root_name_source = requested_path.rstrip("/").rsplit("/", 1)[-1]
+        root_name = safe_torrent_component(unquote(root_name_source) or (urlsplit(page_url).hostname or "HTTP directory"))
+        response.encoding = response.encoding or "utf-8"
+        root_html = _read_html(response)
+        response.close()
+
+        parser = _AnchorParser()
+        parser.feed(root_html)
+        parser.close()
+
+        first_page_url = _directory_page_url(page_url) if final_path.endswith("/") else _directory_page_url(
+            urlunsplit((urlsplit(page_url).scheme, urlsplit(page_url).netloc, root_path, "", ""))
+        )
+        pending_directories = [first_page_url]
+        visited_pages: set[str] = set()
+        entries: dict[tuple[str, tuple[str, ...]], HttpDirectoryEntry] = {}
+        pages_scanned = 0
+
+        def add_page_links(current_page: str, current_parser: _AnchorParser) -> None:
+            file_links, directory_links = _extract_page_entries(current_page, root_path, current_parser)
+            for file_url, relative_parts in file_links:
+                entries[(file_url, relative_parts)] = HttpDirectoryEntry(file_url, relative_parts)
+                if len(entries) > MAX_DIRECTORY_FILES:
+                    raise OSError(f"HTTP directory contains more than {MAX_DIRECTORY_FILES} files")
+            for directory_url in directory_links:
+                parsed_directory = urlsplit(directory_url)
+                key = urlunsplit((
+                    parsed_directory.scheme,
+                    parsed_directory.netloc,
+                    unquote(parsed_directory.path),
+                    "",
+                    "",
+                ))
+                if key not in visited_pages and key not in {
+                    urlunsplit((urlsplit(value).scheme, urlsplit(value).netloc, unquote(urlsplit(value).path), "", ""))
+                    for value in pending_directories
+                }:
+                    pending_directories.append(directory_url)
+
+        add_page_links(first_page_url, parser)
+        visited_pages.add(urlunsplit((
+            urlsplit(first_page_url).scheme,
+            urlsplit(first_page_url).netloc,
+            unquote(urlsplit(first_page_url).path),
+            "",
+            "",
+        )))
+        pages_scanned += 1
+
+        while pending_directories:
+            directory_url = pending_directories.pop(0)
+            parsed_directory = urlsplit(directory_url)
+            page_key = urlunsplit((
+                parsed_directory.scheme,
+                parsed_directory.netloc,
+                unquote(parsed_directory.path),
+                "",
+                "",
+            ))
+            if page_key in visited_pages:
+                continue
+            if pages_scanned >= MAX_DIRECTORY_PAGES:
+                raise OSError(f"HTTP directory contains more than {MAX_DIRECTORY_PAGES} subdirectories")
+            visited_pages.add(page_key)
+
+            child_response = get(
+                directory_url,
+                stream=True,
+                allow_redirects=True,
+                headers=REQUEST_HEADERS,
+                timeout=(30, 60),
+            )
+            try:
+                child_response.raise_for_status()
+                if not _is_html_listing(child_response):
+                    raise OSError(f"Directory entry {directory_url} did not return an HTML listing")
+                child_page_url = _directory_page_url(_clean_http_url(child_response.url))
+                child_response.encoding = child_response.encoding or "utf-8"
+                child_html = _read_html(child_response)
+            finally:
+                child_response.close()
+
+            child_parser = _AnchorParser()
+            child_parser.feed(child_html)
+            child_parser.close()
+            add_page_links(child_page_url, child_parser)
+            pages_scanned += 1
+
+        if not entries:
+            raise ValueError(
+                "The URL returned an HTML page, but no downloadable files were found inside its directory listing"
+            )
+
+        ordered_entries = tuple(sorted(entries.values(), key=lambda entry: (entry.relative_parts, entry.url)))
+        return HttpDirectoryListing(root_name=root_name, entries=ordered_entries), None
+
+    except Exception:
+        response.close()
+        raise
+
+
+async def inspect_http_directory(link: str) -> tuple[HttpDirectoryListing | None, Response | None]:
+    """Inspect only trailing-slash URLs, avoiding an extra request for normal file links."""
+
+    parsed = urlsplit(str(link or "").strip())
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.path.endswith("/"):
+        return None, None
+    return await to_thread(_inspect_http_directory_sync, link)
+
+
+async def download_http_directory(file: File, listing: HttpDirectoryListing) -> AsyncGenerator[Progress]:
+    """Download every indexed file and store it beneath a new directory in StoreLimitless."""
+
+    data_center = DataCenter(file.data_center)
+    if data_center is None:
+        raise ValueError(f"Unsupported data center: {file.data_center}")
+
+    base_directory = await Directory.get(file.username, did=file.directory_id)
+    if base_directory is None or base_directory.id is None:
+        raise ValueError("The destination directory no longer exists")
+
+    try:
+        max_downloads = max(1, min(16, int(os.environ.get("STORELIMITLESS_HTTP_DIRECTORY_DOWNLOADS", "4"))))
+    except ValueError:
+        max_downloads = 4
+
+    temp_dir = (TRANSFER_PATH / file.username / "http-directory" / uuid4().hex).resolve()
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    progress = Progress(listing.root_name, "Creating directories", 0)
+    progress.ingestion_type = "http_directory"
+    progress.download_active = True
+
+    root_directory = await ensure_torrent_directory(file.username, base_directory, (listing.root_name,))
+    directory_cache: dict[tuple[str, ...], Directory] = {(): root_directory}
+    items: list[JsonObject] = []
+    work_queue: Queue[tuple[int, HttpDirectoryEntry, Directory, JsonObject] | None] = Queue()
+    workers: list[Task[None]] = []
+
+    for index, entry in enumerate(listing.entries):
+        parent_parts = entry.relative_parts[:-1]
+        target_directory = directory_cache.get(parent_parts)
+        if target_directory is None:
+            target_directory = await ensure_torrent_directory(
+                file.username,
+                base_directory,
+                (listing.root_name, *parent_parts),
+            )
+            directory_cache[parent_parts] = target_directory
+
+        relative_path = "/".join((listing.root_name, *entry.relative_parts))
+        item: JsonObject = {
+            "file_index": index,
+            "name": relative_path,
+            "path": relative_path,
+            "size": 0,
+            "total": 0,
+            "transfer": 0,
+            "download_transfer": 0,
+            "download_total": 0,
+            "download_speed": 0.0,
+            "download_eta": None,
+            "upload_transfer": 0,
+            "upload_total": 0,
+            "upload_speed": 0.0,
+            "upload_eta": None,
+            "status": "queued",
+            "message": "Queued for download",
+        }
+        items.append(item)
+        work_queue.put_nowait((index, entry, target_directory, item))
+
+    for _ in range(min(max_downloads, len(items))):
+        work_queue.put_nowait(None)
+
+    def refresh_snapshot(message: str | None = None) -> None:
+        """Publish aggregate download/storage progress and per-file details."""
+
+        download_transfer = 0
+        download_total = 0
+        upload_transfer = 0
+        upload_total = 0
+        download_speed = 0.0
+        upload_speed = 0.0
+
+        for item in items:
+            size = max(0, int(item.get("size") or item.get("total") or 0))
+            status = str(item.get("status") or "queued")
+            item_download = max(0, int(item.get("download_transfer") or 0))
+            item_download_total = max(0, int(item.get("download_total") or 0))
+            item_upload = max(0, int(item.get("upload_transfer") or 0))
+            item_upload_total = max(0, int(item.get("upload_total") or 0))
+
+            if status == "completed":
+                item_download = max(item_download, size)
+                item_upload = max(item_upload, size)
+                item_download_total = max(item_download_total, size)
+                item_upload_total = max(item_upload_total, size)
+
+            item["download_transfer"] = item_download
+            item["upload_transfer"] = item_upload
+            download_transfer += item_download
+            download_total += item_download_total
+            upload_transfer += item_upload
+            upload_total += item_upload_total
+            download_speed += max(0.0, float(item.get("download_speed") or 0))
+            upload_speed += max(0.0, float(item.get("upload_speed") or 0))
+
+        progress.name = listing.root_name
+        progress.ingestion_type = "http_directory"
+        progress.download_active = any(item.get("status") in {"queued", "downloading"} for item in items)
+        progress.download_transfer = download_transfer
+        progress.download_total = download_total
+        progress.transfer = upload_transfer
+        progress.total = upload_total
+        progress.download_speed = download_speed
+        progress.upload_speed = upload_speed
+        progress.torrent_items = [dict(item) for item in items]
+        progress.file_counts = {
+            "discovered": len(items),
+            "pending": sum(item.get("status") == "queued" for item in items),
+            "downloading": sum(item.get("status") == "downloading" for item in items),
+            "downloaded": sum(item.get("status") in {"uploading", "completed"} for item in items),
+            "waiting_upload": 0,
+            "uploading": sum(item.get("status") == "uploading" for item in items),
+            "completed": sum(item.get("status") == "completed" for item in items),
+            "failed": sum(item.get("status") == "error" for item in items),
+            "cancelled": sum(item.get("status") in {"cancelled", "skipped"} for item in items),
+        }
+        if message:
+            progress.message = message
+
+    async def download_worker() -> None:
+        """Run independent HTTP downloads while the shared upload manager controls storage writes."""
+
+        from core.utils.download_ import download_unprocessed_link
+
+        while True:
+            work = await work_queue.get()
+            if work is None:
+                work_queue.task_done()
+                return
+
+            index, entry, target_directory, item = work
+            relative_parts = entry.relative_parts
+            target_path = "/".join((listing.root_name, *relative_parts))
+            local_file_name = relative_parts[-1]
+            remote_file = File(
+                directory_id=int(target_directory.id),
+                name=local_file_name,
+                type=get_file_mime_type(local_file_name) or "application/octet-stream",
+                size=0,
+                modified_at=datetime.now(timezone.utc),
+                links=[],
+                data_center=file.data_center,
+                username=file.username,
+            )
+
+            item["status"] = "downloading"
+            item["message"] = "Downloading file"
+            try:
+                async with aclosing(download_unprocessed_link(remote_file, entry.url)) as download_stream:
+                    async for child_progress in download_stream:
+                        download_size = max(
+                            0,
+                            int(child_progress.download_total or child_progress.total or child_progress.transfer or 0),
+                        )
+                        downloaded = max(0, int(child_progress.download_transfer or 0))
+                        uploaded = max(0, int(child_progress.transfer or 0))
+                        stored_size = max(0, int(child_progress.total or download_size))
+                        item.update({
+                            "name": target_path,
+                            "path": target_path,
+                            "size": max(int(item.get("size") or 0), download_size, stored_size),
+                            "total": max(download_size, stored_size),
+                            "transfer": uploaded,
+                            "download_transfer": downloaded,
+                            "download_total": download_size,
+                            "download_speed": max(0.0, float(child_progress.download_speed or 0)),
+                            "download_eta": child_progress.download_eta,
+                            "upload_transfer": uploaded,
+                            "upload_total": max(stored_size, download_size),
+                            "upload_speed": max(0.0, float(child_progress.upload_speed or 0)),
+                            "upload_eta": child_progress.upload_eta,
+                            "status": "uploading" if download_size > 0 and downloaded >= download_size else "downloading",
+                            "message": str(child_progress.message or "Downloading file")[:300],
+                        })
+                        await sleep(0)
+
+                await remote_file.save()
+                final_path = "/".join((listing.root_name, *relative_parts[:-1], remote_file.name))
+                final_size = max(0, int(remote_file.size or 0))
+                item.update({
+                    "name": final_path,
+                    "path": final_path,
+                    "size": final_size,
+                    "total": final_size,
+                    "transfer": final_size,
+                    "download_transfer": final_size,
+                    "download_total": final_size,
+                    "upload_transfer": final_size,
+                    "upload_total": final_size,
+                    "download_speed": 0.0,
+                    "download_eta": None,
+                    "upload_speed": 0.0,
+                    "upload_eta": None,
+                    "status": "completed",
+                    "message": "Completed",
+                })
+                write_log(
+                    "INFO", data_center, "HTTP DIRECTORY", file.username,
+                    f"Imported HTTP directory file index={index} path={final_path!r} size={final_size}",
+                )
+            except Exception as error:
+                item.update({
+                    "status": "error",
+                    "message": f"Download/upload failed: {sanitize_sensitive_urls(str(error))[:180]}",
+                })
+                write_log(
+                    "ERROR", data_center, "HTTP DIRECTORY", file.username,
+                    f"Failed to import HTTP directory entry {target_path!r}: {sanitize_sensitive_urls(str(error))}",
+                )
+            finally:
+                work_queue.task_done()
+
+    try:
+        workers = [
+            create_task(download_worker(), name=f"http-directory-download-{index}")
+            for index in range(min(max_downloads, len(items)))
+        ]
+
+        while any(not worker.done() for worker in workers):
+            if any(item.get("status") == "downloading" for item in items):
+                stage = "Downloading files"
+            elif any(item.get("status") == "uploading" for item in items):
+                stage = "Uploading files"
+            else:
+                stage = "Waiting for downloads"
+            refresh_snapshot(stage)
+            yield progress
+            await sleep(0.25)
+
+        await gather(*workers)
+        failures = sum(item.get("status") == "error" for item in items)
+        progress.download_active = False
+        refresh_snapshot(
+            f"Upload failed: {failures} of {len(items)} HTTP directory files failed"
+            if failures else "HTTP directory import complete"
+        )
+        yield progress
+        write_log(
+            "INFO" if not failures else "WARNING",
+            data_center,
+            "HTTP DIRECTORY",
+            file.username,
+            f"HTTP directory import finished for {listing.root_name!r}: "
+            f"{len(items) - failures} succeeded, {failures} failed",
+        )
+    finally:
+        for worker in workers:
+            if not worker.done():
+                worker.cancel()
+        await gather(*workers, return_exceptions=True)

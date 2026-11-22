@@ -607,6 +607,9 @@ async def reconcile_completed_link_batch(batch_id: str, username: str, child_job
     # YouTube, or selected-torrent import has finished. Therefore every selected batch item
     # can be reconciled to completed, even if a browser polling request was interrupted.
     for item in items:
+        if str(item.get("status") or "") in {"cancelled", "skipped"}:
+            continue
+
         child_item: dict[str, object] | None = None
         if item.get("file_index") is not None:
             try:
@@ -885,6 +888,8 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
 
                 item = items[item_index]
                 if not isinstance(item, dict):
+                    continue
+                if str(item.get("status") or "") in {"cancelled", "skipped"}:
                     continue
 
                 if child_status == "completed":

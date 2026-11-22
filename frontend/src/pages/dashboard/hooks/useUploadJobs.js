@@ -230,7 +230,30 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
 
                 // Active batches stay near-real-time; while idle, the longer interval
                 // still discovers work started by another device without constant empty polls.
-                hasActiveUploads.current = visibleBatches.some((batch) => ["queued", "uploading"].includes(batch.status));
+                const activeBatches = visibleBatches.filter((batch) => ["queued", "uploading"].includes(batch.status));
+                hasActiveUploads.current = activeBatches.length > 0;
+                const bridge = window.AndroidTransfers;
+                if (bridge && hasActiveUploads.current) {
+                    const activeBatch = activeBatches[0];
+                    const overallProgress = Math.round(activeBatches.reduce((sum, batch) => sum + (batch.progress || 0), 0) / activeBatches.length);
+                    const phase = activeBatch.downloadActive ? "Downloading" : activeBatch.kind === "link" ? "Importing" : "Uploading";
+                    const taskName = activeBatch.currentName || activeBatch.name || "Your files";
+                    const queueText = activeBatches.length > 1 ? `${activeBatches.length} transfers active` : `${activeBatch.completedItems || 0}/${activeBatch.totalItems || 1} files`;
+                    try {
+                        bridge.updateTransferProgress(`${phase}: ${taskName}`, `${queueText} • ${overallProgress}% complete`, overallProgress, activeBatches.every((batch) => !batch.total));
+                    } catch (error) {
+                        console.warn("Could not update Android transfer notification:", error);
+                    }
+                } else if (bridge && nativeTransferActive) {
+                    const completed = batches.filter((batch) => batch.status === "completed").length;
+                    const failed = batches.filter((batch) => batch.status === "error").length;
+                    const cancelledCount = batches.filter((batch) => batch.status === "cancelled").length;
+                    try {
+                        bridge.notifyTransferFinished(completed, failed, cancelledCount);
+                    } catch (error) {
+                        console.warn("Could not show Android transfer result notification:", error);
+                    }
+                }
                 syncNativeTransferState(hasActiveUploads.current);
 
                 // Mirror pause/resume/cancel requests made from another signed-in device.

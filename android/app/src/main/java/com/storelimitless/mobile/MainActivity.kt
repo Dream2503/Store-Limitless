@@ -46,7 +46,14 @@ class MainActivity : Activity() {
     @Volatile private var folderPickerNext = false
     private var folderPickerRequest = false
     private data class NativeDownloadRequest(val fileId: Long, val filename: String, val accessToken: String)
+    private data class NativeZipDownloadRequest(
+        val fileIdsJson: String,
+        val folderIdsJson: String,
+        val filename: String,
+        val accessToken: String
+    )
     private var pendingNativeDownload: NativeDownloadRequest? = null
+    private var pendingNativeZipDownload: NativeZipDownloadRequest? = null
     private val fileChooserRequestCode = 4107
     private val folderChooserRequestCode = 4108
     private val frontendUrl = "http://127.0.0.1:5173"
@@ -437,14 +444,26 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != DOWNLOAD_PERMISSION_REQUEST) return
 
-        val request = pendingNativeDownload
+        val fileRequest = pendingNativeDownload
+        val zipRequest = pendingNativeZipDownload
         pendingNativeDownload = null
-        if (request == null) return
+        pendingNativeZipDownload = null
+        if (fileRequest == null && zipRequest == null) return
 
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            MobileFileDownloader.download(this, request.fileId, request.filename, request.accessToken)
+            if (fileRequest != null) {
+                MobileFileDownloader.download(this, fileRequest.fileId, fileRequest.filename, fileRequest.accessToken)
+            } else if (zipRequest != null) {
+                MobileFileDownloader.downloadZip(
+                    this,
+                    zipRequest.fileIdsJson,
+                    zipRequest.folderIdsJson,
+                    zipRequest.filename,
+                    zipRequest.accessToken
+                )
+            }
         } else {
-            showMessage("Storage permission was denied. StoreLimitless cannot save the file to Downloads.")
+            showMessage("Storage permission was denied. StoreLimitless cannot save the download to Downloads.")
         }
     }
 
@@ -482,6 +501,49 @@ class MainActivity : Activity() {
         }
 
         MobileFileDownloader.download(this, request.fileId, request.filename, request.accessToken)
+    }
+
+    private fun startNativeZipDownload(
+        fileIdsJson: String,
+        folderIdsJson: String,
+        filename: String,
+        accessToken: String
+    ) {
+        if (accessToken.isBlank()) {
+            runOnUiThread { showMessage("Your login session is missing. Sign in again.") }
+            return
+        }
+
+        val request = NativeZipDownloadRequest(
+            fileIdsJson = fileIdsJson,
+            folderIdsJson = folderIdsJson,
+            filename = filename.ifBlank { "StoreLimitless-files.zip" },
+            accessToken = accessToken
+        )
+
+        if (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingNativeZipDownload = request
+            runOnUiThread {
+                if (pendingNativeZipDownload == request) {
+                    requestPermissions(
+                        arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                        DOWNLOAD_PERMISSION_REQUEST
+                    )
+                }
+            }
+            return
+        }
+
+        MobileFileDownloader.downloadZip(
+            this,
+            request.fileIdsJson,
+            request.folderIdsJson,
+            request.filename,
+            request.accessToken
+        )
     }
 
     @Deprecated("Deprecated in Android API")
@@ -638,6 +700,11 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun downloadFile(fileId: String, filename: String, accessToken: String) {
             startNativeDownload(fileId, filename, accessToken)
+        }
+
+        @JavascriptInterface
+        fun downloadZip(fileIdsJson: String, folderIdsJson: String, filename: String, accessToken: String) {
+            startNativeZipDownload(fileIdsJson, folderIdsJson, filename, accessToken)
         }
 
         @JavascriptInterface

@@ -56,7 +56,9 @@ internal object MobileFileDownloader {
                 val downloadConnection = (URL("$API_BASE/public/download/$downloadToken").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 20_000
-                    readTimeout = 60_000
+                    // Some stored parts can take several minutes to arrive on slow connections.
+                    // Let the stream wait rather than aborting a valid large-file download.
+                    readTimeout = 0
                     useCaches = false
                     setRequestProperty("Accept-Encoding", "identity")
                     setRequestProperty("Cache-Control", "no-store")

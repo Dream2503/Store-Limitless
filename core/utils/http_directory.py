@@ -933,9 +933,11 @@ async def download_http_directory(
 
         progress.name = listing.root_name
         progress.ingestion_type = "http_directory"
+        # A file waiting for a shared transfer slot has not started its source
+        # request yet. Only count files with an active source transfer here.
         progress.download_active = any(
-            not bool(item.get("download_complete"))
-            and item.get("status") not in {"error", "cancelled", "skipped", "completed"}
+            item.get("status") in {"downloading", "uploading"}
+            and not bool(item.get("download_complete"))
             for item in items
         )
         progress.download_transfer = download_transfer
@@ -950,7 +952,8 @@ async def download_http_directory(
         ]
         progress.file_counts = {
             "discovered": len(items),
-            "pending": sum(item.get("status") == "queued" for item in items),
+            "pending": sum(item.get("status") in {"queued", "waiting_slot"} for item in items),
+            "waiting_slot": sum(item.get("status") == "waiting_slot" for item in items),
             "downloading": sum(
                 item.get("status") == "downloading"
                 or item.get("status") == "uploading" and not bool(item.get("download_complete"))
@@ -992,8 +995,10 @@ async def download_http_directory(
                 username=file.username,
             )
 
-            item["status"] = "downloading"
-            item["message"] = "Downloading file"
+            # The source request must not be labelled as downloading while
+            # this worker is still waiting in the shared whole-file FIFO.
+            item["status"] = "waiting_slot"
+            item["message"] = "Waiting for an available transfer slot"
             try:
                 async with aclosing(download_unprocessed_link(remote_file, entry.url, referer=entry.referer)) as download_stream:
                     async for child_progress in download_stream:
@@ -1004,9 +1009,16 @@ async def download_http_directory(
                         download_size = max(entry.size, declared_download_size)
                         downloaded = max(0, int(child_progress.download_transfer or 0))
                         uploaded = max(0, int(child_progress.transfer or 0))
+                        waiting_for_slot = str(child_progress.message or "").casefold().startswith(
+                            "waiting for an available transfer slot"
+                        )
                         download_active = bool(child_progress.download_active)
+                        # Unknown-size files must not be marked complete from the
+                        # initial queued snapshot, and queued bytes must not be counted
+                        # as a source transfer before the transfer slot is acquired.
                         download_complete = (
-                            not download_active
+                            not waiting_for_slot
+                            and not download_active
                             and (download_size <= 0 or downloaded >= download_size)
                         )
                         if download_complete and download_size <= 0:
@@ -1014,7 +1026,10 @@ async def download_http_directory(
                         if download_size > 0:
                             downloaded = min(downloaded, download_size)
                             uploaded = min(uploaded, download_size)
-                        if uploaded > 0 and not download_complete:
+                        if waiting_for_slot:
+                            stage = "waiting_slot"
+                            message = "Waiting for an available transfer slot"
+                        elif uploaded > 0 and not download_complete:
                             stage = "uploading"
                             message = (
                                 f"Downloading + uploading · "
@@ -1096,10 +1111,16 @@ async def download_http_directory(
         ]
 
         while any(not worker.done() for worker in workers):
-            if any(item.get("status") == "downloading" for item in items):
+            if any(
+                item.get("status") == "downloading"
+                or item.get("status") == "uploading" and not bool(item.get("download_complete"))
+                for item in items
+            ):
                 stage = "Downloading files"
             elif any(item.get("status") == "uploading" for item in items):
                 stage = "Uploading files"
+            elif any(item.get("status") == "waiting_slot" for item in items):
+                stage = "Waiting for transfer slots"
             else:
                 stage = "Waiting for downloads"
             refresh_snapshot(stage)

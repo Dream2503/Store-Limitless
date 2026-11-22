@@ -1,8 +1,8 @@
 """Public upload-manager interface for the shared Redis FIFO upload queue.
 
-Every ingestion source must use this interface so only one file is uploaded at a
-time across processes. Provider-level chunk parallelism remains configured by
-each DataCenter implementation.
+Every ingestion source must use this interface so whole-file transfers share the
+same bounded concurrency across processes. Provider-level chunk concurrency
+remains configured independently by each DataCenter implementation.
 """
 
 from core.utils.ingestion_queue import (

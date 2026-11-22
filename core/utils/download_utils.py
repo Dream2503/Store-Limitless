@@ -93,6 +93,8 @@ class TorrentFileStorage(Protocol):
     def num_files(self) -> int: ...
     def file_path(self, index: int) -> str: ...
     def file_size(self, index: int) -> int: ...
+    def file_offset(self, index: int) -> int: ...
+    def piece_length(self) -> int: ...
     def pad_file_at(self, index: int) -> bool: ...
 
 
@@ -109,6 +111,7 @@ class TorrentHandle(Protocol):
     def status(self) -> object: ...
     def torrent_file(self) -> TorrentInfo: ...
     def file_progress(self) -> Sequence[int]: ...
+    def have_piece(self, piece: int) -> bool: ...
     def prioritize_files(self, priorities: Sequence[int]) -> None: ...
     def pause(self) -> None: ...
 
@@ -1401,9 +1404,68 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
     torrent_session: TorrentSession | None = None
     handle: TorrentHandle | None = None
     active_uploads: dict[int, Task[File]] = {}
-    pending_uploads: dict[int, tuple[File, Path, JsonObject, str, int, int, IngestionUploadTicket]] = {}
+    pending_uploads: dict[
+        int, tuple[File, Path, JsonObject, str, int, int, Task[None], IngestionUploadTicket]
+    ] = {}
+    stream_producers: dict[int, Task[None]] = {}
+    stream_contexts: dict[int, tuple[File, Path, JsonObject, str, int, Task[None]]] = {}
+    stream_safe_bytes: dict[int, int] = {}
     max_concurrent_file_uploads: int = max(1, min(2, int(data_center.MAX_PARALLEL_UPLOADS)))
     tray_items: list[JsonObject] = []
+    first_model_claimed = False
+
+    async def publish_torrent_file_chunks(
+            index: int,
+            torrent_file: File,
+            local_size: int,
+    ) -> None:
+        """Expose only fully verified torrent pieces to the growing-file uploader."""
+
+        if handle is None:
+            raise RuntimeError("Torrent handle is no longer available")
+
+        piece_length = int(torrent_files.piece_length())
+        if piece_length <= 0:
+            raise RuntimeError("Torrent returned an invalid piece length")
+
+        file_offset = int(torrent_files.file_offset(index))
+        chunk_size = max(1, int(data_center.MAX_SIZE))
+        available = 0
+
+        while available < local_size:
+            next_available = min(local_size, available + chunk_size)
+            first_piece = (file_offset + available) // piece_length
+            last_piece = (file_offset + next_available - 1) // piece_length
+
+            while True:
+                current_handle = handle
+                if current_handle is None:
+                    raise RuntimeError("Torrent stopped before all file chunks were downloaded")
+
+                missing_piece = next(
+                    (
+                        piece
+                        for piece in range(first_piece, last_piece + 1)
+                        if not current_handle.have_piece(piece)
+                    ),
+                    None,
+                )
+                if missing_piece is None:
+                    break
+
+                raise_torrent_error(current_handle.status())
+                await sleep(0.1)
+
+            # have_piece() is true only after the complete piece has passed its hash
+            # check and has been written to disk. A contiguous prefix is therefore safe
+            # for upload even though libtorrent writes the full file out of order.
+            available = next_available
+            torrent_file.size = available
+            stream_safe_bytes[index] = available
+            await sleep(0)
+
+        torrent_file.size = local_size
+        stream_safe_bytes[index] = local_size
 
     async def upload_completed_file(
             torrent_file: File,
@@ -1412,42 +1474,69 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             relative_name: str,
             local_size: int,
             sequence: int,
+            producer: Task[None],
             ticket: IngestionUploadTicket,
     ) -> File:
-        """Upload one complete file under the shared Redis FIFO and persist its metadata."""
+        """Upload verified 10 MB chunks while libtorrent continues downloading."""
 
         try:
             async with ingestion_upload_slot(ticket):
                 item.update({
                     "transfer": 0,
                     "total": local_size,
-                    "download_transfer": local_size,
-                    "download_total": local_size,
                     "upload_transfer": 0,
                     "upload_total": local_size,
                     "status": "uploading",
-                    "message": "Uploading",
+                    "message": "Downloading + uploading",
                 })
-                async with aclosing(file_upload(torrent_file, local_path, intermediate=True, queue_slot_held=True)) as upload_stream:
+                async with aclosing(file_upload(
+                        torrent_file,
+                        local_path,
+                        upload_task=producer,
+                        intermediate=True,
+                        track_download=True,
+                        download_total=local_size,
+                        queue_slot_held=True,
+                        total_size=local_size,
+                )) as upload_stream:
                     async for upload_progress in upload_stream:
-                        transferred: int = min(local_size, max(0, int(upload_progress.transfer or 0)))
+                        transferred = min(local_size, max(0, int(upload_progress.transfer or 0)))
+                        downloaded = min(
+                            local_size,
+                            max(
+                                int(item.get("download_transfer") or 0),
+                                int(upload_progress.download_transfer or 0),
+                            ),
+                        )
                         item.update({
                             "transfer": transferred,
                             "total": local_size,
-                            "download_transfer": local_size,
+                            "download_transfer": downloaded,
                             "download_total": local_size,
                             "upload_transfer": transferred,
                             "upload_total": local_size,
                             "status": "uploading",
                             "message": (
-                                f"Uploading · {transferred * 100 / local_size:.1f}%"
+                                f"Downloading + uploading · {transferred * 100 / local_size:.1f}%"
+                                if downloaded < local_size and local_size
+                                else f"Uploading · {transferred * 100 / local_size:.1f}%"
                                 if local_size else "Uploading"
                             ),
                         })
                         await sleep(0)
 
                 await torrent_file.save()
+                # Stop retaining this file only after every verified byte has been
+                # uploaded and its storage references have been persisted.
+                current_handle = handle
+                file_priority = getattr(current_handle, "file_priority", None)
+                if callable(file_priority):
+                    try:
+                        file_priority(int(item["file_index"]), 0)
+                    except Exception:
+                        pass
                 local_path.unlink(missing_ok=True)
+
             item.update({
                 "transfer": local_size,
                 "total": local_size,
@@ -1463,7 +1552,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 data_center,
                 "TORRENT",
                 file.username,
-                f"Uploaded completed torrent file {sequence}: {relative_name}",
+                f"Uploaded streamed torrent file {sequence}: {relative_name}",
             )
             return torrent_file
 
@@ -1474,6 +1563,9 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             })
             raise
         finally:
+            if not producer.done():
+                producer.cancel()
+            await gather(producer, return_exceptions=True)
             if not ticket.claimed:
                 await cancel_ingestion_upload(ticket)
 
@@ -1489,6 +1581,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 relative_name,
                 local_size,
                 sequence,
+                producer,
                 ticket,
             ) = pending_uploads.pop(index)
             active_uploads[index] = create_task(
@@ -1499,6 +1592,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     relative_name,
                     local_size,
                     sequence,
+                    producer,
                     ticket,
                 )
             )

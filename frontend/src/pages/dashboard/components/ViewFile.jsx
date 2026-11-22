@@ -553,8 +553,9 @@ function VideoPlayer({file, streamUrl, active = true}) {
         if (key === "," && video.paused) { event.preventDefault(); seekBy(-1 / 30, false); return; }
         if (key === "." && video.paused) event.preventDefault(), seekBy(1 / 30, false);
     }, [
-        active, revealControls, seekBy, seekTo, showShortcuts, showCenterFeedback,
-        textTracks.length, toggleCaptions, toggleFullscreen, toggleMute,
+        active, captionsOn, changeVolume, duration, fullscreen, jumpChapter, playbackRate,
+        revealControls, seekBy, seekTo, showShortcuts, showCenterFeedback,
+        textTracks.length, toggleCaptions, toggleFullscreen, toggleMute, togglePlayback,
     ]);
 
     useEffect(() => {
@@ -627,6 +628,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
     }, [playing, showShortcuts]);
 
     useEffect(() => {
+        const videoElement = videoRef.current;
         return () => {
             window.clearTimeout(controlsTimerRef.current);
             window.clearTimeout(feedbackTimerRef.current);
@@ -635,11 +637,11 @@ function VideoPlayer({file, streamUrl, active = true}) {
             window.clearTimeout(ignoreClickTimerRef.current);
             window.clearTimeout(longPressTimerRef.current);
             window.clearTimeout(spaceHoldTimerRef.current);
-            if (spaceHoldActiveRef.current && videoRef.current && Number.isFinite(spaceHoldOriginalRateRef.current)) {
-                videoRef.current.playbackRate = spaceHoldOriginalRateRef.current;
+            if (spaceHoldActiveRef.current && videoElement && Number.isFinite(spaceHoldOriginalRateRef.current)) {
+                videoElement.playbackRate = spaceHoldOriginalRateRef.current;
             }
-            if (longPressActiveRef.current && videoRef.current && Number.isFinite(longPressOriginalRateRef.current)) {
-                videoRef.current.playbackRate = longPressOriginalRateRef.current;
+            if (longPressActiveRef.current && videoElement && Number.isFinite(longPressOriginalRateRef.current)) {
+                videoElement.playbackRate = longPressOriginalRateRef.current;
             }
             spaceHoldActiveRef.current = false;
             spaceKeyDownRef.current = false;
@@ -843,7 +845,7 @@ export default function ViewFile({active = true} = {}) {
         navigate(folderPathToRoute(fileNavigation.directory), {replace: true});
     };
 
-    const navigateToFileIndex = (nextIndex) => {
+    const navigateToFileIndex = useCallback((nextIndex) => {
         if (!canNavigateFiles || nextIndex < 0 || nextIndex >= navigationFiles.length) return;
         const nextFile = navigationFiles[nextIndex];
         if (!nextFile?.id) return;
@@ -856,7 +858,7 @@ export default function ViewFile({active = true} = {}) {
                 },
             },
         });
-    };
+    }, [canNavigateFiles, fileNavigation, navigate, navigationFiles]);
 
     // Route arrows to folder navigation only when focus is outside the video player.
     // Player-focused arrows are left for the video seek shortcuts below.

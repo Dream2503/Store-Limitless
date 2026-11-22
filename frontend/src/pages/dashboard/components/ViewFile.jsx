@@ -1253,7 +1253,7 @@ export default function ViewFile({active = true} = {}) {
             };
         }
 
-        const token = localStorage.getItem("token");
+        const token = getToken();
         if (!token) {
             navigate("/");
             return () => {

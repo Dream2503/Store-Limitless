@@ -34,6 +34,7 @@ from core.data_center import DataCenter
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.progress import Progress
 from core.utils.upload_manager import (
+    UPLOAD_CONCURRENCY,
     IngestionUploadTicket,
     cancel_ingestion_upload,
     enqueue_ingestion_upload,
@@ -1003,11 +1004,8 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
     progress.download_active = True
     items: list[JsonObject] = []
     tickets: dict[int, IngestionUploadTicket] = {}
-    ready_queue: Queue[tuple[int, Path, Directory, JsonObject, IngestionUploadTicket] | None] = Queue(maxsize=max_downloads * 2)
     download_queue: Queue[tuple[int, str, tuple[str, ...], Directory, JsonObject] | None] = Queue()
     download_workers: list[Task[None]] = []
-    coordinator: Task[None] | None = None
-    uploader: Task[None] | None = None
     root_name = ""
 
     def refresh_snapshot(message: str | None = None) -> None:
@@ -1088,7 +1086,7 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
 
         progress.name = root_name or progress.name
         progress.ingestion_type = "google_drive_folder"
-        progress.download_active = True
+        progress.download_active = any(item.get("status") == "downloading" for item in items)
         progress.download_transfer = download_bytes
         progress.download_total = known_download_total
         progress.transfer = upload_bytes
@@ -1099,7 +1097,8 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
         ]
         progress.file_counts = {
             "discovered": len(items),
-            "pending": sum(item.get("status") in {"queued", "pending", "available"} for item in items),
+            "pending": sum(item.get("status") in {"queued", "pending", "available", "waiting_slot"} for item in items),
+            "waiting_slot": sum(item.get("status") == "waiting_slot" for item in items),
             "downloading": sum(item.get("status") == "downloading" for item in items),
             "downloaded": sum(item.get("status") in {"downloaded", "waiting_upload", "uploading", "completed"} for item in items),
             "waiting_upload": sum(item.get("status") == "waiting_upload" for item in items),
@@ -1112,7 +1111,9 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
             progress.message = message
 
     async def download_worker() -> None:
-        """Download entries in parallel, then register each completed file in FIFO order."""
+        """Run each file through a complete download/upload slot, then take the next queued file."""
+
+        from core.transfer import file_upload
 
         while True:
             entry = await download_queue.get()
@@ -1121,126 +1122,143 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
                 return
 
             index, file_id, relative_parts, target_directory, item = entry
+            ticket: IngestionUploadTicket | None = None
             try:
-                staging_dir = temp_dir / "payload" / f"{index:06d}"
-                staging_dir.mkdir(parents=True, exist_ok=True)
-                proposed_path = staging_dir / relative_parts[-1]
-                item["_staging_dir"] = str(staging_dir)
-                item["status"] = "downloading"
-                item["message"] = "Downloading file"
-                actual_path = await to_thread(_download_google_drive_entry, file_id, proposed_path, item)
-                actual_size = actual_path.stat().st_size
-                item.update({
-                    "name": "/".join((root_name, *relative_parts[:-1], actual_path.name)),
-                    "path": "/".join((root_name, *relative_parts[:-1], actual_path.name)),
-                    "size": actual_size,
-                    "total": actual_size,
-                    "download_transfer": actual_size,
-                    "download_total": actual_size,
-                    "upload_transfer": 0,
-                    "upload_total": actual_size,
-                    "status": "waiting_upload",
-                    "message": "Downloaded · waiting for upload",
-                })
-                ticket = await enqueue_ingestion_upload(str(item.get("path") or item.get("name") or f"folder-file-{index}"), file.username)
+                relative_path = "/".join((root_name, *relative_parts))
+                ticket = await enqueue_ingestion_upload(relative_path, file.username)
                 tickets[index] = ticket
-                await ready_queue.put((index, actual_path, target_directory, item, ticket))
-            except CancelledError:
-                raise
-            except Exception as error:
-                item.update({
-                    "status": "error",
-                    "message": f"Download failed: {sanitize_sensitive_urls(str(error))[:180]}",
-                })
-                write_log(
-                    "ERROR", data_center, "GOOGLE DRIVE", file.username,
-                    f"Failed to download folder entry {item.get('path')}: {sanitize_sensitive_urls(str(error))}",
-                )
-            finally:
-                download_queue.task_done()
+                item["status"] = "waiting_slot"
+                item["message"] = "Waiting for transfer slot"
 
-    async def upload_worker() -> None:
-        """Store ready files one at a time; download workers continue independently."""
-
-        while True:
-            work = await ready_queue.get()
-            if work is None:
-                ready_queue.task_done()
-                return
-
-            index, local_path, target_directory, item, ticket = work
-            try:
-                name = local_path.name
-                remote_file = File(
-                    directory_id=cast("int", target_directory.id),
-                    name=name,
-                    type=get_file_mime_type(name),
-                    size=max(0, local_path.stat().st_size),
-                    modified_at=datetime.now(timezone.utc),
-                    links=[],
-                    data_center=file.data_center,
-                    username=file.username,
-                )
-                local_size = remote_file.size
+                # Hold one shared slot for the whole file lifecycle. The worker
+                # downloads, uploads, saves, releases the slot, and only then
+                # takes another entry. This creates a sliding four-file window.
                 async with ingestion_upload_slot(ticket):
+                    staging_dir = temp_dir / "payload" / f"{index:06d}"
+                    staging_dir.mkdir(parents=True, exist_ok=True)
+                    proposed_path = staging_dir / relative_parts[-1]
+                    item["_staging_dir"] = str(staging_dir)
+                    item["status"] = "downloading"
+                    item["message"] = "Downloading file"
+
+                    actual_path = await to_thread(
+                        _download_google_drive_entry,
+                        file_id,
+                        proposed_path,
+                        item,
+                    )
+                    actual_size = actual_path.stat().st_size
+                    actual_name = actual_path.name
+                    relative_path = "/".join((root_name, *relative_parts[:-1], actual_name))
                     item.update({
-                        "status": "uploading",
-                        "message": "Uploading file",
-                        "transfer": 0,
+                        "name": relative_path,
+                        "path": relative_path,
+                        "size": actual_size,
+                        "total": actual_size,
+                        "download_transfer": actual_size,
+                        "download_total": actual_size,
+                        "download_complete": True,
+                        "download_speed": 0.0,
+                        "download_eta": None,
                         "upload_transfer": 0,
-                        "upload_total": local_size,
-                        "total": local_size,
-                        "size": local_size,
-                        "download_transfer": local_size,
-                        "download_total": local_size,
+                        "upload_total": actual_size,
+                        "status": "uploading",
+                        "message": "Download complete · uploading",
                     })
-                    async with aclosing(file_upload(remote_file, local_path, intermediate=True, queue_slot_held=True)) as upload_stream:
+
+                    remote_file = File(
+                        directory_id=cast("int", target_directory.id),
+                        name=actual_name,
+                        type=get_file_mime_type(actual_name),
+                        size=actual_size,
+                        modified_at=datetime.now(timezone.utc),
+                        links=[],
+                        data_center=file.data_center,
+                        username=file.username,
+                    )
+                    async with aclosing(
+                        file_upload(
+                            remote_file,
+                            actual_path,
+                            intermediate=True,
+                            queue_slot_held=True,
+                        )
+                    ) as upload_stream:
                         async for upload_progress in upload_stream:
-                            transferred = min(local_size, max(0, int(upload_progress.transfer or 0)))
+                            transferred = min(
+                                actual_size,
+                                max(0, int(upload_progress.transfer or 0)),
+                            )
                             item.update({
                                 "transfer": transferred,
+                                "total": actual_size,
+                                "size": actual_size,
+                                "download_transfer": actual_size,
+                                "download_total": actual_size,
+                                "download_complete": True,
                                 "upload_transfer": transferred,
-                                "upload_total": local_size,
+                                "upload_total": actual_size,
                                 "status": "uploading",
-                                "message": f"Uploading · {transferred * 100 / local_size:.1f}%" if local_size else "Uploading file",
+                                "message": (
+                                    f"Uploading · {transferred * 100 / actual_size:.1f}%"
+                                    if actual_size else "Uploading file"
+                                ),
                             })
                             await sleep(0)
 
                     await remote_file.save()
                     # Match the database conflict-resolution name if a duplicate existed.
                     final_name = remote_file.name
-                    if final_name != name:
-                        parent_parts = tuple(str(item.get("path") or "").split("/")[1:-1])
-                        item["name"] = "/".join((root_name, *parent_parts, final_name))
-                        item["path"] = item["name"]
-                    local_path.unlink(missing_ok=True)
+                    if final_name != actual_name:
+                        relative_path = "/".join((root_name, *relative_parts[:-1], final_name))
+                        item["name"] = relative_path
+                        item["path"] = relative_path
+
+                    actual_path.unlink(missing_ok=True)
                     item.update({
-                        "transfer": local_size,
-                        "total": local_size,
-                        "size": local_size,
-                        "download_transfer": local_size,
-                        "download_total": local_size,
-                        "upload_transfer": local_size,
-                        "upload_total": local_size,
+                        "transfer": actual_size,
+                        "total": actual_size,
+                        "size": actual_size,
+                        "download_transfer": actual_size,
+                        "download_total": actual_size,
+                        "download_complete": True,
+                        "upload_transfer": actual_size,
+                        "upload_total": actual_size,
+                        "download_speed": 0.0,
+                        "download_eta": None,
+                        "upload_speed": 0.0,
+                        "upload_eta": None,
                         "status": "completed",
                         "message": "Completed",
                     })
+                    write_log(
+                        "INFO",
+                        data_center,
+                        "GOOGLE DRIVE",
+                        file.username,
+                        f"Imported folder file index={index} path={relative_path!r} size={actual_size}",
+                    )
             except CancelledError:
                 raise
             except Exception as error:
                 item.update({
                     "status": "error",
-                    "message": f"Upload failed: {sanitize_sensitive_urls(str(error))[:180]}",
+                    "message": f"Download/upload failed: {sanitize_sensitive_urls(str(error))[:180]}",
                 })
                 write_log(
-                    "ERROR", data_center, "GOOGLE DRIVE", file.username,
-                    f"Failed to upload folder entry {item.get('path')}: {sanitize_sensitive_urls(str(error))}",
+                    "ERROR",
+                    data_center,
+                    "GOOGLE DRIVE",
+                    file.username,
+                    f"Failed to import folder entry {item.get('path')}: {sanitize_sensitive_urls(str(error))}",
                 )
             finally:
-                try:
-                    await cancel_ingestion_upload(ticket)
-                finally:
-                    ready_queue.task_done()
+                if ticket is not None:
+                    try:
+                        await cancel_ingestion_upload(ticket)
+                    finally:
+                        tickets.pop(index, None)
+                download_queue.task_done()
 
     try:
         try:
@@ -1337,20 +1355,25 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
 
         coordinator = create_task(finish_downloads(), name="gdrive-download-coordinator")
         uploader = create_task(upload_worker(), name="gdrive-upload-queue")
-        while not coordinator.done() or not uploader.done():
-            if any(item.get("status") == "uploading" for item in items):
-                stage = "Uploading file"
-            elif any(item.get("status") == "downloading" for item in items):
+        while any(not worker.done() for worker in download_workers):
+            downloading = any(item.get("status") == "downloading" for item in items)
+            uploading = any(item.get("status") == "uploading" for item in items)
+            waiting = any(item.get("status") == "waiting_slot" for item in items)
+            if downloading and uploading:
+                stage = "Downloading and uploading files"
+            elif downloading:
                 stage = "Downloading files"
-            elif any(item.get("status") == "waiting_upload" for item in items):
-                stage = "Waiting for upload"
+            elif uploading:
+                stage = "Uploading files"
+            elif waiting:
+                stage = "Waiting for transfer slots"
             else:
-                stage = "Downloading files"
+                stage = "Processing folder queue"
             refresh_snapshot(stage)
             yield progress
             await sleep(0.25)
 
-        await gather(coordinator, uploader)
+        await gather(*download_workers)
         failures = sum(item.get("status") == "error" for item in items)
         refresh_snapshot(
             f"Upload failed: {failures} of {len(items)} Google Drive folder files failed"
@@ -1372,11 +1395,7 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
         for task in download_workers:
             if not task.done():
                 task.cancel()
-        if coordinator is not None and not coordinator.done():
-            coordinator.cancel()
-        if uploader is not None and not uploader.done():
-            uploader.cancel()
-        await gather(*download_workers, *(task for task in (coordinator, uploader) if task is not None), return_exceptions=True)
+        await gather(*download_workers, return_exceptions=True)
         rmtree(temp_dir, ignore_errors=True)
 
 

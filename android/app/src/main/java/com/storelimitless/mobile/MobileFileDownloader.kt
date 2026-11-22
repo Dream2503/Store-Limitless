@@ -115,8 +115,12 @@ internal object MobileFileDownloader {
             }
 
             val totalBytes = downloadConnection.contentLengthLong
-            val mimeType = downloadConnection.contentType?.substringBefore(';')?.trim()
-                ?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+            val mimeType = if (filename.endsWith(".zip", ignoreCase = true)) {
+                "application/zip"
+            } else {
+                downloadConnection.contentType?.substringBefore(';')?.trim()
+                    ?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+            }
             val currentDestination = createDestination(context, filename, mimeType)
             destination = currentDestination
 
@@ -177,7 +181,7 @@ internal object MobileFileDownloader {
         val values = org.json.JSONArray(json)
         val result = ArrayList<Long>(values.length())
         for (index in 0 until values.length()) {
-            val value = values.optLong(index, -1L)
+            val value = values.optString(index).toLongOrNull() ?: -1L
             require(value > 0L) { "The selected $label list contains an invalid ID." }
             if (value !in result) result += value
         }
@@ -186,7 +190,11 @@ internal object MobileFileDownloader {
 
     private fun safeZipFilename(value: String): String {
         val normalized = safeFilename(value, 0L)
-        return if (normalized.endsWith(".zip", ignoreCase = true)) normalized else "$normalized.zip"
+        return if (normalized.endsWith(".zip", ignoreCase = true)) {
+            normalized.take(180)
+        } else {
+            "${normalized.take(176)}.zip"
+        }
     }
 
     private fun requestDownloadToken(fileId: Long, accessToken: String): String {

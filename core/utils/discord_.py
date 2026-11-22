@@ -11,7 +11,7 @@ from discord import Intents, Message, TextChannel
 from discord.ext.commands import Bot
 
 from core.data_center import ConfigMeta, DataCenter
-from core.utils import write_log
+from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.env import DISCORD_FILE_DUMP_ID, DISCORD_TOKEN
 from core.utils.progress import Progress, ProgressStream
 
@@ -128,7 +128,8 @@ class Discord(DataCenter, metaclass=ConfigMeta):
                     Discord,
                     "CDN CACHE",
                     "",
-                    f"Cached CDN URL failed for message {message_reference}; refreshing from Discord: {error}",
+                    f"Cached CDN URL failed for message {message_reference}; refreshing from Discord: "
+                    f"{sanitize_sensitive_urls(str(error))[:250]}",
                 )
 
         last_error: Exception | None = None
@@ -161,7 +162,7 @@ class Discord(DataCenter, metaclass=ConfigMeta):
                     "STREAM",
                     "",
                     f"Discord message/CDN read failed for message {message_reference} "
-                    f"(attempt {attempt}/5): {error}",
+                    f"(attempt {attempt}/5): {sanitize_sensitive_urls(str(error))[:250]}",
                 )
                 await sleep(min(2 ** (attempt - 1), 8))
 

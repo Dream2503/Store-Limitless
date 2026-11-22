@@ -18,10 +18,12 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from backend.database.connection import POOL
 from backend.database.models import Directory, File, User
+from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
 from backend.database.redis_server import Redis
 from backend.server.jwt_handler import get_current_user
-from backend.server.security import resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
+from backend.server.security import resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
 from backend.server.zip_stream import ZipStreamEntry, stream_zip64, zip64_stored_content_length
 from core.config import TRANSFER_PATH
 from core.data_center import Database
@@ -284,6 +286,141 @@ async def _owned_public_file(token: str, request: Request) -> File:
         raise HTTPException(status_code=404, detail="File not found", headers=_public_cors_headers(request))
 
     return file
+
+
+def _public_folder_snapshot_sync(share_id: str) -> dict[str, object] | None:
+    """Read one active shared folder and its complete active descendant tree from PostgreSQL."""
+
+    link = resolve_public_directory_share_id(share_id)
+    if link is None:
+        return None
+
+    username = str(link["username"])
+    directory_id = int(link["directory_id"])
+
+    with POOL.connection() as connection:
+        root = connection.execute(
+            """
+            SELECT id, path, modified_at, username
+            FROM directories
+            WHERE id = %s AND username = %s AND deleted_at IS NULL
+            LIMIT 1;
+            """,
+            (directory_id, username),
+        ).fetchone()
+
+        if root is None:
+            return None
+
+        root_path = Path(str(root["path"]))
+        directory_rows = connection.execute(
+            """
+            SELECT id, path, modified_at, public_slug
+            FROM directories
+            WHERE username = %s AND deleted_at IS NULL;
+            """,
+            (username,),
+        ).fetchall()
+
+        # Keep only directories whose entire ancestor chain from the shared root
+        # is active. A trashed parent must hide its otherwise-active descendants.
+        valid_directories: dict[str, dict[str, object]] = {
+            str(root_path): {
+                "id": int(root["id"]),
+                "path": root_path,
+                "modified_at": root["modified_at"],
+                "public_slug": "",
+            }
+        }
+        pending = sorted(
+            (row for row in directory_rows if int(row["id"]) != directory_id),
+            key=lambda row: len(Path(str(row["path"])).parts),
+        )
+        for row in pending:
+            candidate_path = Path(str(row["path"]))
+            try:
+                relative = candidate_path.relative_to(root_path)
+            except ValueError:
+                continue
+            if relative == Path(".") or str(candidate_path.parent) not in valid_directories:
+                continue
+            valid_directories[str(candidate_path)] = {
+                "id": int(row["id"]),
+                "path": candidate_path,
+                "modified_at": row["modified_at"],
+                "public_slug": str(row["public_slug"]),
+            }
+
+        directory_ids = [int(item["id"]) for item in valid_directories.values()]
+        if directory_ids:
+            file_rows = connection.execute(
+                """
+                SELECT id, directory_id, name, type, size, modified_at, public_slug
+                FROM files
+                WHERE username = %s
+                  AND directory_id = ANY(%s)
+                  AND deleted_at IS NULL
+                  AND name NOT IN (%s, %s)
+                ORDER BY lower(name), id;
+                """,
+                (username, directory_ids, SYSTEM_CLIPBOARD_FILE_NAME, ".__folder__"),
+            ).fetchall()
+        else:
+            file_rows = []
+
+    relative_path_by_id: dict[int, str] = {}
+    for item in valid_directories.values():
+        directory_path = Path(str(item["path"]))
+        relative_path = directory_path.relative_to(root_path)
+        relative_path_by_id[int(item["id"])] = "" if relative_path == Path(".") else relative_path.as_posix()
+
+    folders: list[dict[str, object]] = []
+    for item in valid_directories.values():
+        relative_path = str(relative_path_by_id[int(item["id"])])
+        if not relative_path:
+            continue
+        folders.append({
+            "name": Path(relative_path).name,
+            "path": relative_path,
+            "share_id": str(item["public_slug"]),
+            "modified_at": item["modified_at"].isoformat() if item["modified_at"] else None,
+        })
+    folders.sort(key=lambda item: str(item["path"]).casefold())
+
+    files: list[dict[str, object]] = []
+    for row in file_rows:
+        files.append({
+            "name": str(row["name"]),
+            "type": str(row["type"] or "application/octet-stream"),
+            "size": max(0, int(row["size"] or 0)),
+            "modified_at": row["modified_at"].isoformat() if row["modified_at"] else None,
+            "folder_path": relative_path_by_id.get(int(row["directory_id"]), ""),
+            "share_id": str(row["public_slug"]),
+        })
+    files.sort(key=lambda item: (str(item["folder_path"]).casefold(), str(item["name"]).casefold()))
+
+    return {
+        "folder": {
+            "name": root_path.name or "home",
+            "modified_at": root["modified_at"].isoformat() if root["modified_at"] else None,
+        },
+        "folders": folders,
+        "files": files,
+    }
+
+
+@router.get("/folder/{share_id}")
+async def public_folder(share_id: str, request: Request) -> JSONResponse:
+    """Return a public read-only manifest of a folder and all active descendant files."""
+
+    snapshot = await asyncio.to_thread(_public_folder_snapshot_sync, share_id)
+    if snapshot is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Public folder not found",
+            headers=_public_cors_headers(request),
+        )
+    return JSONResponse(snapshot, headers=_public_cors_headers(request))
 
 
 @router.get("/metadata/{token}")

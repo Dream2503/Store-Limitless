@@ -1024,8 +1024,8 @@ async def download_http_directory(
                         elif uploaded > 0:
                             stage = "uploading"
                             message = (
-                                f"Uploading · {uploaded * 100 / max(1, stored_size):.1f}%"
-                                if stored_size else "Uploading"
+                                f"Uploading · {uploaded * 100 / max(1, download_size):.1f}%"
+                                if download_size else "Uploading"
                             )
                         elif download_complete:
                             stage = "waiting_upload"

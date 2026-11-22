@@ -1064,11 +1064,12 @@ see [Security notes](#security-notes).
 | `DELETE /auth/trash/file/{fid}`                   | Permanently delete a file record from trash.                                                                       |
 | `DELETE /auth/trash/directory/{did}`              | Permanently delete a directory from trash.                                                                         |
 | `POST /auth/file/{fid}/public-link`               | Create or reuse a permanent short public share ID for a file; legacy clients also receive a signed token.           |
+| `POST /auth/directory/{did}/public-link`           | Create or reuse a permanent short public share ID for a folder.                                                    |
 | `POST /auth/files/zip-link`                        | Validate at least two active files and create a short-lived token for a streamed ZIP download.                     |
 | `GET /public/download-zip/{token}`                 | Stream a ZIP64 archive directly from remote source files without creating a complete temporary archive.            |
 
-Public shares use one canonical 32-character lowercase UUID-hex ID stored directly in each file's `public_slug` column in PostgreSQL. New files receive this ID automatically when their database row is inserted. Public share URLs are opened at `/s/{share_id}`; the same ID also works with
-`/public/stream/{share_id}` and `/public/download/{share_id}`. Existing signed `/view/{token}` links continue to work.
+Public files and directories each have a canonical 32-character lowercase UUID-hex ID stored in their respective `public_slug` column in PostgreSQL. New rows receive this ID automatically when inserted. File share URLs are opened at `/s/{share_id}`; the same ID also works with
+`/public/stream/{share_id}` and `/public/download/{share_id}`. Folder share URLs are opened at `/f/{share_id}`; the public browser obtains a read-only recursive listing from `GET /public/folder/{share_id}`. The listing includes active files and nested folders, excludes trashed content and internal system files, and does not require a login. Existing signed `/view/{token}` links continue to work.
 
 The `/home` root is protected from being moved/renamed/deleted by the directory-management code. File and directory names are validated before path
 changes.
@@ -1093,6 +1094,7 @@ changes.
 | `DELETE /auth/upload-jobs/{job_id}`                                                             | Dismiss a legacy standalone terminal child job.                                                                                                    |
 | `GET /auth/upload-jobs/{job_id}/status`                                                         | Read status for a child job; requires the user's bearer token.                                                                                     |
 | `GET /public/ready`                                                                             | Report whether the Discord storage client is ready.                                                                                                |
+| `GET /public/folder/{share_id}`                                                                 | Return a read-only listing of active files and nested folders for a public folder link; no login required.                                          |
 | `GET /public/upload/{job_id}/status`                                                            | Read an owned upload child's status/progress through the public-router namespace; a bearer token is still required.                                |
 | `GET /public/stream/{token}`                                                                    | Stream a file and honor the HTTP `Range` header.                                                                                                   |
 | `GET /public/download/{token}`                                                                  | Download a file as an attachment with byte ranges and validators.                                                                                  |

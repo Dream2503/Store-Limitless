@@ -20,9 +20,10 @@ class Stream:
 
     @dataclass(frozen=True)
     class FileChunk:
-        """Describe the inclusive byte offsets occupied by one remote file part."""
+        """Describe one remote part and its optional cached direct-CDN URL."""
 
-        flink: str
+        message_reference: str
+        cdn_url: str | None
         start: int
         end: int
 
@@ -69,8 +70,13 @@ class Stream:
             raise OSError(f"Verified size requires {total_chunks} chunks, but metadata contains {len(self.file.links)}")
 
         self.chunks: list[Stream.FileChunk] = [
-            Stream.FileChunk(flink, index * self.chunk_size, min((index + 1) * self.chunk_size, self.file.size) - 1)
-            for index, flink in enumerate(self.file.links)
+            Stream.FileChunk(
+                message_reference=message_reference,
+                cdn_url=cdn_url,
+                start=index * self.chunk_size,
+                end=min((index + 1) * self.chunk_size, self.file.size) - 1,
+            )
+            for index, (message_reference, cdn_url) in enumerate(self.file.links)
         ]
         self._chunk_starts: list[int] = [chunk.start for chunk in self.chunks]
 
@@ -123,12 +129,21 @@ class Stream:
 
             for attempt in range(5):
                 try:
-                    candidate: bytes = await wait_for(self.provider.download(chunk.flink), timeout=300)
+                    candidate, refreshed_cdn_url = await wait_for(
+                        self.provider.download_with_cdn(
+                            chunk.message_reference,
+                            chunk.cdn_url,
+                            expected_size,
+                        ),
+                        timeout=300,
+                    )
 
                     if len(candidate) != expected_size:
                         raise OSError(f"Remote chunk returned {len(candidate)} bytes; expected {expected_size}")
 
                     data = candidate
+                    if refreshed_cdn_url and refreshed_cdn_url != chunk.cdn_url:
+                        await self.file.update_cdn_link(index, refreshed_cdn_url)
                     await DataCenter.cache_part(file_id, index, data)
                     break
 
@@ -143,7 +158,7 @@ class Stream:
                     await sleep(min(2 ** attempt, 16))
 
         if data is None or len(data) != expected_size:
-            raise OSError(f"Stored chunk {chunk.flink} has an invalid size")
+            raise OSError(f"Stored chunk {chunk.message_reference} has an invalid size")
 
         return data
 

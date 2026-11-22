@@ -81,6 +81,56 @@ if sys.version_info < (3, 10):
 print(f"Python {sys.version.split()[0]} is ready.")
 PY
 
+# Chaquopy's build interpreter must match the app's Python version exactly.
+# The Android app is configured for Python 3.12, so keep this interpreter
+# separate from the system's default python3 (which Ubuntu may need itself).
+CHAQUOPY_PYTHON_VERSION="3.12"
+CHAQUOPY_PYTHON_BIN="$(command -v "python${CHAQUOPY_PYTHON_VERSION}" || true)"
+
+python_package_available() {
+    local package="$1"
+    local candidate
+    candidate="$(apt-cache policy "$package" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')"
+    [[ -n "$candidate" && "$candidate" != "(none)" ]]
+}
+
+if [[ -z "$CHAQUOPY_PYTHON_BIN" ]]; then
+    log "Python ${CHAQUOPY_PYTHON_VERSION} is required by Chaquopy; checking system packages"
+
+    if python_package_available "python${CHAQUOPY_PYTHON_VERSION}"; then
+        install_apt_packages "python${CHAQUOPY_PYTHON_VERSION}" "python${CHAQUOPY_PYTHON_VERSION}-venv"
+    elif [[ -r /etc/os-release ]] && . /etc/os-release && [[ "${ID:-}" == "ubuntu" ]]; then
+        # Ubuntu 22.04 does not ship Python 3.12 in its main repositories.
+        # Use the maintained Deadsnakes PPA only when the Ubuntu archive
+        # doesn't provide the requested interpreter.
+        log "Python ${CHAQUOPY_PYTHON_VERSION} is not in the configured Ubuntu repositories; enabling Deadsnakes PPA"
+        install_apt_packages software-properties-common
+        command -v add-apt-repository >/dev/null 2>&1 || die "add-apt-repository is unavailable after installing software-properties-common."
+        "${SUDO[@]}" add-apt-repository -y ppa:deadsnakes/ppa
+        "${SUDO[@]}" "$APT_GET" update
+        python_package_available "python${CHAQUOPY_PYTHON_VERSION}" || die "Python ${CHAQUOPY_PYTHON_VERSION} is not available for this Ubuntu release."
+        install_apt_packages "python${CHAQUOPY_PYTHON_VERSION}" "python${CHAQUOPY_PYTHON_VERSION}-venv"
+    else
+        die "Python ${CHAQUOPY_PYTHON_VERSION} is required by Chaquopy, but no matching apt package is available. Install python${CHAQUOPY_PYTHON_VERSION} and python${CHAQUOPY_PYTHON_VERSION}-venv."
+    fi
+
+    CHAQUOPY_PYTHON_BIN="$(command -v "python${CHAQUOPY_PYTHON_VERSION}" || true)"
+fi
+
+[[ -n "$CHAQUOPY_PYTHON_BIN" && -x "$CHAQUOPY_PYTHON_BIN" ]] || die "Python ${CHAQUOPY_PYTHON_VERSION} was not installed correctly."
+"$CHAQUOPY_PYTHON_BIN" - <<'PY'
+import sys
+if sys.version_info[:2] != (3, 12):
+    raise SystemExit(
+        f"Chaquopy requires Python 3.12, found {sys.version.split()[0]} "
+        f"at {sys.executable}."
+    )
+print(f"Chaquopy build Python {sys.version.split()[0]} is ready.")
+PY
+CHAQUOPY_PYTHON_BIN="$(readlink -f "$CHAQUOPY_PYTHON_BIN")"
+export CHAQUOPY_BUILD_PYTHON="$CHAQUOPY_PYTHON_BIN"
+export PATH="$(dirname "$CHAQUOPY_PYTHON_BIN"):$PATH"
+
 # JDK 17
 jdk17_ok() {
     local java_bin="$1" javac_bin="$2"

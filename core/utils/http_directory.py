@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 from asyncio import Queue, Task, create_task, gather, sleep, to_thread
+from base64 import b64decode
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
+import json
 import os
 import re
 from time import monotonic
-from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
-from requests import Response, get
+from requests import Response, Session, get
 
 from backend.database.models import Directory, File
 from core.data_center import DataCenter
@@ -34,6 +36,8 @@ class HttpDirectoryEntry:
 
     url: str
     relative_parts: tuple[str, ...]
+    size: int = 0
+    mime_type: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +218,186 @@ def _extract_page_entries(
 
     return files, directories
 
+BHADOO_WRAPPER_PREFIX = "Y29kZWlzcHJvdGVjdGVk"
+BHADOO_WRAPPER_SUFFIX = "YmFzZTY0aXNleGNsdWRlZA=="
+BHADOO_FOLDER_MIME = "application/vnd.google-apps.folder"
+
+
+def _decode_bhadoo_response(body: str) -> dict[str, object]:
+    """Decode the reversed Base64 envelope used by Bhadoo GDIndex workers."""
+
+    wrapped = str(body or "").strip()
+    if not wrapped.startswith(BHADOO_WRAPPER_PREFIX) or not wrapped.endswith(BHADOO_WRAPPER_SUFFIX):
+        raise ValueError("The Bhadoo index did not return its expected directory-list response")
+
+    encoded = wrapped[len(BHADOO_WRAPPER_PREFIX):-len(BHADOO_WRAPPER_SUFFIX)][::-1]
+    try:
+        decoded = b64decode(encoded, validate=True).decode("utf-8")
+        result = json.loads(decoded)
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("Could not decode the Bhadoo directory listing response") from error
+
+    if not isinstance(result, dict):
+        raise ValueError("The Bhadoo directory listing response was not a JSON object")
+    return result
+
+
+def _bhadoo_url(base: str, path: str) -> str:
+    """Build a Bhadoo drive path URL while preserving its numeric drive prefix."""
+
+    parsed = urlsplit(base)
+    encoded_path = quote(path, safe="/:")
+    return urlunsplit((parsed.scheme, parsed.netloc, encoded_path, parsed.query, ""))
+
+
+def _bhadoo_list_page(session: Session, page_url: str, page_index: int, page_token: str | None) -> tuple[list[dict[str, object]], str | None]:
+    """Fetch one Bhadoo GDIndex listing page using the same POST protocol as its web UI."""
+
+    parsed = urlsplit(page_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    headers = {
+        **REQUEST_HEADERS,
+        "Referer": page_url,
+        "Origin": origin,
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    response = session.post(
+        page_url,
+        data={
+            "password": "",
+            "page_token": page_token or "",
+            "page_index": str(page_index),
+        },
+        headers=headers,
+        timeout=(30, 60),
+    )
+    try:
+        if response.status_code in {401, 403}:
+            raise PermissionError(
+                "The Bhadoo directory rejected the listing request. It may require a password, "
+                "Basic Authentication, or browser-only access."
+            )
+        response.raise_for_status()
+        payload = _decode_bhadoo_response(response.text)
+    finally:
+        response.close()
+
+    error_data = payload.get("error")
+    if isinstance(error_data, dict) and str(error_data.get("code") or "") == "401":
+        raise PermissionError("This Bhadoo folder is password-protected; its folder password is required.")
+
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise OSError("Bhadoo returned an empty directory listing")
+    raw_files = data.get("files")
+    if not isinstance(raw_files, list):
+        raise OSError("Bhadoo returned a directory listing without a files array")
+
+    files = [item for item in raw_files if isinstance(item, dict)]
+    next_token = payload.get("nextPageToken") or data.get("nextPageToken")
+    return files, str(next_token) if next_token else None
+
+
+def _inspect_bhadoo_directory_sync(link: str) -> HttpDirectoryListing:
+    """Recursively enumerate a Bhadoo GDIndex folder using its native listing API."""
+
+    requested = _clean_http_url(link)
+    requested_parts = urlsplit(requested)
+    root_path = unquote(requested_parts.path)
+    if not re.match(r"^/\d+:/", root_path):
+        raise ValueError("Not a Bhadoo GDIndex drive path")
+    if not root_path.endswith("/"):
+        raise ValueError("A Bhadoo folder URL must end with a slash")
+
+    root_component = root_path.rstrip("/").rsplit("/", 1)[-1]
+    root_name = safe_torrent_component(root_component or (requested_parts.hostname or "Google Drive"))
+    session = Session()
+    session.headers.update(REQUEST_HEADERS)
+    try:
+        page = session.get(
+            requested,
+            allow_redirects=True,
+            headers={"Referer": requested},
+            timeout=(30, 60),
+        )
+        try:
+            page.raise_for_status()
+            resolved_root = _clean_http_url(page.url)
+            if not _is_same_origin(requested, resolved_root):
+                raise OSError("The Bhadoo folder redirected to another host; refusing to import it")
+            resolved_path = unquote(urlsplit(resolved_root).path)
+            if not resolved_path.startswith("/" + requested_parts.path.lstrip("/").split("/", 1)[0]):
+                raise OSError("The Bhadoo folder redirected outside its drive root")
+            root_page_url = _bhadoo_url(resolved_root, root_path)
+        finally:
+            page.close()
+
+        pending_directories: list[tuple[str, tuple[str, ...]]] = [(root_page_url, ())]
+        visited_directories: set[str] = set()
+        entries: dict[tuple[str, ...], HttpDirectoryEntry] = {}
+        pages_scanned = 0
+
+        while pending_directories:
+            directory_url, parent_parts = pending_directories.pop(0)
+            normalized_url = urlunsplit((
+                urlsplit(directory_url).scheme,
+                urlsplit(directory_url).netloc,
+                unquote(urlsplit(directory_url).path),
+                urlsplit(directory_url).query,
+                "",
+            ))
+            if normalized_url in visited_directories:
+                continue
+            visited_directories.add(normalized_url)
+
+            page_token: str | None = None
+            page_index = 0
+            while True:
+                if pages_scanned >= MAX_DIRECTORY_PAGES:
+                    raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_PAGES} listing pages")
+                files, next_token = _bhadoo_list_page(session, directory_url, page_index, page_token)
+                pages_scanned += 1
+
+                for item in files:
+                    raw_name = str(item.get("name") or "").strip()
+                    if not raw_name or raw_name in {".", ".."}:
+                        continue
+                    name = safe_torrent_component(raw_name)
+                    relative_parts = (*parent_parts, name)
+                    mime_type = str(item.get("mimeType") or "")
+
+                    if mime_type == BHADOO_FOLDER_MIME:
+                        child_path = unquote(urlsplit(directory_url).path).rstrip("/") + "/" + name + "/"
+                        child_url = _bhadoo_url(directory_url, child_path)
+                        pending_directories.append((child_url, relative_parts))
+                        continue
+
+                    try:
+                        size = max(0, int(item.get("size") or 0))
+                    except (TypeError, ValueError):
+                        size = 0
+                    file_path = unquote(urlsplit(directory_url).path).rstrip("/") + "/" + name
+                    file_url = _bhadoo_url(directory_url, file_path)
+                    entries.setdefault(
+                        relative_parts,
+                        HttpDirectoryEntry(file_url, relative_parts, size, mime_type or None),
+                    )
+                    if len(entries) > MAX_DIRECTORY_FILES:
+                        raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_FILES} files")
+
+                if not next_token:
+                    break
+                page_token = next_token
+                page_index += 1
+
+        if not entries:
+            raise ValueError("The Bhadoo folder listing was readable, but it contained no downloadable files")
+
+        ordered_entries = tuple(sorted(entries.values(), key=lambda entry: (entry.relative_parts, entry.url)))
+        return HttpDirectoryListing(root_name=root_name, entries=ordered_entries)
+    finally:
+        session.close()
+
 def _inspect_http_directory_sync(link: str) -> tuple[HttpDirectoryListing | None, Response | None]:
     """Inspect a trailing-slash URL; return an open response for direct-file fallbacks."""
 
@@ -371,11 +555,14 @@ def _inspect_http_directory_sync(link: str) -> tuple[HttpDirectoryListing | None
 
 
 async def inspect_http_directory(link: str) -> tuple[HttpDirectoryListing | None, Response | None]:
-    """Inspect only trailing-slash URLs, avoiding an extra request for normal file links."""
+    """Inspect supported HTTP directory indexes without probing normal file URLs."""
 
     parsed = urlsplit(str(link or "").strip())
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.path.endswith("/"):
         return None, None
+    if re.match(r"^/\d+:/", unquote(parsed.path)):
+        listing = await to_thread(_inspect_bhadoo_directory_sync, link)
+        return listing, None
     return await to_thread(_inspect_http_directory_sync, link)
 
 
@@ -421,11 +608,11 @@ async def download_http_directory(file: File, listing: HttpDirectoryListing) -> 
             "file_index": index,
             "name": relative_path,
             "path": relative_path,
-            "size": 0,
-            "total": 0,
+            "size": entry.size,
+            "total": entry.size,
             "transfer": 0,
             "download_transfer": 0,
-            "download_total": 0,
+            "download_total": entry.size,
             "download_speed": 0.0,
             "download_eta": None,
             "upload_transfer": 0,
@@ -550,8 +737,8 @@ async def download_http_directory(file: File, listing: HttpDirectoryListing) -> 
             remote_file = File(
                 directory_id=int(target_directory.id),
                 name=local_file_name,
-                type=get_file_mime_type(local_file_name) or "application/octet-stream",
-                size=0,
+                type=entry.mime_type or get_file_mime_type(local_file_name) or "application/octet-stream",
+                size=entry.size,
                 modified_at=datetime.now(timezone.utc),
                 links=[],
                 data_center=file.data_center,
@@ -565,8 +752,9 @@ async def download_http_directory(file: File, listing: HttpDirectoryListing) -> 
                     async for child_progress in download_stream:
                         declared_download_size = max(0, int(child_progress.download_total or 0))
                         download_size = max(
-                            0,
-                            int(declared_download_size or child_progress.total or child_progress.transfer or 0),
+                            entry.size,
+                            declared_download_size,
+                            int(child_progress.total or child_progress.transfer or 0),
                         )
                         downloaded = max(0, int(child_progress.download_transfer or 0))
                         uploaded = max(0, int(child_progress.transfer or 0))
@@ -583,7 +771,7 @@ async def download_http_directory(file: File, listing: HttpDirectoryListing) -> 
                             "upload_total": max(stored_size, download_size),
                             # Unknown-length downloads remain in the download stage until
                             # the producer completes and publishes its final byte count.
-                            "status": "uploading" if declared_download_size > 0 and downloaded >= declared_download_size else "downloading",
+                            "status": "uploading" if download_size > 0 and downloaded >= download_size else "downloading",
                             "message": str(child_progress.message or "Downloading file")[:300],
                         })
                         await sleep(0)

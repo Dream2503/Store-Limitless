@@ -391,7 +391,7 @@ def _export_table(
 
 
 def create_backup(output_format: str = "csv") -> Path:
-    """Compact IDs, export all public tables in one consistent transaction, then publish the backup folder."""
+    """Compact IDs, export all public tables in one transaction, then reset identity sequences."""
 
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     print(
@@ -401,6 +401,7 @@ def create_backup(output_format: str = "csv") -> Path:
     backup_name = "backup_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     final_directory = BACKUP_DIR / backup_name
     staging_directory = Path(tempfile.mkdtemp(prefix=f".{backup_name}.", dir=BACKUP_DIR))
+    database_committed = False
 
     try:
         with psycopg.connect(DATABASE_URL) as connection:
@@ -419,9 +420,6 @@ def create_backup(output_format: str = "csv") -> Path:
                 print("Checking and compacting database IDs before backup...")
                 directory_changes = _compact_directory_ids(connection)
                 file_changes = _compact_file_ids(connection)
-
-                _reset_identity_sequence(connection, DIRECTORY_TABLE)
-                _reset_identity_sequence(connection, FILE_TABLE)
 
                 if directory_changes or file_changes:
                     _clear_redis_model_caches()
@@ -449,12 +447,34 @@ def create_backup(output_format: str = "csv") -> Path:
                         index,
                     )
 
-        # The DB transaction committed successfully only after all exports completed.
+        # The ID changes and CSV snapshot are now committed. setval() is deliberately
+        # called only after that commit because PostgreSQL sequence changes are not
+        # rolled back with table updates.
+        database_committed = True
+        with psycopg.connect(DATABASE_URL) as sequence_connection:
+            with sequence_connection.transaction():
+                _reset_identity_sequence(sequence_connection, DIRECTORY_TABLE)
+                _reset_identity_sequence(sequence_connection, FILE_TABLE)
+
         staging_directory.rename(final_directory)
         print(f"Backup completed: {final_directory}")
         return final_directory
 
-    except Exception:
+    except Exception as error:
+        if database_committed:
+            # The database and CSV snapshot are already committed. Preserve the
+            # backup folder even if a later sequence reset/final rename fails.
+            if staging_directory.exists() and not final_directory.exists():
+                try:
+                    staging_directory.rename(final_directory)
+                except OSError:
+                    pass
+            preserved_path = final_directory if final_directory.exists() else staging_directory
+            raise RuntimeError(
+                "Database ID compaction and CSV export were committed, but a post-backup step failed. "
+                f"Preserve/check the generated backup at {preserved_path}. Original error: {error}"
+            ) from error
+
         shutil.rmtree(staging_directory, ignore_errors=True)
         raise
 

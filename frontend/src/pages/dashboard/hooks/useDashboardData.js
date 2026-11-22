@@ -171,7 +171,13 @@ export default function useDashboardData(currentFolder, navigate) {
                     .map((file) => {
                         const storedPath = directoryPathById.get(String(file.directory_id));
                         const path = storedPath ?? file.directory ?? "";
-                        const totalParts = file.total_parts ?? file.totalParts ?? (Array.isArray(file.links) ? file.links.length : undefined);
+                        const totalPartsValue = file.total_parts
+                            ?? file.totalParts
+                            ?? file.part_count
+                            ?? file.parts_count
+                            ?? (Array.isArray(file.links) ? file.links.length : undefined)
+                            ?? (Array.isArray(file.flinks) ? file.flinks.length : undefined);
+                        const totalParts = totalPartsValue == null ? undefined : Number(totalPartsValue);
                         return {
                             ...file,
                             total_parts: totalParts == null ? undefined : Number(totalParts),
@@ -248,7 +254,12 @@ export default function useDashboardData(currentFolder, navigate) {
             .filter((file) => file && file.name !== ".__folder__")
             .map((file) => ({
                 ...file,
-                total_parts: file.total_parts ?? file.totalParts ?? (Array.isArray(file.links) ? file.links.length : undefined),
+                total_parts: file.total_parts
+                    ?? file.totalParts
+                    ?? file.part_count
+                    ?? file.parts_count
+                    ?? (Array.isArray(file.links) ? file.links.length : undefined)
+                    ?? (Array.isArray(file.flinks) ? file.flinks.length : undefined),
                 directory: displayPath,
                 is_deleted: false,
             }));

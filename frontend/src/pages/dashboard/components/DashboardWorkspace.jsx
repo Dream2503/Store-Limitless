@@ -1,5 +1,5 @@
 import {iconBtn} from "../constants.js";
-import {formatDate, formatFileSize, getFileIcon, getFileKind} from "../utils.js";
+import {formatDate, formatFileSize, getFileIcon} from "../utils.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {useNavigate} from "react-router-dom";
 
@@ -32,6 +32,8 @@ export default function DashboardWorkspace(props) {
         isSearchBusy,
         filteredFolders,
         filteredFiles,
+        fileSort,
+        onSortFiles,
         isEmpty,
         marquee,
         selectedItems,
@@ -89,7 +91,7 @@ export default function DashboardWorkspace(props) {
         </header>
 
         {/* Main View Area */}
-        <main className="dashboard-main-scroll min-w-0 w-full flex-1 overflow-y-auto bg-[#1c1c1c] px-4 pb-8 pt-20 md:px-8">
+        <main className="dashboard-main-scroll min-h-0 min-w-0 w-full flex-1 overflow-y-auto bg-[#1c1c1c] px-4 pb-8 pt-20 md:px-8">
             <div
                 ref={selectionSurfaceRef}
                 onMouseDown={handleSelectionMouseDown}
@@ -271,20 +273,89 @@ export default function DashboardWorkspace(props) {
                             Files
                         </h3>
 
-                        <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
+                        <div
+                            className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]"
+                            onWheel={(event) => {
+                                const table = event.currentTarget;
+                                const main = table.closest(".dashboard-main-scroll");
+                                const horizontalDelta = event.shiftKey ? event.deltaY : event.deltaX;
+                                const canScrollHorizontally = horizontalDelta !== 0
+                                    && table.scrollWidth > table.clientWidth
+                                    && (horizontalDelta < 0
+                                        ? table.scrollLeft > 0
+                                        : table.scrollLeft + table.clientWidth < table.scrollWidth - 1);
+                                const canScrollVertically = !event.shiftKey
+                                    && event.deltaY !== 0
+                                    && main
+                                    && (event.deltaY < 0
+                                        ? main.scrollTop > 0
+                                        : main.scrollTop + main.clientHeight < main.scrollHeight - 1);
+
+                                if (canScrollHorizontally || canScrollVertically) {
+                                    event.preventDefault();
+                                    if (canScrollHorizontally) table.scrollLeft += horizontalDelta;
+                                    if (canScrollVertically) main.scrollTop += event.deltaY;
+                                }
+                            }}
+                        >
                             <div className="min-w-0 sm:min-w-[1040px]">
                                 <div className="hidden sm:grid sm:grid-cols-[64px_minmax(360px,3fr)_110px_120px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                     <div className="text-xs font-medium text-[#898989]">ID</div>
-                                    <div className="text-xs font-medium text-[#898989]">Name</div>
-                                    <div className="text-xs font-medium text-[#898989]">Size</div>
+                                    {[
+                                        ["name", "Name"],
+                                        ["size", "Size"],
+                                    ].map(([key, label]) => {
+                                        const direction = fileSort?.key === key
+                                            ? fileSort.direction
+                                            : !fileSort && key === "name" ? "asc" : null;
+                                        return <div key={key} role="columnheader"
+                                            aria-sort={direction === "asc" ? "ascending" : direction === "desc" ? "descending" : "none"}>
+                                            <button type="button" onClick={() => onSortFiles?.(key)}
+                                                className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad] transition-colors hover:text-[#3ecf8e] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#3ecf8e]"
+                                                aria-label={direction ? `Sort by ${label}, currently ${direction === "asc" ? "ascending" : "descending"}` : `Sort by ${label}`}>
+                                                {label}
+                                                <span className={`material-symbols-outlined text-[14px] ${direction ? "opacity-100 text-[#3ecf8e]" : "opacity-0 group-hover:opacity-60"}`}>
+                                                    {direction === "asc" ? "arrow_upward" : direction === "desc" ? "arrow_downward" : "unfold_more"}
+                                                </span>
+                                            </button>
+                                        </div>;
+                                    })}
                                     <div className="text-xs font-medium text-[#898989]">Data Center</div>
-                                    <div className="text-xs font-medium text-[#898989]">Last Modified</div>
-                                    <div className="text-xs font-medium text-[#898989]">Total Parts</div>
+                                    <div role="columnheader"
+                                        aria-sort={fileSort?.key === "modified" ? (fileSort.direction === "asc" ? "ascending" : "descending") : "none"}>
+                                        <button type="button" onClick={() => onSortFiles?.("modified")}
+                                            className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad] transition-colors hover:text-[#3ecf8e] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#3ecf8e]"
+                                            aria-label={fileSort?.key === "modified" ? `Sort by Date Modified, currently ${fileSort.direction === "asc" ? "ascending" : "descending"}` : "Sort by Date Modified"}>
+                                            Date Modified
+                                            <span className={`material-symbols-outlined text-[14px] ${fileSort?.key === "modified" ? "opacity-100 text-[#3ecf8e]" : "opacity-0 group-hover:opacity-60"}`}>
+                                                {fileSort?.key === "modified" ? fileSort.direction === "asc" ? "arrow_upward" : "arrow_downward" : "unfold_more"}
+                                            </span>
+                                        </button>
+                                    </div>
+                                    <div role="columnheader"
+                                        aria-sort={fileSort?.key === "total_parts" ? (fileSort.direction === "asc" ? "ascending" : "descending") : "none"}>
+                                        <button type="button" onClick={() => onSortFiles?.("total_parts")}
+                                            className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad] transition-colors hover:text-[#3ecf8e] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#3ecf8e]"
+                                            aria-label={fileSort?.key === "total_parts" ? `Sort by Total Parts, currently ${fileSort.direction === "asc" ? "ascending" : "descending"}` : "Sort by Total Parts"}>
+                                            Total Parts
+                                            <span className={`material-symbols-outlined text-[14px] ${fileSort?.key === "total_parts" ? "opacity-100 text-[#3ecf8e]" : "opacity-0 group-hover:opacity-60"}`}>
+                                                {fileSort?.key === "total_parts" ? fileSort.direction === "asc" ? "arrow_upward" : "arrow_downward" : "unfold_more"}
+                                            </span>
+                                        </button>
+                                    </div>
                                     <div aria-hidden="true"/>
                                 </div>
 
                             {filteredFiles.map((file, index) => {
                                 const {icon, color} = getFileIcon(file.name);
+                                const totalPartsValue = file.total_parts
+                                    ?? file.totalParts
+                                    ?? file.part_count
+                                    ?? file.parts_count
+                                    ?? (Array.isArray(file.links) ? file.links.length : undefined)
+                                    ?? (Array.isArray(file.flinks) ? file.flinks.length : undefined);
+                                const parsedTotalParts = totalPartsValue == null ? Number.NaN : Number(totalPartsValue);
+                                const totalParts = Number.isFinite(parsedTotalParts) ? Math.max(0, Math.trunc(parsedTotalParts)) : null;
                                 const isLast = index === filteredFiles.length - 1;
                                 const itemKey = `file:${file.id}`;
                                 const isSelected = selectedItems.has(itemKey);
@@ -340,15 +411,12 @@ export default function DashboardWorkspace(props) {
                                             >
                                                 {file.name}
                                             </button>)}
-                                            <p className="mt-0.5 text-xs text-[#707070]">
-                                                {(file.name?.split(".").pop() || "FILE").toUpperCase()} · {(getFileKind(file.name) || "File").replace(/^./, (letter) => letter.toUpperCase())}
-                                            </p>
                                             <p className="mt-1 flex min-w-0 flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-[#858585] sm:hidden">
                                                 <span>ID {file.id ?? "—"}</span>
                                                 <span>{formatFileSize(file.size)}</span>
                                                 <span>{file.data_center || "—"}</span>
                                                 <span>{formatDate(file.modified_at)}</span>
-                                                <span>{Number.isFinite(Number(file.total_parts)) ? `${Number(file.total_parts)} parts` : "Parts —"}</span>
+                                                <span>{totalParts == null ? "Parts —" : `${totalParts} parts`}</span>
                                             </p>
                                         </div>
                                     </div>
@@ -372,7 +440,7 @@ export default function DashboardWorkspace(props) {
 
                                     {/* Number of provider chunks */}
                                     <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">
-                                        {Number.isFinite(Number(file.total_parts)) ? Number(file.total_parts) : "—"}
+                                        {totalParts ?? "—"}
                                     </div>
 
                                     {/* Per-file options */}

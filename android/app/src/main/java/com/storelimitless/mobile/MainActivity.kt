@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -23,7 +25,9 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private val pythonExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var pythonRuntime: PyObject? = null
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
 
+    private val fileChooserRequestCode = 4107
     private val appOrigin = "https://appassets.androidplatform.net"
     private val apiOrigin = "http://127.0.0.1:8000"
 
@@ -45,6 +49,48 @@ class MainActivity : Activity() {
             .setDomain("appassets.androidplatform.net")
             .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView,
+                filePathCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams
+            ): Boolean {
+                fileChooserCallback?.onReceiveValue(null)
+                fileChooserCallback = filePathCallback
+
+                val acceptedTypes = fileChooserParams.acceptTypes
+                    .flatMap { it.split(",") }
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+
+                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = if (acceptedTypes.size == 1) acceptedTypes[0] else "*/*"
+                    if (acceptedTypes.size > 1) {
+                        putExtra(Intent.EXTRA_MIME_TYPES, acceptedTypes.toTypedArray())
+                    }
+                    putExtra(
+                        Intent.EXTRA_ALLOW_MULTIPLE,
+                        fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                    )
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    )
+                }
+
+                return try {
+                    startActivityForResult(picker, fileChooserRequestCode)
+                    true
+                } catch (error: Exception) {
+                    Log.e(TAG, "Could not open Android document picker", error)
+                    fileChooserCallback?.onReceiveValue(null)
+                    fileChooserCallback = null
+                    false
+                }
+            }
+        }
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -124,6 +170,41 @@ class MainActivity : Activity() {
     }
 
     @Deprecated("Deprecated in Android API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != fileChooserRequestCode) return
+
+        val callback = fileChooserCallback ?: return
+        fileChooserCallback = null
+
+        if (resultCode != RESULT_OK || data == null) {
+            callback.onReceiveValue(null)
+            return
+        }
+
+        val uris = mutableListOf<Uri>()
+        data.clipData?.let { clip ->
+            for (index in 0 until clip.itemCount) {
+                uris += clip.getItemAt(index).uri
+            }
+        } ?: data.data?.let { uris += it }
+
+        uris.distinct().forEach { uri ->
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (error: SecurityException) {
+                // Some document providers grant transient-only access.
+                Log.d(TAG, "Document provider did not grant persistent URI access: $uri")
+            }
+        }
+
+        callback.onReceiveValue(uris.takeIf { it.isNotEmpty() }?.toTypedArray())
+    }
+
+    @Deprecated("Deprecated in Android API")
     override fun onBackPressed() {
         if (::webView.isInitialized && webView.canGoBack()) {
             webView.goBack()
@@ -133,6 +214,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        fileChooserCallback?.onReceiveValue(null)
+        fileChooserCallback = null
         pythonExecutor.execute {
             try {
                 pythonRuntime?.callAttr("stop")

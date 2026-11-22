@@ -160,7 +160,7 @@ def _extract_page_entries(
             attributes.get("aria-label", ""),
             attributes.get("data-type", ""),
         )).casefold()
-        is_directory = parsed.path.endswith("/") or bool(re.search(r"\\b(folder|directory)\\b", hint))
+        is_directory = parsed.path.endswith("/") or bool(re.search(r"\b(folder|directory)\b", hint))
         download_name = str(attributes.get("download") or "").strip()
         usable_download_name = download_name if download_name.lower() not in {"true", "download"} else ""
 
@@ -201,8 +201,8 @@ def _extract_page_entries(
         text_name = str(attributes.get("text") or "").strip()
         url_leaf = unquote(decoded_path.rstrip("/").rsplit("/", 1)[-1])
         candidate_name = usable_download_name or text_name
-        if not re.search(r"\\.[A-Za-z0-9]{1,12}$", candidate_name):
-            candidate_name = url_leaf if re.search(r"\\.[A-Za-z0-9]{1,12}$", url_leaf) else ""
+        if not re.search(r"\.[A-Za-z0-9]{1,12}$", candidate_name):
+            candidate_name = url_leaf if re.search(r"\.[A-Za-z0-9]{1,12}$", url_leaf) else ""
         if not candidate_name:
             continue
 

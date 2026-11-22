@@ -32,8 +32,6 @@ internal object EmbeddedPythonRuntime {
             )
         }
 
-        installFrontendAssets(app)
-
         if (!Python.isStarted()) {
             Python.start(AndroidPlatform(app))
         }
@@ -56,11 +54,16 @@ internal object EmbeddedPythonRuntime {
             "StoreLimitless storage is not writable: ${storageRoot.absolutePath}."
         }
 
+        // Preserve data from earlier APK versions, which stored runtime state
+        // in app-private filesDir. Copy only missing entries; never overwrite
+        // newer files already present in the shared-media location.
+        migrateLegacyFiles(app.filesDir, storageRoot)
         val logsDirectory = File(storageRoot, "logs")
         val frontendDirectory = File(storageRoot, FRONTEND_DIR)
         check(logsDirectory.mkdirs() || logsDirectory.isDirectory) {
             "Could not create StoreLimitless logs directory."
         }
+        installFrontendAssets(app, frontendDirectory)
 
         val result = pythonModule.callAttr(
             "start",
@@ -87,8 +90,24 @@ internal object EmbeddedPythonRuntime {
         }
     }
 
-    private fun installFrontendAssets(context: Context) {
-        val destination = File(context.filesDir, FRONTEND_DIR)
+    private fun migrateLegacyFiles(source: File, destination: File) {
+        source.listFiles()?.forEach { oldEntry ->
+            val newEntry = File(destination, oldEntry.name)
+            if (newEntry.exists()) return@forEach
+            if (oldEntry.isDirectory) {
+                check(newEntry.mkdirs() || newEntry.isDirectory) {
+                    "Could not migrate legacy directory: ${oldEntry.name}"
+                }
+                migrateLegacyFiles(oldEntry, newEntry)
+            } else {
+                oldEntry.inputStream().use { input ->
+                    newEntry.outputStream().use { output -> input.copyTo(output) }
+                }
+            }
+        }
+    }
+
+    private fun installFrontendAssets(context: Context, destination: File) {
         val indexFile = File(destination, "index.html")
         val versionMarker = File(destination, ".storelimitless-version")
         val installedVersion = runCatching {
@@ -106,7 +125,7 @@ internal object EmbeddedPythonRuntime {
 
         destination.deleteRecursively()
         check(destination.mkdirs() || destination.isDirectory) {
-            "Could not create app-private frontend directory."
+            "Could not create shared StoreLimitless frontend directory."
         }
 
         fun copyAsset(source: String, target: File) {

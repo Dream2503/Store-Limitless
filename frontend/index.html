@@ -11,6 +11,25 @@
 <body>
 <div id="root"></div>
 <script src="/config.js"></script>
+<script>
+    // Android WebView DOM storage is backed up by app-private SharedPreferences.
+    // Restore before React's route guards inspect the session at startup.
+    (() => {
+        try {
+            const nativeAuth = window.AndroidAuth;
+            if (!nativeAuth) return;
+            const browserToken = localStorage.getItem("token");
+            if (browserToken) {
+                nativeAuth.saveToken(browserToken);
+                return;
+            }
+            const savedToken = nativeAuth.getSavedToken();
+            if (savedToken) localStorage.setItem("token", savedToken);
+        } catch (error) {
+            console.warn("Could not restore the native Android login session:", error);
+        }
+    })();
+</script>
 <script src="/src/main.jsx" type="module"></script>
 </body>
 </html>

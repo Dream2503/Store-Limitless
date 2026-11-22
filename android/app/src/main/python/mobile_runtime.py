@@ -37,9 +37,19 @@ def _serve(data_dir: str, app_origin: str) -> None:
     global _SERVER, _STATE, _ERROR
 
     try:
+        app_data = Path(data_dir).resolve()
+        python_home = app_data / "python-home"
+        cache_dir = app_data / "cache"
+        temp_dir = app_data / "tmp"
+        for directory in (app_data, python_home, cache_dir, temp_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+
         os.environ["STORELIMITLESS_PLATFORM"] = "android"
-        os.environ["STORELIMITLESS_DATA_DIR"] = data_dir
+        os.environ["STORELIMITLESS_DATA_DIR"] = str(app_data)
         os.environ["STORELIMITLESS_API_URL"] = "http://127.0.0.1:8000"
+        os.environ["HOME"] = str(python_home)
+        os.environ["XDG_CACHE_HOME"] = str(cache_dir)
+        os.environ["TMPDIR"] = str(temp_dir)
 
         from fastapi.middleware.cors import CORSMiddleware
         from uvicorn import Config, Server

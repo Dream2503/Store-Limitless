@@ -7,10 +7,12 @@ Python) with the same POOL.connection()/execute()/fetchone() interface.
 from __future__ import annotations
 
 import json
+import os
 import ssl
 
 import certifi
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Iterator, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -132,13 +134,21 @@ class AndroidPostgresPool:
         if ssl_mode in {"disable", "allow", "prefer"}:
             raise ValueError("Android PostgreSQL connections require TLS (sslmode=require or stricter)")
 
+        # Trust public roots from Certifi and, optionally, an explicitly
+        # supplied database CA certificate. This supports providers which use
+        # a private/self-signed CA without disabling TLS verification.
+        ssl_context = ssl.create_default_context(cafile=certifi.where())
+        ca_file = os.environ.get("STORELIMITLESS_POSTGRES_CA_FILE", "").strip()
+        if ca_file and Path(ca_file).is_file():
+            ssl_context.load_verify_locations(cafile=ca_file)
+
         self._connect_args = {
             "user": unquote(parsed.username),
             "password": unquote(parsed.password or ""),
             "host": parsed.hostname,
             "port": parsed.port or 5432,
             "database": unquote(parsed.path.lstrip("/")),
-            "ssl_context": ssl.create_default_context(cafile=certifi.where()),
+            "ssl_context": ssl_context,
             "timeout": 20,
             "application_name": "StoreLimitless Android",
         }

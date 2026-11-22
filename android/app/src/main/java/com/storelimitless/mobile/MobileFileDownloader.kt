@@ -6,10 +6,12 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.net.Uri
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
@@ -34,6 +36,7 @@ internal object MobileFileDownloader {
 
     private class DownloadDestination(
         val output: OutputStream,
+        val openIntent: Intent,
         private val publish: () -> Unit,
         private val remove: () -> Unit,
     ) {
@@ -166,7 +169,7 @@ internal object MobileFileDownloader {
 
             currentDestination.commit()
             destination = null
-            showFinished(context, filename, downloaded)
+            showFinished(context, filename, downloaded, currentDestination.openIntent)
             Log.i(TAG, "Saved $filename to Downloads (${downloaded} bytes)")
         } catch (error: Exception) {
             destination?.discard()
@@ -292,6 +295,10 @@ internal object MobileFileDownloader {
                 }
             return DownloadDestination(
                 output = output,
+                openIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mimeType)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                },
                 publish = {
                     val completed = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
                     context.contentResolver.update(uri, completed, null, null)
@@ -309,6 +316,7 @@ internal object MobileFileDownloader {
         val target = nextAvailableFile(downloadsDirectory, filename)
         return DownloadDestination(
             output = FileOutputStream(target),
+            openIntent = Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS),
             publish = { Unit },
             remove = { target.delete(); Unit },
         )
@@ -394,13 +402,22 @@ internal object MobileFileDownloader {
         context.getSystemService(NotificationManager::class.java)?.notify(PROGRESS_NOTIFICATION_ID, notification)
     }
 
-    private fun showFinished(context: Context, filename: String, bytes: Long) {
+    private fun showFinished(context: Context, filename: String, bytes: Long, openIntent: Intent) {
         createChannel(context)
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.cancel(PROGRESS_NOTIFICATION_ID)
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            RESULT_NOTIFICATION_ID,
+            openIntent.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val notification = notificationBuilder(context)
             .setContentTitle("Download complete")
             .setContentText("$filename • Saved to Downloads (${formatBytes(bytes)})".take(140))
+            .setContentIntent(openPendingIntent)
             .setAutoCancel(true)
             .setOngoing(false)
             .setCategory(Notification.CATEGORY_STATUS)

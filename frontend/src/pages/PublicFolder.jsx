@@ -742,14 +742,6 @@ export default function PublicFolder() {
                         </nav>
 
                         <div className="mt-5 flex min-h-[180px] flex-col gap-4">
-                            {selectedItems.size > 0 && (
-                                <div className="flex items-center justify-between rounded-lg border border-[#3ecf8e]/25 bg-[#3ecf8e]/[0.06] px-3 py-2">
-                                    <span className="text-xs font-medium text-[#b8f0d1]">{selectedItems.size} item(s) selected</span>
-                                    <button type="button" data-selection-ignore onClick={clearSelection}
-                                            className="text-xs text-[#91a396] transition-colors hover:text-white">Clear selection</button>
-                                </div>
-                            )}
-
                             <div ref={selectionSurfaceRef}
                                  onMouseDown={handleSelectionMouseDown}
                                  onClick={handleSurfaceClick}

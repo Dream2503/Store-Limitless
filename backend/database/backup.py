@@ -151,42 +151,42 @@ def _compact_directory_ids(connection: psycopg.Connection[Any]) -> int:
     connection.execute(
         sql.SQL(
             """
-            UPDATE {}
+            UPDATE {} AS target
             SET directory_id = mapping.temporary_id
             FROM {} AS mapping
-            WHERE {}.directory_id = mapping.old_id
+            WHERE target.directory_id = mapping.old_id
             """
-        ).format(files, mapping, files)
+        ).format(files, mapping)
     )
     connection.execute(
         sql.SQL(
             """
-            UPDATE {}
+            UPDATE {} AS target
             SET id = mapping.temporary_id
             FROM {} AS mapping
-            WHERE {}.id = mapping.old_id
+            WHERE target.id = mapping.old_id
             """
-        ).format(directories, mapping, directories)
+        ).format(directories, mapping)
     )
     connection.execute(
         sql.SQL(
             """
-            UPDATE {}
+            UPDATE {} AS target
             SET id = mapping.new_id
             FROM {} AS mapping
-            WHERE {}.id = mapping.temporary_id
+            WHERE target.id = mapping.temporary_id
             """
-        ).format(directories, mapping, directories)
+        ).format(directories, mapping)
     )
     connection.execute(
         sql.SQL(
             """
-            UPDATE {}
+            UPDATE {} AS target
             SET directory_id = mapping.new_id
             FROM {} AS mapping
-            WHERE {}.directory_id = mapping.temporary_id
+            WHERE target.directory_id = mapping.temporary_id
             """
-        ).format(files, mapping, files)
+        ).format(files, mapping)
     )
 
     if foreign_key is not None:
@@ -226,22 +226,22 @@ def _compact_file_ids(connection: psycopg.Connection[Any]) -> int:
     connection.execute(
         sql.SQL(
             """
-            UPDATE {}
+            UPDATE {} AS target
             SET id = mapping.temporary_id
             FROM {} AS mapping
-            WHERE {}.id = mapping.old_id
+            WHERE target.id = mapping.old_id
             """
-        ).format(files, mapping, files)
+        ).format(files, mapping)
     )
     connection.execute(
         sql.SQL(
             """
-            UPDATE {}
+            UPDATE {} AS target
             SET id = mapping.new_id
             FROM {} AS mapping
-            WHERE {}.id = mapping.temporary_id
+            WHERE target.id = mapping.temporary_id
             """
-        ).format(files, mapping, files)
+        ).format(files, mapping)
     )
 
     print(f"{FILE_TABLE}: compacted {changed} ID(s).")

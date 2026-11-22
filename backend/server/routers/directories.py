@@ -178,10 +178,12 @@ async def get_file_tree(user: User = Depends(get_current_user)) -> JSONResponse:
     file_records: list[dict[str, object]] = []
 
     for file in all_files:
+        links = file.links or []
         record = file.model_dump(mode="json", exclude={"links"})
         record["directory"] = directory_path_by_id.get(file.directory_id, "")
         record["is_deleted"] = file.deleted_at is not None
-        record["total_parts"] = len(file.links)
+        # Do not expose provider URLs to the frontend; return their exact count.
+        record["total_parts"] = len(links)
         file_records.append(record)
 
     storage_used_bytes: int = sum(max(0, int(file.size or 0)) for file in all_files)

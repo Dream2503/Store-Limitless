@@ -83,7 +83,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
     const [torrentSelections, setTorrentSelections] = useState({});
     const [torrentSelectionReady, setTorrentSelectionReady] = useState(false);
     const [torrentSelectionModal, setTorrentSelectionModal] = useState(false);
-    const [torrentPreviewLoading, setTorrentPreviewLoading] = useState(false);
+    const [torrentPreviewLoading] = useState(false);
     const uploadButtonRef = useRef(null);
     const uploadRunRef = useRef(false);
     const keyboardActionsRef = useRef({isUploadDisabled: true, directory, navigate});

@@ -9,6 +9,7 @@ plugins {
 val repositoryRoot = rootProject.projectDir.parentFile
 val frontendDirectory = repositoryRoot.resolve("frontend")
 val generatedPythonDirectory = layout.buildDirectory.dir("generated/chaquopy")
+val generatedMobileAssets = layout.buildDirectory.dir("generated/mobile-assets")
 
 android {
     namespace = "com.storelimitless.mobile"
@@ -34,8 +35,17 @@ android {
             versionNameSuffix = "-debug"
         }
         release {
+            // Personal/local installable APK. Sign with the standard debug key;
+            // replace this with a private release keystore before distribution.
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = false
             isShrinkResources = false
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            assets.srcDir(generatedMobileAssets)
         }
     }
 

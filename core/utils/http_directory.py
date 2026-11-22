@@ -9,16 +9,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 import os
-from pathlib import Path
 import re
 from time import monotonic
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
-from uuid import uuid4
 
 from requests import Response, get
 
 from backend.database.models import Directory, File
-from core.config import TRANSFER_PATH
 from core.data_center import DataCenter
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.download_utils import ensure_torrent_directory, safe_torrent_component, torrent_relative_parts
@@ -76,16 +73,13 @@ class _AnchorParser(HTMLParser):
 def _is_same_origin(left: str, right: str) -> bool:
     """Compare scheme, hostname, and effective port for two HTTP URLs."""
 
-    first = urlsplit(left)
-    second = urlsplit(right)
-
-    def origin_parts(value: object) -> tuple[str, str, int | None]:
-        parsed = value
+    def origin_parts(value: str) -> tuple[str, str, int | None]:
+        parsed = urlsplit(value)
         scheme = parsed.scheme.lower()
         port = parsed.port or (443 if scheme == "https" else 80)
         return scheme, (parsed.hostname or "").lower(), port
 
-    return origin_parts(first) == origin_parts(second)
+    return origin_parts(left) == origin_parts(right)
 
 
 def _clean_http_url(value: str) -> str:
@@ -216,6 +210,8 @@ def _inspect_http_directory_sync(link: str) -> tuple[HttpDirectoryListing | None
             return None, response
 
         page_url = _clean_http_url(response.url)
+        if not _is_same_origin(requested, page_url):
+            raise OSError("The directory listing redirected to another host; refusing to crawl it")
         final_path = unquote(urlsplit(page_url).path)
         if final_path.startswith(requested_path):
             root_path = requested_path
@@ -240,13 +236,15 @@ def _inspect_http_directory_sync(link: str) -> tuple[HttpDirectoryListing | None
         )
         pending_directories = [first_page_url]
         visited_pages: set[str] = set()
-        entries: dict[tuple[str, tuple[str, ...]], HttpDirectoryEntry] = {}
+        entries: dict[tuple[str, ...], HttpDirectoryEntry] = {}
         pages_scanned = 0
 
         def add_page_links(current_page: str, current_parser: _AnchorParser) -> None:
             file_links, directory_links = _extract_page_entries(current_page, root_path, current_parser)
             for file_url, relative_parts in file_links:
-                entries[(file_url, relative_parts)] = HttpDirectoryEntry(file_url, relative_parts)
+                # A listing can expose the same object through both a filename and
+                # a separate download anchor. Import one entry per relative path.
+                entries.setdefault(relative_parts, HttpDirectoryEntry(file_url, relative_parts))
                 if len(entries) > MAX_DIRECTORY_FILES:
                     raise OSError(f"HTTP directory contains more than {MAX_DIRECTORY_FILES} files")
             for directory_url in directory_links:
@@ -301,7 +299,12 @@ def _inspect_http_directory_sync(link: str) -> tuple[HttpDirectoryListing | None
                 child_response.raise_for_status()
                 if not _is_html_listing(child_response):
                     raise OSError(f"Directory entry {directory_url} did not return an HTML listing")
-                child_page_url = _directory_page_url(_clean_http_url(child_response.url))
+                child_final_url = _clean_http_url(child_response.url)
+                if not _is_same_origin(requested, child_final_url):
+                    raise OSError("A nested directory redirected to another host; refusing to crawl it")
+                if not unquote(urlsplit(child_final_url).path).startswith(root_path):
+                    raise OSError("A nested directory redirected outside the submitted folder")
+                child_page_url = _directory_page_url(child_final_url)
                 child_response.encoding = child_response.encoding or "utf-8"
                 child_html = _read_html(child_response)
             finally:
@@ -351,8 +354,6 @@ async def download_http_directory(file: File, listing: HttpDirectoryListing) -> 
     except ValueError:
         max_downloads = 4
 
-    temp_dir = (TRANSFER_PATH / file.username / "http-directory" / uuid4().hex).resolve()
-    temp_dir.mkdir(parents=True, exist_ok=True)
     progress = Progress(listing.root_name, "Creating directories", 0)
     progress.ingestion_type = "http_directory"
     progress.download_active = True
@@ -409,6 +410,7 @@ async def download_http_directory(file: File, listing: HttpDirectoryListing) -> 
         download_speed = 0.0
         upload_speed = 0.0
 
+        sample_at = monotonic()
         for item in items:
             size = max(0, int(item.get("size") or item.get("total") or 0))
             status = str(item.get("status") or "queued")
@@ -425,6 +427,36 @@ async def download_http_directory(file: File, listing: HttpDirectoryListing) -> 
 
             item["download_transfer"] = item_download
             item["upload_transfer"] = item_upload
+
+            for phase, counter, phase_total in (
+                ("download", item_download, item_download_total),
+                ("upload", item_upload, item_upload_total),
+            ):
+                previous_at = float(item.get(f"_{phase}_sample_at") or sample_at)
+                elapsed = max(0.0, sample_at - previous_at)
+                previous_bytes = max(0, int(item.get(f"_{phase}_sample_bytes") or 0))
+                previous_speed = max(0.0, float(item.get(f"{phase}_speed") or 0))
+                last_moved_at = float(item.get(f"_{phase}_last_moved_at") or sample_at)
+
+                if counter < previous_bytes:
+                    speed = 0.0
+                    last_moved_at = sample_at
+                elif elapsed > 0 and counter > previous_bytes:
+                    measured_speed = (counter - previous_bytes) / elapsed
+                    speed = measured_speed if previous_speed <= 0 else previous_speed * 0.7 + measured_speed * 0.3
+                    last_moved_at = sample_at
+                else:
+                    speed = 0.0 if sample_at - last_moved_at >= 4 else previous_speed
+
+                item[f"{phase}_speed"] = speed
+                item[f"{phase}_eta"] = (
+                    max(0.0, (phase_total - counter) / speed)
+                    if phase_total > counter and speed > 0 else None
+                )
+                item[f"_{phase}_sample_at"] = sample_at
+                item[f"_{phase}_sample_bytes"] = counter
+                item[f"_{phase}_last_moved_at"] = last_moved_at
+
             download_transfer += item_download
             download_total += item_download_total
             upload_transfer += item_upload
@@ -441,7 +473,10 @@ async def download_http_directory(file: File, listing: HttpDirectoryListing) -> 
         progress.total = upload_total
         progress.download_speed = download_speed
         progress.upload_speed = upload_speed
-        progress.torrent_items = [dict(item) for item in items]
+        progress.torrent_items = [
+            {key: value for key, value in item.items() if not key.startswith("_")}
+            for item in items
+        ]
         progress.file_counts = {
             "discovered": len(items),
             "pending": sum(item.get("status") == "queued" for item in items),

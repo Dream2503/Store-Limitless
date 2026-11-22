@@ -599,6 +599,7 @@ export default function DashboardPage({active = true} = {}) {
                     const data = await response.json();
                     message = data.detail || message;
                 } catch {
+                // The server may return an empty or non-JSON response body.
                 }
                 throw new Error(message);
             }

@@ -537,9 +537,10 @@ async def download_http_directory(file: File, listing: HttpDirectoryListing) -> 
             try:
                 async with aclosing(download_unprocessed_link(remote_file, entry.url)) as download_stream:
                     async for child_progress in download_stream:
+                        declared_download_size = max(0, int(child_progress.download_total or 0))
                         download_size = max(
                             0,
-                            int(child_progress.download_total or child_progress.total or child_progress.transfer or 0),
+                            int(declared_download_size or child_progress.total or child_progress.transfer or 0),
                         )
                         downloaded = max(0, int(child_progress.download_transfer or 0))
                         uploaded = max(0, int(child_progress.transfer or 0))
@@ -552,13 +553,11 @@ async def download_http_directory(file: File, listing: HttpDirectoryListing) -> 
                             "transfer": uploaded,
                             "download_transfer": downloaded,
                             "download_total": download_size,
-                            "download_speed": max(0.0, float(child_progress.download_speed or 0)),
-                            "download_eta": child_progress.download_eta,
                             "upload_transfer": uploaded,
                             "upload_total": max(stored_size, download_size),
-                            "upload_speed": max(0.0, float(child_progress.upload_speed or 0)),
-                            "upload_eta": child_progress.upload_eta,
-                            "status": "uploading" if download_size > 0 and downloaded >= download_size else "downloading",
+                            # Unknown-length downloads remain in the download stage until
+                            # the producer completes and publishes its final byte count.
+                            "status": "uploading" if declared_download_size > 0 and downloaded >= declared_download_size else "downloading",
                             "message": str(child_progress.message or "Downloading file")[:300],
                         })
                         await sleep(0)

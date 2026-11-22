@@ -172,9 +172,9 @@ class MainActivity : Activity() {
                         status.startsWith("failed:") -> {
                             runOnUiThread {
                                 showStartupMessage(
-                                    "StoreLimitless could not start its local backend.\\n\\n" +
+                                    "StoreLimitless could not start its local backend.\n\n" +
                                         status.removePrefix("failed:").trim() +
-                                        "\\n\\nOpen Android Studio Logcat and inspect files/mobile-startup.log."
+                                        "\n\nOpen Android Studio Logcat and inspect files/mobile-startup.log."
                                 )
                             }
                             return@execute
@@ -185,7 +185,7 @@ class MainActivity : Activity() {
 
                 runOnUiThread {
                     showStartupMessage(
-                        "StoreLimitless backend startup timed out.\\n\\n" +
+                        "StoreLimitless backend startup timed out.\n\n" +
                             "Check Android Studio Logcat and files/mobile-startup.log."
                     )
                 }

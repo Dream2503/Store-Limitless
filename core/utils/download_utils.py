@@ -980,7 +980,7 @@ def _download_google_drive_entry(
 
 
 async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[Progress]:
-    """Download a public Drive folder concurrently and upload each ready file through the shared FIFO."""
+    """Run a sliding window of shared-concurrency download/upload pipelines for a public Drive folder."""
 
     from core.transfer import file_upload
 
@@ -991,11 +991,6 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
     base_directory: Directory | None = await Directory.get(file.username, did=file.directory_id)
     if base_directory is None or base_directory.id is None:
         raise ValueError("The destination directory no longer exists")
-
-    try:
-        max_downloads = max(1, min(16, int(os.environ.get("STORELIMITLESS_GOOGLE_DRIVE_DOWNLOADS", "4"))))
-    except ValueError:
-        max_downloads = 4
 
     temp_dir: Path = (TRANSFER_PATH / file.username / "google-drive-folder" / uuid4().hex).resolve()
     temp_dir.mkdir(parents=True, exist_ok=True)
@@ -1112,8 +1107,6 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
 
     async def download_worker() -> None:
         """Run each file through a complete download/upload slot, then take the next queued file."""
-
-        from core.transfer import file_upload
 
         while True:
             entry = await download_queue.get()
@@ -1323,6 +1316,7 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
                 "upload_total": 0,
                 "upload_speed": 0.0,
                 "upload_eta": None,
+                "download_complete": False,
                 "status": "queued",
                 "message": "Queued for download",
             }
@@ -1336,7 +1330,10 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
             yield progress
             return
 
-        download_concurrency = max_downloads
+        # Use the same limit as the shared FIFO lease manager. Each worker
+        # holds one lease from source download through storage save, and takes
+        # the next file immediately after releasing its completed file.
+        download_concurrency = UPLOAD_CONCURRENCY
         for index, (entry, relative_parts, target_directory) in enumerate(descriptors):
             file_id = str(getattr(entry, "id"))
             download_queue.put_nowait((index, file_id, relative_parts, target_directory, items[index]))
@@ -1349,12 +1346,6 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
             for i in range(download_concurrency)
         ]
 
-        async def finish_downloads() -> None:
-            await gather(*download_workers)
-            await ready_queue.put(None)
-
-        coordinator = create_task(finish_downloads(), name="gdrive-download-coordinator")
-        uploader = create_task(upload_worker(), name="gdrive-upload-queue")
         while any(not worker.done() for worker in download_workers):
             downloading = any(item.get("status") == "downloading" for item in items)
             uploading = any(item.get("status") == "uploading" for item in items)
@@ -1429,7 +1420,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
     stream_producers: dict[int, Task[None]] = {}
     stream_contexts: dict[int, tuple[File, Path, JsonObject, str, int, Task[None]]] = {}
     stream_safe_bytes: dict[int, int] = {}
-    max_concurrent_file_uploads: int = max(1, min(2, int(data_center.MAX_PARALLEL_UPLOADS)))
+    max_concurrent_file_uploads: int = UPLOAD_CONCURRENCY
     tray_items: list[JsonObject] = []
     first_model_claimed = False
 
@@ -2121,7 +2112,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 elif pending_downloads:
                     raise RuntimeError("Torrent reported completion before every selected file finished downloading")
 
-            await sleep(0.5)
+            await sleep(0.1)
 
         file.id = first_saved_id
         failed_count = sum(item.get("status") == "error" for item in tray_items)

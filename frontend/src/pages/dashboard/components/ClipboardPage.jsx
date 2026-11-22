@@ -4,8 +4,6 @@ import {API_URL} from "../../../api.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {endAuthSession, getToken} from "../utils.js";
 
-const MAX_CLIPBOARD_LENGTH = 1_000_000;
-const MAX_CLIPBOARD_IMAGE_SIZE = 2_000_000;
 const CLIPBOARD_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 function readBlobAsDataUrl(blob) {
@@ -19,61 +17,19 @@ function readBlobAsDataUrl(blob) {
     });
 }
 
-function canvasToWebp(canvas, quality) {
-    return new Promise((resolve) => canvas.toBlob(resolve, "image/webp", quality));
-}
-
 async function prepareClipboardImage(source) {
     if (!source || !CLIPBOARD_IMAGE_TYPES.has(source.type)) {
         throw new Error("Paste a PNG, JPEG, or WebP image.");
     }
 
-    let image = source;
-    if (image.size > MAX_CLIPBOARD_IMAGE_SIZE) {
-        if (typeof createImageBitmap !== "function") {
-            throw new Error("This screenshot is larger than 2 MB and cannot be compressed by this browser.");
-        }
-
-        const bitmap = await createImageBitmap(source);
-        try {
-            const attempts = [
-                {maxDimension: 2560, quality: 0.9},
-                {maxDimension: 2048, quality: 0.86},
-                {maxDimension: 1600, quality: 0.82},
-            ];
-            for (const attempt of attempts) {
-                const scale = Math.min(1, attempt.maxDimension / Math.max(bitmap.width, bitmap.height));
-                const canvas = document.createElement("canvas");
-                canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-                canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-                const context = canvas.getContext("2d");
-                if (!context) continue;
-                context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-                const converted = await canvasToWebp(canvas, attempt.quality);
-                if (converted && converted.size <= MAX_CLIPBOARD_IMAGE_SIZE) {
-                    image = converted;
-                    break;
-                }
-            }
-        } finally {
-            bitmap.close?.();
-        }
-    }
-
-    if (image.size > MAX_CLIPBOARD_IMAGE_SIZE) {
-        throw new Error("This screenshot is still larger than 2 MB after compression.");
-    }
-    if (!CLIPBOARD_IMAGE_TYPES.has(image.type)) {
-        throw new Error("This browser could not prepare the clipboard image as PNG, JPEG, or WebP.");
-    }
-
-    const dataUrl = await readBlobAsDataUrl(image);
-    const extension = image.type === "image/jpeg" ? "jpg" : image.type.split("/")[1];
+    // Preserve the original screenshot without resizing or quality reduction.
+    const dataUrl = await readBlobAsDataUrl(source);
+    const extension = source.type === "image/jpeg" ? "jpg" : source.type.split("/")[1];
     return {
         dataUrl,
-        mimeType: image.type,
+        mimeType: source.type,
         name: source.name || `Clipboard image.${extension}`,
-        size: image.size,
+        size: source.size,
     };
 }
 
@@ -435,7 +391,7 @@ export default function ClipboardPage() {
                         <h3 className="text-sm font-semibold">{imageDraft ? "New clipboard image" : "New clipboard text"}</h3>
                     </div>
                     <span className="clipboard-muted text-[10px] tabular-nums">
-                        {imageDraft ? "Image ready" : preparingImage ? "Preparing image…" : `${draft.length.toLocaleString()} / 1,000,000`}
+                        {imageDraft ? "Image ready" : preparingImage ? "Preparing image…" : `${draft.length.toLocaleString()} characters`}
                     </span>
                 </div>
                 <div className="p-4">
@@ -459,7 +415,6 @@ export default function ClipboardPage() {
                                 event.currentTarget.form?.requestSubmit();
                             }
                         }}
-                        maxLength={MAX_CLIPBOARD_LENGTH}
                         rows={7}
                         placeholder="Paste or type your text here…"
                         aria-label="Clipboard text"
@@ -467,7 +422,7 @@ export default function ClipboardPage() {
                     />}
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                         <p className="clipboard-muted text-[11px]">
-                            {preparingImage ? "Preparing screenshot…" : imageDraft ? "Image up to 2 MB · Ctrl+Enter to save" : "Ctrl+Enter to save · Text up to 1 MB"}
+                            {preparingImage ? "Preparing screenshot…" : "Ctrl+Enter to save"}
                         </p>
                         <div className="flex items-center gap-2">
                             <button type="button" onClick={() => {setComposerOpen(false); setDraft(""); setImageDraft(null); setError("");}}

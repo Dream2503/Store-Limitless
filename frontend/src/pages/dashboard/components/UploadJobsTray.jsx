@@ -58,6 +58,7 @@ const LINK_STAGES = {
     "downloading files": "Downloading files",
     "waiting for upload": "Waiting for upload",
     "google drive folder import complete": "Completed",
+    "http directory import complete": "Completed",
     "starting download": "Preparing download",
     "downloading file": "Downloading file",
     "downloading and uploading file": "Downloading file",
@@ -622,7 +623,7 @@ function describeJob(job) {
      * the nested per-file progress panels.
      */
     const hasTorrentItems = items.length > 0 && (
-        torrents.length > 0 || job.ingestionType === "google_drive_folder"
+        torrents.length > 0 || job.ingestionType === "google_drive_folder" || job.ingestionType === "http_directory"
     );
     const allItemSizesKnown = items.length > 0 && items.every((item) => (num(item.size) || num(item.total)) > 0);
     const hasDetailedItems = allItemSizesKnown;
@@ -778,6 +779,7 @@ function describeJob(job) {
     const downloadActive = Boolean(
         job.downloadActive
         || job.ingestionType === "google_drive_folder"
+        || job.ingestionType === "http_directory"
         || reportedDownloadTotal > 0
         || reportedDownloadTransfer > 0
         || browserFileUpload
@@ -1061,7 +1063,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onDismi
                 </div>}
 
 
-                {torrents.length > 0 && itemCount > 1 && items.length > 0 && <div className="mt-2.5 space-y-0.5 rounded-lg border border-[#29362e] bg-black/10 p-1.5">
+                {(torrents.length > 0 || job.ingestionType === "google_drive_folder" || job.ingestionType === "http_directory") && itemCount > 1 && items.length > 0 && <div className="mt-2.5 space-y-0.5 rounded-lg border border-[#29362e] bg-black/10 p-1.5">
                     {items.map((item, i) => <ItemRow
                         key={`${getFileName(item)}-${i}`}
                         item={item}

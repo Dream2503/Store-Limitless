@@ -1064,24 +1064,57 @@ async def cancel_upload_batch_item(
         item_index: int,
         user: User = Depends(get_current_user),
 ) -> JSONResponse:
-    """Cancel only the active browser-file item and leave the remaining queue runnable."""
+    """Cancel a queued or active item without cancelling the remaining queue."""
 
+    operation_lock = Redis.redis.lock(
+        f"upload:batch-operation-lock:{batch_id}",
+        timeout=300,
+        blocking_timeout=60,
+    )
+    async with operation_lock:
+        return await _cancel_upload_batch_item_locked(batch_id, item_index, user)
+
+
+async def _cancel_upload_batch_item_locked(batch_id: str, item_index: int, user: User) -> JSONResponse:
     metadata = await get_upload_batch_metadata(batch_id)
     if metadata is None or metadata.get("username") != user.username:
         raise HTTPException(status_code=404, detail="Upload task not found")
-    if metadata.get("kind") != "file":
-        raise HTTPException(status_code=409, detail="Per-file cancellation is only available for browser file queues")
     if metadata.get("cancelled") or metadata.get("status") in {"completed", "error", "cancelled"}:
         raise HTTPException(status_code=409, detail="The upload queue is no longer active")
 
     items = [dict(item) if isinstance(item, dict) else {"name": str(item)} for item in metadata.get("items", [])]
     if not 0 <= item_index < len(items):
         raise HTTPException(status_code=404, detail="Upload queue item not found")
-    if item_index != int(metadata.get("current_index") or 0):
-        raise HTTPException(status_code=409, detail="Only the currently uploading file can be cancelled")
-
     item = items[item_index]
     item_status = str(item.get("status") or "queued")
+    current_index = int(metadata.get("current_index") or 0)
+
+    # Future rows have no worker yet; cancelling one must not affect the active item.
+    if item_index > current_index and item_status in {"queued", "available", "waiting_slot", "connecting"}:
+        item["status"] = "cancelled"
+        item["message"] = "Cancelled by you"
+        updated = await update_upload_batch(
+            batch_id,
+            user.username,
+            items=items,
+            completed_items=sum(entry.get("status") == "completed" for entry in items),
+            message=f"Cancelled queued item {str(item.get('name') or item_index + 1)}",
+        )
+        await Redis.redis.hdel(upload_batch_progress_key(batch_id), str(item_index))
+        write_log(
+            "INFO", Database, "UPLOAD QUEUE", user.username,
+            f"Cancelled queued item batch_id={batch_id} item_index={item_index}; active item and remaining queue preserved.",
+        )
+        return JSONResponse({
+            "batch_id": batch_id,
+            "item_index": item_index,
+            "item_status": "cancelled",
+            "status": str(updated.get("status") or "uploading"),
+            "continued": True,
+        })
+
+    if item_index < current_index:
+        raise HTTPException(status_code=409, detail="This queue item has already passed its processing position")
     if item_status in {"completed", "error", "failed", "cancelled", "skipped"}:
         return JSONResponse({
             "batch_id": batch_id,

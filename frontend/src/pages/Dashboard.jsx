@@ -354,7 +354,7 @@ export default function DashboardPage({active = true} = {}) {
      * @param {string | number} fileId
      * @returns {Promise<void>}
      */
-    const downloadFile = async (fileId) => {
+    const downloadFile = async (fileId, fileName = "") => {
         const token = getToken();
         if (!token) {
             navigate("/");
@@ -362,6 +362,17 @@ export default function DashboardPage({active = true} = {}) {
         }
 
         try {
+            // Android WebView cannot reliably hand a large localhost response to
+            // the system download UI. Stream it natively into MediaStore/Downloads.
+            if (typeof window.AndroidTransfers?.downloadFile === "function") {
+                window.AndroidTransfers.downloadFile(
+                    String(fileId),
+                    String(fileName || `StoreLimitless-${fileId}`),
+                    token
+                );
+                return;
+            }
+
             const response = await fetch(`${API_URL}/auth/file/${encodeURIComponent(String(fileId))}/download-link`, {
                 method: "POST",
                 headers: {Authorization: `Bearer ${token}`},
@@ -1071,7 +1082,7 @@ export default function DashboardPage({active = true} = {}) {
             });
             return;
         }
-        if (action === "rename" && actionItems.length === 1) openRenameDialog(item); else if (action === "download" && item.type === "file") downloadFile(item.id); else if (action === "restore" && item.type === "file") restoreItem(item.id); else if (action === "restore" && item.type === "folder") restoreFolder(item.id);
+        if (action === "rename" && actionItems.length === 1) openRenameDialog(item); else if (action === "download" && item.type === "file") downloadFile(item.id, item.name); else if (action === "restore" && item.type === "file") restoreItem(item.id); else if (action === "restore" && item.type === "folder") restoreFolder(item.id);
     };
 
     useEffect(() => {

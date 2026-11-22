@@ -178,3 +178,4 @@ except Exception as e:
         f"PostgreSQL connection or schema initialization failed: {type(e).__name__}: "
         f"{sanitize_sensitive_urls(str(e))[:300]}",
     )
+    raise

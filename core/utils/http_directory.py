@@ -543,9 +543,12 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
                         "Check whether the source site is reachable or requires a browser login."
                     ) from error
 
-                # The index lazily loads more rows when the user scrolls to the bottom.
-                # Drive the same UI event until its own nextPageToken says the last page is loaded.
-                for _ in range(MAX_DIRECTORY_PAGES - pages_scanned):
+                # Count the first rendered page, then drive the site's own scroll loader.
+                # This executes the same JavaScript request path as a real browser visitor.
+                pages_scanned += 1
+                while True:
+                    if pages_scanned >= MAX_DIRECTORY_PAGES:
+                        raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_PAGES} rendered listing pages")
                     state = page.evaluate(
                         """() => {
                             const list = document.querySelector('#list');
@@ -583,12 +586,12 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
                             "Bhadoo stopped responding while loading the next directory page."
                         ) from error
                     page.wait_for_function("!document.querySelector('#spinner')", timeout=20000)
+                    pages_scanned += 1
 
                 html_text = page.content()
                 parser = _BhadooRowsParser()
                 parser.feed(html_text)
                 parser.close()
-                pages_scanned += 1
 
                 for row in parser.rows:
                     raw_name = str(row.get("name") or "").strip()

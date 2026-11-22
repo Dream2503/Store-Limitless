@@ -22,7 +22,7 @@ from backend.database.connection import POOL
 from backend.database.models import Directory, File, User
 from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
 from backend.database.redis_server import Redis
-from backend.server.jwt_handler import OAuth2_scheme, create_access_token, get_current_user, verify_token
+from backend.server.jwt_handler import OAuth2_scheme, create_access_token, get_current_user, register_session, revoke_session, verify_token
 from backend.server.security import hash_password, verify_password
 from core.config import TRANSFER_PATH
 from core.data_center import DataCenter, Database
@@ -91,11 +91,14 @@ async def login(credentials: LoginRequest) -> tuple[dict[str, str], dict[str, st
         write_log("WARNING", Database, "AUTH", username, "Login rejected: invalid username or password")
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
-    write_log("INFO", Database, "AUTH", user.username, "Login successful")
+    access_token = create_access_token(data={"sub": user.username})
+    await register_session(access_token, user.username)
+
+    write_log("INFO", Database, "AUTH", user.username, "Login successful; persistent session created")
     return (
         {
             "message": "Login successful",
-            "access_token": create_access_token(data={"sub": user.username}),
+            "access_token": access_token,
             "token_type": "bearer",
         }, {
             "username": user.username,
@@ -114,11 +117,11 @@ async def logout(token: str = Depends(OAuth2_scheme)) -> JSONResponse:
         write_log("INFO", Database, "AUTH", "unknown", "Logout request used an already expired or invalid session")
         return JSONResponse({"message": "Session already expired"})
 
+    await revoke_session(token, username)
     session_hash = sha256(token.encode("utf-8")).hexdigest()
     await Redis.set_json(
         f"auth:revoked:{session_hash}",
         {"username": username, "revoked": True},
-        ex=86400,
     )
     write_log("INFO", Database, "AUTH", username, "Session revoked; signed out")
     return JSONResponse({"message": "Signed out"})

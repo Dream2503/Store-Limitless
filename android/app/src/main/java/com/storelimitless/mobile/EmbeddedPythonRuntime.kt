@@ -22,7 +22,7 @@ internal object EmbeddedPythonRuntime {
     fun start(context: Context): PyObject {
         val app = context.applicationContext
         val config: JSONObject = try {
-            app.assets.open("mobile-env.json").bufferedReader(Charsets.UTF_8).use { reader ->
+            app.assets.open("runtime/mobile-env.json").bufferedReader(Charsets.UTF_8).use { reader ->
                 JSONObject(reader.readText())
             }
         } catch (error: Exception) {
@@ -173,7 +173,7 @@ internal object EmbeddedPythonRuntime {
         val temporary = File(destinationRoot, ".postgres-ca.crt.tmp")
 
         try {
-            context.assets.open("postgres-ca.crt").use { input ->
+            context.assets.open("runtime/postgres-ca.crt").use { input ->
                 FileOutputStream(temporary).use { output ->
                     input.copyTo(output)
                     output.fd.sync()
@@ -233,7 +233,9 @@ internal object EmbeddedPythonRuntime {
             }
         }
 
-        val rootAssets = context.assets.list("").orEmpty()
+        // Runtime configuration contains credentials and the database CA. It
+        // belongs to the native runtime only, never in the served frontend tree.
+        val rootAssets = context.assets.list("").orEmpty().filterNot { it == "runtime" }
         check(rootAssets.isNotEmpty()) { "The APK does not contain the bundled React frontend." }
         rootAssets.forEach { name -> copyAsset(name, File(destination, name)) }
         check(indexFile.isFile && indexFile.length() > 0) {

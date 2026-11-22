@@ -671,7 +671,7 @@ JavaScript. To use the modern folder picker on a LAN, serve the web app in a sec
 
 All storage uploads pass through the Redis-backed upload manager and its shared FIFO lease. Only one file is uploaded at a time across ingestion sources and backend workers; each provider can still upload that file's storage parts concurrently up to its configured `MAX_PARALLEL_UPLOADS` limit. Direct links, YouTube imports, browser uploads, torrent files, Google Drive folder imports, and video-processing derivatives use the same upload coordination path.
 
-Downloads from remote storage use a separate bounded download manager. It fetches up to **eight storage-part links concurrently** and yields the parts in their original order. Ordinary file streams do not stage complete files on disk. ZIP downloads progressively stage the generated archive under `TRANSFER_PATH/zip_downloads` so interrupted transfers can resume from an exact byte offset without rebuilding the ZIP. The eight-way limit is shared across active download streams; it does not increase the provider's upload concurrency.
+Downloads from remote storage use a separate bounded download manager. It fetches up to **eight storage-part links concurrently** and yields the parts in their original order. Ordinary file streams and ZIP downloads do not stage complete files on disk. ZIP downloads use a virtual ZIP64 layout: archive offsets are mapped to the relevant source-file byte ranges, while the existing storage-part cache remains bounded independently. The eight-way limit is shared across active download streams; it does not increase the provider's upload concurrency.
 
 ### Streaming multi-file ZIP downloads
 
@@ -679,14 +679,20 @@ Select at least two active files in the dashboard, open the context menu, choose
 filename dialog. The frontend requests a short-lived ZIP token from `POST /auth/files/zip-link`, then starts a browser download from
 `GET /public/download-zip/{token}?filename=...`.
 
-The FastAPI endpoint builds a ZIP64 archive in ZIP STORE mode while reading source files from the configured remote storage provider. It
-writes the archive progressively to the temporary `data/transfer/zip_downloads` cache while simultaneously streaming bytes to the browser. This lets
-the builder continue if the browser or Cloudflare connection is interrupted. Subsequent HTTP byte-range requests seek directly into the staged archive
-instead of regenerating all earlier ZIP entries. The cache is removed when the signed ZIP token expires (up to six hours, bounded by the login session).
+The ZIP is represented as a virtual byte sequence, not a temporary archive file. ZIP local headers, 64-bit data descriptors, central-directory
+records, and end records are generated from a precomputed offset layout. When a browser requests an archive byte range, the backend identifies which
+static ZIP records and original file byte ranges overlap that interval, then reads only those source ranges through `core.stream.Stream`. For example,
+a request that lands 200 bytes into the third file is translated into a range request for that file; the earlier files are not downloaded again.
 
-The staging directory must have enough free disk space for the full ZIP plus a 512 MiB safety reserve. The endpoint returns HTTP 507 with the required
-and available space when it cannot safely stage the archive. The response uses an attachment filename and the `text/event-stream` transport media type
-to signal live streaming through Cloudflare Tunnel; browsers still save it with the requested `.zip` filename.
+A normal full download is generated sequentially. CRC32 checksums are calculated as each file is streamed and cached as small metadata values. When a
+resumed range needs a descriptor or central-directory record whose checksum is not cached, the backend calculates that file's checksum by reading its
+original content, then stores only the checksum in Redis/process memory. The archive payload is never written to disk. The existing bounded source-part
+cache may still hold provider chunks, but no ZIP-sized free-space reserve or `zip_downloads` staging directory is required.
+
+The endpoint supports `GET`, `HEAD`, `Range`, `Content-Range`, `If-Range`, and ETag validators. Its attachment response uses the
+`text/event-stream` transport media type so Cloudflare Tunnel streams the response without buffering; browsers save it with the requested `.zip`
+filename. Public folder links also expose `GET/HEAD /public/download-zip/folder/{share_id}`, so unregistered visitors can download a shared folder
+without an account.
 
 ---
 
@@ -1095,6 +1101,8 @@ changes.
 | `GET /auth/upload-jobs/{job_id}/status`                                                         | Read status for a child job; requires the user's bearer token.                                                                                     |
 | `GET /public/ready`                                                                             | Report whether the Discord storage client is ready.                                                                                                |
 | `GET /public/folder/{share_id}`                                                                 | Return a read-only listing of active files and nested folders for a public folder link; no login required.                                          |
+| `GET /public/download-zip/folder/{share_id}`                                                    | Stream a shared folder as a virtual ZIP64 archive with byte-range resume; no login required.                                                          |
+| `HEAD /public/download-zip/folder/{share_id}`                                                   | Return virtual ZIP length and ETag metadata for a public folder download.                                                                            |
 | `GET /public/upload/{job_id}/status`                                                            | Read an owned upload child's status/progress through the public-router namespace; a bearer token is still required.                                |
 | `GET /public/stream/{token}`                                                                    | Stream a file and honor the HTTP `Range` header.                                                                                                   |
 | `GET /public/download/{token}`                                                                  | Download a file as an attachment with byte ranges and validators.                                                                                  |

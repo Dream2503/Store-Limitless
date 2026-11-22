@@ -120,6 +120,7 @@ export default function ClipboardPage() {
     const [saving, setSaving] = useState(false);
     const [deletingId, setDeletingId] = useState(null);
     const [copiedId, setCopiedId] = useState(null);
+    const [previewImage, setPreviewImage] = useState(null);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
     const textareaRef = useRef(null);
@@ -169,6 +170,22 @@ export default function ClipboardPage() {
     useEffect(() => () => {
         if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
     }, []);
+
+    useEffect(() => {
+        if (!previewImage) return undefined;
+
+        const previousOverflow = document.body.style.overflow;
+        const handleKeyDown = (event) => {
+            if (event.key === "Escape") setPreviewImage(null);
+        };
+
+        document.body.style.overflow = "hidden";
+        window.addEventListener("keydown", handleKeyDown);
+        return () => {
+            document.body.style.overflow = previousOverflow;
+            window.removeEventListener("keydown", handleKeyDown);
+        };
+    }, [previewImage]);
 
     const openComposer = useCallback(() => {
         setDraft("");
@@ -481,7 +498,15 @@ export default function ClipboardPage() {
                         </div>
                         {item.type === "image" && item.image_data
                             ? <div className="clipboard-image-preview px-4 py-3">
-                                <img src={item.image_data} alt={item.name || "Saved clipboard image"} loading="lazy"/>
+                                <button
+                                    type="button"
+                                    onClick={() => setPreviewImage(item)}
+                                    className="inline-block cursor-zoom-in rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-[#3ecf8e] focus-visible:ring-offset-2"
+                                    aria-haspopup="dialog"
+                                    aria-label={"Open image preview: " + (item.name || "Saved clipboard image")}
+                                >
+                                    <img src={item.image_data} alt={item.name || "Saved clipboard image"} loading="lazy"/>
+                                </button>
                                 <p className="clipboard-muted mt-2 text-[10px]">{item.name || "Clipboard image"}</p>
                             </div>
                             : <pre className="clipboard-entry-content whitespace-pre-wrap break-words px-4 py-4 text-sm leading-6">{item.content}</pre>}
@@ -489,5 +514,40 @@ export default function ClipboardPage() {
                 </div>
             )}
         </main>
+
+        {previewImage && (
+            <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6">
+                <button
+                    type="button"
+                    onClick={() => setPreviewImage(null)}
+                    className="absolute inset-0 cursor-zoom-out bg-black/85 backdrop-blur-sm"
+                    aria-label="Close image preview"
+                />
+                <section
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={previewImage.name || "Image preview"}
+                    className="relative z-10 flex max-h-full max-w-full flex-col items-center"
+                >
+                    <button
+                        type="button"
+                        onClick={() => setPreviewImage(null)}
+                        className="mb-2 inline-flex h-10 w-10 items-center justify-center self-end rounded-full border border-white/20 bg-white/10 text-white transition hover:bg-white/20"
+                        aria-label="Close image preview"
+                        title="Close preview"
+                    >
+                        <span className="material-symbols-outlined" aria-hidden="true">close</span>
+                    </button>
+                    <img
+                        src={previewImage.image_data}
+                        alt={previewImage.name || "Saved clipboard image"}
+                        className="block max-h-[calc(100vh-6rem)] max-w-[94vw] rounded-lg object-contain shadow-2xl"
+                    />
+                    <p className="mt-3 max-w-[94vw] truncate text-xs text-white/75">
+                        {previewImage.name || "Clipboard image"}
+                    </p>
+                </section>
+            </div>
+        )}
     </div>;
 }

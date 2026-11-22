@@ -294,7 +294,9 @@ export default function PublicFolder() {
 
     const handleSelectionMouseDown = (event) => {
         if (event.button !== 0) return;
-        if (event.target.closest("[data-selection-ignore], button, input, textarea, select, a")) return;
+        // Starting on a file or folder is a normal item selection/open gesture.
+        // Marquee selection begins only on empty space, matching the dashboard.
+        if (event.target.closest("[data-selection-id], [data-selection-ignore], button, input, textarea, select, a")) return;
 
         dragStateRef.current = {
             startX: event.clientX,
@@ -520,9 +522,9 @@ export default function PublicFolder() {
             }
 
             if (event.key === "Backspace" || (event.altKey && event.key === "ArrowUp")) {
-                if (!currentPath) return;
+                // Prevent browser history navigation even when already at the share root.
                 event.preventDefault();
-                navigateUp();
+                if (currentPath) navigateUp();
                 return;
             }
 

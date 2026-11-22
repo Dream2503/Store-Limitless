@@ -584,8 +584,20 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
                     download_url = _clean_http_url(urljoin(directory_url, raw_download))
                     if not _is_same_origin(requested, download_url):
                         continue
-                    if "download.aspx" not in urlsplit(download_url).path.casefold():
-                        continue
+
+                    download_path = unquote(urlsplit(download_url).path)
+                    if "download.aspx" not in download_path.casefold():
+                        # Current Bhadoo serves a file directly at its path. Only
+                        # accept paths beneath the submitted folder and current
+                        # listing directory; do not mistake another folder/page
+                        # on the same origin for a downloadable file.
+                        current_directory_path = unquote(urlsplit(directory_url).path)
+                        if (
+                            download_path.endswith("/")
+                            or not download_path.startswith(root_prefix)
+                            or not download_path.startswith(current_directory_path)
+                        ):
+                            continue
 
                     entries.setdefault(
                         relative_parts,

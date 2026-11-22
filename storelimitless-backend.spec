@@ -25,6 +25,11 @@ gdown_hiddenimports: list[str]
 gdown_datas, gdown_binaries, gdown_hiddenimports = collect_all("gdown")
 gdown_datas += copy_metadata("gdown")
 
+playwright_datas: list[tuple[str, str]]
+playwright_binaries: list[tuple[str, str]]
+playwright_hiddenimports: list[str]
+playwright_datas, playwright_binaries, playwright_hiddenimports = collect_all("playwright")
+playwright_datas += copy_metadata("playwright")
 libtorrent_datas: list[tuple[str, str]]
 libtorrent_binaries: list[tuple[str, str]]
 libtorrent_hiddenimports: list[str]
@@ -38,9 +43,9 @@ libtorrent_datas += copy_metadata("libtorrent")
 a: Any = Analysis(
     ["core/main.py"],
     pathex=[str(ROOT)],
-    binaries=gdown_binaries + libtorrent_binaries,
-    datas=frontend_datas + gdown_datas + libtorrent_datas,
-    hiddenimports=["passlib.handlers.bcrypt"] + gdown_hiddenimports + libtorrent_hiddenimports,
+    binaries=gdown_binaries + libtorrent_binaries + playwright_binaries,
+    datas=frontend_datas + gdown_datas + libtorrent_datas + playwright_datas,
+    hiddenimports=["passlib.handlers.bcrypt"] + gdown_hiddenimports + libtorrent_hiddenimports + playwright_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

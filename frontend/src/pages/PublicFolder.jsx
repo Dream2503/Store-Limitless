@@ -695,7 +695,7 @@ export default function PublicFolder() {
     };
 
     return (
-        <div className="min-h-screen bg-[#1c1c1c] text-[#e8f0eb]" style={{fontFamily: "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"}}>
+        <div className="min-h-screen w-full min-w-0 overflow-x-hidden bg-[#1c1c1c] text-[#e8f0eb]" style={{fontFamily: "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"}}>
             <header className="sticky top-0 z-20 border-b border-[#29362e] bg-[#111713]/95 backdrop-blur">
                 <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
                     <Link to="/" className="flex min-w-0 items-center gap-2.5" aria-label="StoreLimitless home">
@@ -709,7 +709,7 @@ export default function PublicFolder() {
                 </div>
             </header>
 
-            <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
+            <main className="mx-auto w-full min-w-0 max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
                 {loading ? (
                     <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 text-sm text-[#9aaba0]">
                         <span className="material-symbols-outlined animate-spin text-3xl text-[#3ecf8e]" aria-hidden="true">progress_activity</span>
@@ -787,7 +787,7 @@ export default function PublicFolder() {
                         </div>
 
                         <nav aria-label="Folder breadcrumbs"
-                             className="mt-4 flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-[#293b30] bg-[#151d18] px-3 py-2.5">
+                             className="mt-4 flex w-full min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-[#293b30] bg-[#151d18] px-3 py-2.5">
                             {breadcrumbs.map((crumb, index) => (
                                 <span key={crumb.path || "root"} className="inline-flex min-w-0 items-center gap-1.5">
                                     {index > 0 && <span className="material-symbols-outlined shrink-0 text-[16px] text-[#607366]" aria-hidden="true">chevron_right</span>}
@@ -812,14 +812,14 @@ export default function PublicFolder() {
                                          setContextMenu(null);
                                      }
                                  }}
-                                 className="dashboard-selection-surface relative min-h-[70vh] select-none pb-[38vh]">
+                                 className="dashboard-selection-surface relative min-h-[70vh] w-full min-w-0 select-none overflow-x-hidden pb-[38vh]">
                                 {visibleFolders.length > 0 && (
                                     <section className="mb-8">
                                         <h3 className="mb-3 flex items-center gap-2 text-sm font-medium text-[#b4b4b4]">
                                             <span className="material-symbols-outlined text-[18px] text-[#898989]" aria-hidden="true">folder</span>
                                             {isSearching ? "Matching folders" : "Folders"}
                                         </h3>
-                                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5" role="listbox" aria-label="Folders" aria-multiselectable="true">
+                                        <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5" role="listbox" aria-label="Folders" aria-multiselectable="true">
                                             {visibleFolders.map((folder) => {
                                                 const item = selectableItems.find((candidate) => candidate.key === "folder:" + folder.path);
                                                 const isSelected = selectedItems.has(item?.key);
@@ -840,7 +840,7 @@ export default function PublicFolder() {
                                                                  handleKeyboardContextMenu(event, item);
                                                              }
                                                          }}
-                                                         className={"group relative cursor-default rounded-lg border p-4 text-left transition-all duration-200 ease-out motion-reduce:transition-none " + (isSelected
+                                                         className={"group relative min-w-0 cursor-default rounded-lg border p-4 text-left transition-all duration-200 ease-out motion-reduce:transition-none " + (isSelected
                                                              ? "border-[#3ecf8e]/60 bg-[#3ecf8e]/[0.08] ring-1 ring-[#3ecf8e]/30"
                                                              : "border-[#2e2e2e] bg-[#1f1f1f] hover:border-[#4d4d4d] hover:bg-[#232323]")}>
                                                         <span className="material-symbols-outlined text-[36px] text-[#898989] transition-colors group-hover:text-[#3ecf8e]"

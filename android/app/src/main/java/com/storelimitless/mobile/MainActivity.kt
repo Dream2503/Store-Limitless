@@ -50,12 +50,10 @@ class MainActivity : Activity() {
         webView = WebView(this)
         configureWebView()
 
+        // Always show the single environment editor on launch. Existing values are
+        // restored from encrypted storage so the user can review or replace the block.
         val savedConfig = EncryptedConfigStore.load(this)
-        if (!isConfigurationComplete(savedConfig)) {
-            showConfigScreen(savedConfig)
-        } else {
-            startLocalBackend()
-        }
+        showConfigScreen(savedConfig)
 
         MobileTransferScheduler.restoreActiveState(this)
         requestNotificationPermission()

@@ -44,8 +44,15 @@ BACKUP_DIR.mkdir(parents=True, exist_ok=True)
 RESOURCE_DIR: Path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 FRONTEND_DIST: Path = RESOURCE_DIR / "frontend" / "dist"
 
-LOG_PATH: Path = BASE_DIR / "logs.log"
-LOG_LOCK_PATH: Path = BASE_DIR / "logs.lock"
+# Android writes logs to its app-owned shared media directory
+# (Phone storage/Android/media/<applicationId>/logs) so users can retrieve them
+# with the device file manager. Other platforms retain the normal data path.
+LOG_DIR: Path = Path(
+    os.environ.get("STORELIMITLESS_LOG_DIR", str(BASE_DIR))
+).expanduser().resolve()
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+LOG_PATH: Path = LOG_DIR / "logs.log"
+LOG_LOCK_PATH: Path = LOG_DIR / "logs.lock"
 TELEGRAM_SESSION: Path = BASE_DIR / "telegram_bot"
 TRANSFER_PATH: Path = BASE_DIR / "transfer"
 TRANSFER_PATH.mkdir(parents=True, exist_ok=True)

@@ -1,7 +1,8 @@
 """Runtime configuration values.
 
-The Android shell supplies these values from its encrypted first-run settings.
-Desktop deployments keep using their existing private env.py configuration.
+Desktop LOCAL builds keep their private literal assignments in this file.
+Android APK builds extract those values at build time into mobile-env.json; the
+Android process then exposes them through os.environ.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ if IS_ANDROID:
     TELEGRAM_TOKEN: str = os.environ.get("TELEGRAM_TOKEN", "").strip()
     TELEGRAM_FILE_DUMP_ID: int = int(os.environ.get("TELEGRAM_FILE_DUMP_ID", "0") or 0)
 
-    STORELIMITLESS_PROXY_TOKEN: str = os.environ.get("STORELIMITLESS_PROXY_TOKEN", "").strip()
+    STORELIMITLESS_PROXY_TOKEN: str
+    TELEGRAM_USER_SESSION_STRING: str = os.environ.get("STORELIMITLESS_PROXY_TOKEN", "").strip()
     TELEGRAM_USER_SESSION_STRING: str = os.environ.get("TELEGRAM_USER_SESSION_STRING", "").strip()
 
 else:

@@ -93,7 +93,7 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
         rmtree(temp_dir, ignore_errors=True)
 
 
-async def download_unprocessed_link(file: File, link: str) -> AsyncGenerator[Progress]:
+async def download_unprocessed_link(file: File, link: str, initial_response: Response | None = None) -> AsyncGenerator[Progress]:
     """Download a Google Drive file or direct HTTP(S) file while uploading completed chunks."""
 
     data_center: type[DataCenter] | None = DataCenter(file.data_center)
@@ -110,7 +110,7 @@ async def download_unprocessed_link(file: File, link: str) -> AsyncGenerator[Pro
     temp_dir: Path = TRANSFER_PATH / file.username / "link-download" / uuid4().hex
     temp_dir.mkdir(parents=True, exist_ok=True)
     download_task: Task[None] | None = None
-    response: Response | None = None
+    response: Response | None = initial_response
     ticket: IngestionUploadTicket | None = None
     temp_dir / "pending-download"
     response_type: str | None = None
@@ -151,14 +151,15 @@ async def download_unprocessed_link(file: File, link: str) -> AsyncGenerator[Pro
             output.touch()
             download_task = create_task(to_thread(download_google_drive_file, link, output))
         else:
-            response = await to_thread(
-                get,
-                link,
-                stream=True,
-                allow_redirects=True,
-                headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"},
-                timeout=(30, 60),
-            )
+            if response is None:
+                response = await to_thread(
+                    get,
+                    link,
+                    stream=True,
+                    allow_redirects=True,
+                    headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"},
+                    timeout=(30, 60),
+                )
 
             if not response.ok:
                 remote_host = urlparse(response.url).hostname or parsed.hostname or "remote host"

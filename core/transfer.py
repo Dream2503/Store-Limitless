@@ -14,6 +14,7 @@ from core.data_center import DataCenter
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.download_ import download_processed_link, download_unprocessed_link
 from core.utils.download_utils import download_google_drive_folder, is_google_drive_folder_url
+from core.utils.http_directory import download_http_directory, inspect_http_directory
 from core.utils.progress import Progress, upload_growing_file
 from core.utils.upload_manager import (
     IngestionUploadTicket,
@@ -173,15 +174,37 @@ async def link_upload(file: File, link: str, selected_torrent_files: set[int] | 
             if parsed.scheme not in {"http", "https"} or not parsed.hostname:
                 raise ValueError("Expected a valid HTTP(S) download URL or magnet URI")
 
+            initial_response = None
             if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
                 downloader = download_processed_link
 
             else:
+                directory_listing = None
+                # Probe trailing-slash URLs only; normal direct-file imports keep their existing path.
+                if (parsed.path or "").endswith("/"):
+                    directory_listing, initial_response = await inspect_http_directory(link)
+
+                if directory_listing is not None:
+                    async with aclosing(download_http_directory(file, directory_listing)) as folder_stream:
+                        async for progress_value in folder_stream:
+                            yield progress_value
+                    # A directory import creates one database row per child file.
+                    return
+
                 downloader = download_unprocessed_link
 
-        async with aclosing(downloader(file, link)) as download_stream:
-            async for progress_value in download_stream:
-                yield progress_value
+        download_stream = (
+            downloader(file, link, initial_response=initial_response)
+            if downloader is download_unprocessed_link
+            else downloader(file, link)
+        )
+        try:
+            async with aclosing(download_stream) as active_stream:
+                async for progress_value in active_stream:
+                    yield progress_value
+        finally:
+            if initial_response is not None:
+                initial_response.close()
 
         await file.save()
         write_log("INFO", data_center, "DOWNLOAD", user.username, f"Download and upload complete `{file.name}`")

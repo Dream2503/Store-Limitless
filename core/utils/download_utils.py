@@ -1949,7 +1949,6 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         "message": f"Download failed: {sanitize_sensitive_urls(str(error))[:160]}",
                     })
                     processed_indices.add(index)
-                    advance_torrent_download()
                     write_log(
                         "ERROR",
                         data_center,

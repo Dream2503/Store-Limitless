@@ -9,10 +9,10 @@ filesystem. A separate Next.js service under `backend/storelimitlessbackend/` su
 The web UI is branded **DriveBot** in places, while the overall application and server are called **StoreLimitless**.
 
 > **Scope:** This document covers the StoreLimitless application, including its internal backend, frontend, storage/transfer code, FTP interface,
-> runtime data, and packaging workflow. The separate Python SDK source package is not part of the tracked application tree. The build script generates
-> versioned `LOCAL`/`CLOUD` executables under the repository-root `releases/linux` and `releases/windows` directories for selected targets. With no arguments,
-> `build.sh` is the unified release entry point for desktop, Vercel, and Android builds. Its optional `frontend` and `backend` modes selectively rebuild and publish release assets.
-> artifacts, not application source. The internal service under `backend/server/` is documented because the frontend, uploads, streaming, and FTP integration depend on it.
+> runtime data, and packaging workflow. The separate Python SDK source package is not part of the tracked application tree. The unified root `build.sh`
+> is the only public release-build entry point: no arguments build four desktop executables, deploy the Vercel frontend, build Android, and publish all
+> five release assets; `frontend` updates only the Vercel frontend and APK; `backend` builds all desktop variants, deploys the Vercel API proxy, and
+> updates all five release assets. The internal service under `backend/server/` is documented because the frontend, uploads, streaming, and FTP integration depend on it.
 
 
 ---
@@ -308,8 +308,11 @@ generated caches, virtual environments, and dependency folders are deliberately 
 │   └── vite.config.js
 ├── releases/
 │   ├── linux/                        # Generated Linux LOCAL/CLOUD executables
-│   └── windows/                      # Generated Windows LOCAL/CLOUD executables
-├── build.sh                          # Builds selected OS targets in LOCAL and CLOUD modes
+│   ├── windows/                      # Generated Windows LOCAL/CLOUD executables
+│   └── android/                      # Generated StoreLimitless.apk
+├── scripts/
+│   └── internal/                     # Desktop, Vercel, and Android build workers
+├── build.sh                          # Unified desktop, Vercel, Android, and GitHub release builder
 ├── requirements.txt                  # Python runtime dependencies
 ├── storelimitless-backend.spec       # PyInstaller specification
 ├── LICENSE

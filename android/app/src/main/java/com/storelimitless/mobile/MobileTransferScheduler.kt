@@ -42,7 +42,7 @@ internal object MobileTransferScheduler {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             app.getSystemService(JobScheduler::class.java)?.cancel(JOB_ID)
         } else {
-            startLegacyForegroundService(app, MobileTransferForegroundService.ACTION_STOP)
+            app.stopService(Intent(app, MobileTransferForegroundService::class.java))
         }
     }
 

@@ -237,7 +237,7 @@ export default function PublicFolder() {
         ? publicFolderZipUrl(shareId, rootFolderName)
         : "";
 
-    const navigateToFolder = (path) => {
+    const navigateToFolder = useCallback((path) => {
         const next = new URLSearchParams(searchParams);
         if (path && knownFolderPaths.has(path)) next.set("path", path);
         else next.delete("path");
@@ -246,12 +246,12 @@ export default function PublicFolder() {
         setSelectedItems(new Set());
         selectionAnchorRef.current = null;
         setContextMenu(null);
-    };
+    }, [searchParams, knownFolderPaths, setSearchParams]);
 
-    const navigateUp = () => {
+    const navigateUp = useCallback(() => {
         if (!currentPath) return;
         navigateToFolder(parentFolderPath(currentPath));
-    };
+    }, [currentPath, navigateToFolder]);
 
     const clearSelection = () => {
         setSelectedItems(new Set());
@@ -285,7 +285,7 @@ export default function PublicFolder() {
         }
     };
 
-    const openItem = (item) => {
+    const openItem = useCallback((item) => {
         if (!item) return;
         setContextMenu(null);
         if (item.type === "folder") {
@@ -293,7 +293,7 @@ export default function PublicFolder() {
         } else if (item.share_id) {
             navigate("/s/" + encodeURIComponent(item.share_id));
         }
-    };
+    }, [navigateToFolder, navigate]);
 
     const handleSurfaceClick = (event) => {
         if (suppressClickRef.current) {
@@ -412,10 +412,10 @@ export default function PublicFolder() {
         }
     };
 
-    const openDetails = (item) => {
+    const openDetails = useCallback((item) => {
         setContextMenu(null);
         setDetailsItem(item);
-    };
+    }, []);
 
     const scrollToItem = useCallback((item) => {
         const node = selectionSurfaceRef.current

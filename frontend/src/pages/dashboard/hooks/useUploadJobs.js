@@ -388,9 +388,38 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         if (!token) return;
 
         if (Number.isInteger(itemIndex)) {
-            // A file-row cancel must never set the batch-wide cancel token. The worker
-            // sees this item-local marker, aborts only this child's chunk XHRs, records
-            // the item as cancelled, and advances to the next selected file.
+            const batch = uploadJobs.find((job) => job.jobId === jobId);
+            const batchItem = batch?.items?.[itemIndex];
+            const itemStatus = String(batchItem?.status || "queued");
+            const terminal = ["completed", "error", "failed", "cancelled", "skipped"].includes(itemStatus);
+
+            if (!terminal && batch && batch.kind !== "file") {
+                // Torrent and remote-import rows are managed by backend workers, not browser XHRs.
+                setUploadJobs((current) => current.map((job) => job.jobId !== jobId ? job : ({
+                    ...job,
+                    items: (job.items || []).map((item, index) => index === itemIndex
+                        ? {...item, status: "cancelled", message: "Cancelling this item"}
+                        : item),
+                })));
+                void fetch(`${API_URL}/auth/upload-batches/${encodeURIComponent(jobId)}/items/${itemIndex}/cancel`, {
+                    method: "POST",
+                    headers: {Authorization: `Bearer ${token}`},
+                    cache: "no-store",
+                }).then(async (response) => {
+                    const data = await response.json().catch(() => ({}));
+                    if (!response.ok) throw new Error(data.detail || `Could not cancel item (${response.status})`);
+                    const finalStatus = String(data.item_status || "cancelled");
+                    setUploadJobs((current) => current.map((job) => job.jobId !== jobId ? job : ({
+                        ...job,
+                        items: (job.items || []).map((item, index) => index === itemIndex
+                            ? {...item, status: finalStatus, message: finalStatus === "completed" ? "Completed" : "Cancelled by you"}
+                            : item),
+                    })));
+                }).catch((error) => console.error("Could not cancel queued import item:", error));
+                return;
+            }
+
+            // Browser file-row cancellation aborts only this child's chunk requests.
             if (transfer) {
                 if (!(transfer.cancelledItemIndexes instanceof Set)) transfer.cancelledItemIndexes = new Set();
                 transfer.cancelledItemIndexes.add(itemIndex);

@@ -1739,8 +1739,16 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     continue
 
                 if index in pending_uploads:
-                    item["status"] = "waiting_upload"
-                    item["message"] = "Downloading · waiting for upload slot"
+                    item["status"] = (
+                        "waiting_upload"
+                        if bool(item.get("download_complete"))
+                        else "downloading"
+                    )
+                    item["message"] = (
+                        "Download complete · waiting for upload slot"
+                        if bool(item.get("download_complete"))
+                        else "Downloading · waiting for upload slot"
+                    )
                     continue
 
                 if index in stream_contexts:
@@ -2056,10 +2064,13 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             peers = int(getattr(status, "num_peers", 0) or 0)
             seeds = int(getattr(status, "num_seeds", 0) or 0)
             seeds = int(getattr(status, "num_seeds", 0) or 0)
-            if peers:
+            uploading_any = any(item.get("status") == "uploading" for item in tray_items)
+            if peers and uploading_any:
+                progress.message = f"Downloading + uploading torrent files ({peers} peers, {seeds} seeds)"
+            elif peers:
                 progress.message = f"Downloading torrent files ({peers} peers, {seeds} seeds)"
-            elif any(item.get("status") == "uploading" for item in tray_items):
-                progress.message = "Uploading completed files"
+            elif uploading_any:
+                progress.message = "Uploading torrent files"
             elif any(item.get("status") == "waiting_upload" for item in tray_items):
                 progress.message = "Waiting for upload slot"
             else:
@@ -2109,7 +2120,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             data_center,
             "TORRENT",
             file.username,
-            f"Torrent download and sequential upload finished: {saved_count} succeeded, {failed_count} failed, {total_upload_bytes} bytes selected",
+            f"Torrent download with concurrent chunk uploads finished: {saved_count} succeeded, {failed_count} failed, {total_upload_bytes} bytes selected",
         )
         yield final_progress
 

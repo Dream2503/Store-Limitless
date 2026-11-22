@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState} from "react";
+import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
 import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
 import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
@@ -828,9 +828,9 @@ export default function ViewFile({active = true} = {}) {
     const fileNavigation = !publicToken && location.state?.fileNavigation?.version === 1
         ? location.state.fileNavigation
         : null;
-    const navigationFiles = Array.isArray(fileNavigation?.files)
+    const navigationFiles = useMemo(() => Array.isArray(fileNavigation?.files)
         ? fileNavigation.files.filter((entry) => entry && entry.id !== undefined && entry.id !== null)
-        : [];
+        : [], [fileNavigation?.files]);
     const navigationIndex = fileId
         ? navigationFiles.findIndex((entry) => String(entry.id) === String(fileId))
         : -1;

@@ -122,12 +122,12 @@ async def upload_growing_file(
                 upload_result = await data_center.upload(chunk, f"{file.name}.part{index:03d}", progress)
                 if bool(getattr(data_center, "USES_CDN", False)):
                     if not isinstance(upload_result, tuple) or len(upload_result) != 2:
-                        raise OSError(
+                        raise RuntimeError(
                             f"{data_center.NAME} must return both a message reference and CDN URL for uploaded parts"
                         )
                     message_id, cdn_url = upload_result
                     if not message_id or not cdn_url:
-                        raise OSError(
+                        raise RuntimeError(
                             f"{data_center.NAME} returned an incomplete message/CDN pair "
                             f"for {file.name}.part{index:03d}"
                         )

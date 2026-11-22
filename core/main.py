@@ -205,6 +205,9 @@ async def main() -> None:
         write_log("INFO", Database, "LIFECYCLE", "server", "Redis connection verified")
         await DataCenter.initialize_cache()
         write_log("INFO", Database, "LIFECYCLE", "server", "Remote chunk cache initialized")
+        # The CDN session belongs to this API event loop, not Discord's bot thread.
+        # Keep it alive for all streamed downloads and close it after the API stops.
+        await Discord.initialize_download_session()
         # Connect Telegram while the API and frontend boot instead of serializing
         # this remote handshake ahead of local web-server startup.
         telegram_task = create_task(Telegram.main(), name="storelimitless-telegram")
@@ -441,6 +444,17 @@ async def main() -> None:
 
         if background_tasks:
             await gather(*background_tasks, return_exceptions=True)
+
+        try:
+            await wait_for(Discord.close_download_session(), timeout=5)
+        except Exception as error:
+            write_log(
+                "WARNING",
+                Discord,
+                "CDN",
+                "server",
+                f"Could not close the reusable CDN HTTP pool cleanly: {type(error).__name__}: {error}",
+            )
 
         if ftp_server is not None and ftp_started:
             ftp_server.stop()

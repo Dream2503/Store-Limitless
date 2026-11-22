@@ -129,21 +129,10 @@ class Stream:
 
             for attempt in range(5):
                 try:
-                    candidate, refreshed_cdn_url = await wait_for(
-                        self.provider.download_with_cdn(
-                            chunk.message_reference,
-                            chunk.cdn_url,
-                            expected_size,
-                        ),
+                    data = await wait_for(
+                        self.file.download_part(index, self.provider, expected_size),
                         timeout=300,
                     )
-
-                    if len(candidate) != expected_size:
-                        raise OSError(f"Remote chunk returned {len(candidate)} bytes; expected {expected_size}")
-
-                    data = candidate
-                    if refreshed_cdn_url and refreshed_cdn_url != chunk.cdn_url:
-                        await self.file.update_cdn_link(index, refreshed_cdn_url)
                     await DataCenter.cache_part(file_id, index, data)
                     break
 

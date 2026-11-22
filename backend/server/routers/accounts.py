@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 from asyncio import to_thread
 from contextlib import aclosing
@@ -137,14 +139,60 @@ async def get_metadata(user: User = Depends(get_current_user)) -> JSONResponse:
 # entry is an object with its own UUID and timestamp, so create/copy/delete
 # operations rewrite the same stored file instead of creating database rows.
 CLIPBOARD_MAX_ENTRY_SIZE = 1_000_000
+CLIPBOARD_MAX_IMAGE_SIZE = 2_000_000
 CLIPBOARD_MAX_FILE_SIZE = 5_000_000
 CLIPBOARD_DATA_CENTER = "Discord"
+CLIPBOARD_IMAGE_MIME_TYPES = {
+    "image/png": b"\x89PNG\r\n\x1a\n",
+    "image/jpeg": b"\xff\xd8\xff",
+    "image/webp": b"RIFF",
+}
 
 
 class ClipboardCreateRequest(BaseModel):
-    """Plain text saved to the authenticated account's single clipboard file."""
+    """One text or image entry saved to the authenticated account's clipboard file."""
 
-    content: str
+    content: str | None = None
+    image_data: str | None = None
+    name: str | None = None
+
+
+def _validate_clipboard_image(image_data: str) -> tuple[str, int]:
+    """Validate a base64 data URL and return its MIME type and decoded size."""
+
+    header, separator, encoded = image_data.partition(",")
+    prefix = "data:"
+    suffix = ";base64"
+    if not separator or not header.startswith(prefix) or not header.endswith(suffix):
+        raise HTTPException(status_code=400, detail="Clipboard image must use a base64 image data URL")
+
+    mime_type = header[len(prefix):-len(suffix)].lower()
+    signature = CLIPBOARD_IMAGE_MIME_TYPES.get(mime_type)
+    if signature is None:
+        raise HTTPException(status_code=415, detail="Clipboard images must be PNG, JPEG, or WebP")
+
+    maximum_encoded_length = ((CLIPBOARD_MAX_IMAGE_SIZE + 2) // 3) * 4
+    if not encoded or len(encoded) > maximum_encoded_length:
+        raise HTTPException(status_code=413, detail="Clipboard images cannot exceed 2 MB")
+
+    try:
+        image_bytes = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise HTTPException(status_code=400, detail="Clipboard image data is not valid base64") from error
+
+    if not image_bytes or len(image_bytes) > CLIPBOARD_MAX_IMAGE_SIZE:
+        raise HTTPException(status_code=413, detail="Clipboard images cannot exceed 2 MB")
+    if base64.b64encode(image_bytes).decode("ascii") != encoded:
+        raise HTTPException(status_code=400, detail="Clipboard image data is not canonical base64")
+
+    if mime_type == "image/webp":
+        valid_signature = len(image_bytes) >= 12 and image_bytes.startswith(signature) and image_bytes[8:12] == b"WEBP"
+    else:
+        valid_signature = image_bytes.startswith(signature)
+    if not valid_signature:
+        raise HTTPException(status_code=400, detail="Clipboard image content does not match its MIME type")
+
+    return mime_type, len(image_bytes)
 
 
 def _get_clipboard_file_sync(username: str) -> File | None:
@@ -234,11 +282,42 @@ async def _read_clipboard_document(file: File) -> list[dict[str, str]]:
         if not isinstance(value, dict):
             continue
         item_id = value.get("id")
-        content = value.get("content")
         created_at = value.get("created_at")
-        if not isinstance(item_id, str) or not isinstance(content, str) or not isinstance(created_at, str):
+        entry_type = str(value.get("type") or "text")
+        if not isinstance(item_id, str) or not isinstance(created_at, str):
             continue
-        items.append({"id": item_id, "content": content, "created_at": created_at})
+
+        if entry_type == "image":
+            image_data = value.get("image_data")
+            if not isinstance(image_data, str):
+                continue
+            try:
+                mime_type, _ = _validate_clipboard_image(image_data)
+            except HTTPException:
+                continue
+            stored_mime_type = str(value.get("mime_type") or mime_type).lower()
+            if stored_mime_type != mime_type:
+                continue
+            name = str(value.get("name") or "Clipboard image")[:255]
+            items.append({
+                "id": item_id,
+                "type": "image",
+                "image_data": image_data,
+                "mime_type": mime_type,
+                "name": name,
+                "created_at": created_at,
+            })
+            continue
+
+        content = value.get("content")
+        if not isinstance(content, str):
+            continue
+        items.append({
+            "id": item_id,
+            "type": "text",
+            "content": content,
+            "created_at": created_at,
+        })
 
     return items
 
@@ -255,7 +334,7 @@ async def _write_clipboard_document(username: str, items: list[dict[str, str]], 
     if len(payload) > CLIPBOARD_MAX_FILE_SIZE:
         raise HTTPException(
             status_code=413,
-            detail="Your clipboard file is full. Delete older entries before saving more text.",
+            detail="Your clipboard file is full. Delete older entries before saving more clips.",
         )
 
     file_path = TRANSFER_PATH / username / "clipboard" / uuid4().hex / SYSTEM_CLIPBOARD_FILE_NAME
@@ -356,21 +435,41 @@ async def create_clipboard_item(
         request: ClipboardCreateRequest,
         user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    """Append one metadata-tagged text entry by rewriting the user's single clipboard file."""
+    """Append one text or image entry by rewriting the user's single clipboard file."""
 
-    if not request.content.strip():
-        raise HTTPException(status_code=400, detail="Clipboard text cannot be empty")
-    if len(request.content.encode("utf-8")) > CLIPBOARD_MAX_ENTRY_SIZE:
-        raise HTTPException(status_code=413, detail="Clipboard text cannot exceed 1 MB")
+    has_text = request.content is not None
+    has_image = request.image_data is not None
+    if has_text == has_image:
+        raise HTTPException(status_code=400, detail="Provide either clipboard text or one clipboard image")
+
+    item_id = str(uuid4())
+    created_at = datetime.now(timezone.utc).isoformat()
+    if has_image:
+        mime_type, _ = _validate_clipboard_image(request.image_data or "")
+        item = {
+            "id": item_id,
+            "type": "image",
+            "image_data": request.image_data or "",
+            "mime_type": mime_type,
+            "name": str(request.name or "Clipboard image").strip()[:255] or "Clipboard image",
+            "created_at": created_at,
+        }
+    else:
+        content = request.content or ""
+        if not content.strip():
+            raise HTTPException(status_code=400, detail="Clipboard text cannot be empty")
+        if len(content.encode("utf-8")) > CLIPBOARD_MAX_ENTRY_SIZE:
+            raise HTTPException(status_code=413, detail="Clipboard text cannot exceed 1 MB")
+        item = {
+            "id": item_id,
+            "type": "text",
+            "content": content,
+            "created_at": created_at,
+        }
 
     async with _clipboard_lock(user.username):
         file = await to_thread(_get_clipboard_file_sync, user.username)
         items = await _read_clipboard_document(file) if file is not None else []
-        item = {
-            "id": str(uuid4()),
-            "content": request.content,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        }
         await _write_clipboard_document(user.username, [item, *items], file)
 
     return item

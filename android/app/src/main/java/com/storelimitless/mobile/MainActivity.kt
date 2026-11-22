@@ -45,6 +45,8 @@ class MainActivity : Activity() {
     private var fullscreenOriginalPadding = intArrayOf(0, 0, 0, 0)
     @Volatile private var folderPickerNext = false
     private var folderPickerRequest = false
+    private data class NativeDownloadRequest(val fileId: Long, val filename: String, val accessToken: String)
+    private var pendingNativeDownload: NativeDownloadRequest? = null
     private val fileChooserRequestCode = 4107
     private val folderChooserRequestCode = 4108
     private val frontendUrl = "http://127.0.0.1:5173"
@@ -427,6 +429,61 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != DOWNLOAD_PERMISSION_REQUEST) return
+
+        val request = pendingNativeDownload
+        pendingNativeDownload = null
+        if (request == null) return
+
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            MobileFileDownloader.download(this, request.fileId, request.filename, request.accessToken)
+        } else {
+            showMessage("Storage permission was denied. StoreLimitless cannot save the file to Downloads.")
+        }
+    }
+
+    private fun startNativeDownload(fileId: String, filename: String, accessToken: String) {
+        val parsedId = fileId.toLongOrNull()
+        if (parsedId == null || parsedId <= 0L) {
+            runOnUiThread { showMessage("This file has an invalid ID and cannot be downloaded.") }
+            return
+        }
+        if (accessToken.isBlank()) {
+            runOnUiThread { showMessage("Your login session is missing. Sign in again.") }
+            return
+        }
+
+        val request = NativeDownloadRequest(
+            fileId = parsedId,
+            filename = filename.ifBlank { "StoreLimitless-$parsedId" },
+            accessToken = accessToken
+        )
+
+        if (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingNativeDownload = request
+            runOnUiThread {
+                if (pendingNativeDownload == request) {
+                    requestPermissions(
+                        arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                        DOWNLOAD_PERMISSION_REQUEST
+                    )
+                }
+            }
+            return
+        }
+
+        MobileFileDownloader.download(this, request.fileId, request.filename, request.accessToken)
+    }
+
     @Deprecated("Deprecated in Android API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -579,6 +636,11 @@ class MainActivity : Activity() {
 
     private inner class NativeTransfersBridge {
         @JavascriptInterface
+        fun downloadFile(fileId: String, filename: String, accessToken: String) {
+            startNativeDownload(fileId, filename, accessToken)
+        }
+
+        @JavascriptInterface
         fun beginTransfer() {
             MobileTransferScheduler.begin(this@MainActivity)
         }
@@ -654,6 +716,7 @@ class MainActivity : Activity() {
         private const val MAX_AUTH_TOKEN_LENGTH = 8_192
         private const val MAX_FOLDER_FILES = 5_000
         private const val NOTIFICATION_PERMISSION_REQUEST = 4109
+        private const val DOWNLOAD_PERMISSION_REQUEST = 4110
         private const val COLOR_PAGE = 0xFF0B0E0C.toInt()
         private const val COLOR_SURFACE = 0xFF171D19.toInt()
         private const val COLOR_BORDER = 0xFF2E3A32.toInt()

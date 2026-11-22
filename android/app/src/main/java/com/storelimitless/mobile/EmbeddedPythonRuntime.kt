@@ -41,23 +41,31 @@ internal object EmbeddedPythonRuntime {
         val pythonModule = module ?: Python.getInstance().getModule("mobile_runtime").also {
             module = it
         }
-        // Android exposes this app-owned directory in the shared
-        // Phone storage/Android/media/<package> location. It is visible in
-        // file managers without broad storage permissions.
-        val publicMediaRoot = app.externalMediaDirs
-            .firstOrNull { it != null }
-            ?.let { File(it, "logs") }
-            ?.takeIf { directory ->
-                runCatching { directory.mkdirs() || directory.isDirectory }.getOrDefault(false)
-            }
-        val logsDirectory = publicMediaRoot ?: File(app.filesDir, "logs").apply {
-            check(mkdirs() || isDirectory) { "Could not create the app logs directory." }
+        // Keep all runtime-generated data in the app-owned shared-media
+        // directory: Phone storage/Android/media/<applicationId>.
+        // Android grants the owning app access without broad storage permission.
+        val storageRoot = app.externalMediaDirs
+            .firstOrNull()
+            ?: throw IllegalStateException(
+                "Shared Android media storage is unavailable. Check that phone storage is mounted."
+            )
+        check(storageRoot.mkdirs() || storageRoot.isDirectory) {
+            "Could not create StoreLimitless storage at ${storageRoot.absolutePath}."
+        }
+        check(storageRoot.canWrite()) {
+            "StoreLimitless storage is not writable: ${storageRoot.absolutePath}."
+        }
+
+        val logsDirectory = File(storageRoot, "logs")
+        val frontendDirectory = File(storageRoot, FRONTEND_DIR)
+        check(logsDirectory.mkdirs() || logsDirectory.isDirectory) {
+            "Could not create StoreLimitless logs directory."
         }
 
         val result = pythonModule.callAttr(
             "start",
-            app.filesDir.absolutePath,
-            File(app.filesDir, FRONTEND_DIR).absolutePath,
+            storageRoot.absolutePath,
+            frontendDirectory.absolutePath,
             config.toString(),
             logsDirectory.absolutePath
         )

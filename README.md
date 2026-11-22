@@ -1439,22 +1439,19 @@ These SDK copies are generated artifacts, not the versioned root-level release f
 `bin` directory. Before copying, it removes stale `StoreLimitlessServer*` files in the selected platform's `bin` directory. An OS that was not
 selected is not rebuilt.
 
-### Build cleanup
+### Build caches and release outputs
 
-Only after every selected build succeeds, `build.sh` removes regeneratable artifacts:
+The unified builder deliberately retains reusable toolchains and caches between runs. The desktop worker preserves its Linux virtual environment,
+Wine prefix, Windows Python installation, and per-platform PyInstaller work directories. The Vercel worker caches a supported Node.js runtime under
+`build/node-runtime-vercel/` when the system Node.js version is too old or unavailable. The Android worker reuses its Gradle and Android SDK
+installations, Chaquopy build interpreter, and package/download caches.
 
-- `build/`, including temporary virtual environments, the Wine prefix, downloaded Windows Python installers, and PyInstaller work directories.
-- `frontend/node_modules/` and `frontend/dist/`.
-- `backend/storelimitlessbackend/.next/`, `node_modules/`, `.turbo/`, and `coverage/`, when that Next.js project directory exists.
-- Project `__pycache__/` directories and `.pyc`/`.pyo` files, while pruning `.git`, `.venv`, `venv`, `node_modules`, and `.next` directories.
-- `build.log`, removed last after the successful build output has been printed.
+The desktop worker recreates the selected platform's release directory before building, then writes the four versioned LOCAL/CLOUD executables.
+The Android worker writes `releases/android/StoreLimitless.apk`. The unified builder retains `build.log` and `build-desktop.log` for diagnostics.
 
-If a build fails, the final cleanup phase is skipped so intermediate artifacts and `build.log` remain available for diagnosing the failure. The script
-preserves release executables and generated SDK binaries. It clears the contents of the release root and SDK binary root at the beginning of a build,
-then recreates the expected platform directories; therefore, existing release outputs are replaced by the results of the selected build run.
-
-Since the generated frontend assets and dependency directories are removed after a successful build, source-mode startup or the next build reinstalls
-frontend dependencies and regenerates `frontend/dist`. The Next.js dependencies/build output can likewise be recreated from `package-lock.json`.
+For a full (`all` or `backend`) release update, the unified builder removes unexpected old GitHub release assets and publishes exactly the four
+desktop executables plus `StoreLimitless.apk`. Frontend-only mode does not delete or replace any Linux/Windows release asset; it overwrites only
+`StoreLimitless.apk`.
 
 ### Frontend runtime by build mode
 

@@ -93,7 +93,12 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
         rmtree(temp_dir, ignore_errors=True)
 
 
-async def download_unprocessed_link(file: File, link: str, initial_response: Response | None = None) -> AsyncGenerator[Progress]:
+async def download_unprocessed_link(
+        file: File,
+        link: str,
+        initial_response: Response | None = None,
+        referer: str | None = None,
+) -> AsyncGenerator[Progress]:
     """Download a Google Drive file or direct HTTP(S) file while uploading completed chunks."""
 
     data_center: type[DataCenter] | None = DataCenter(file.data_center)
@@ -114,6 +119,9 @@ async def download_unprocessed_link(file: File, link: str, initial_response: Res
     ticket: IngestionUploadTicket | None = None
     temp_dir / "pending-download"
     response_type: str | None = None
+    request_headers = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
+    if referer:
+        request_headers["Referer"] = referer
 
     try:
         if is_google_drive:
@@ -157,7 +165,7 @@ async def download_unprocessed_link(file: File, link: str, initial_response: Res
                     link,
                     stream=True,
                     allow_redirects=True,
-                    headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"},
+                    headers=request_headers,
                     timeout=(30, 60),
                 )
 
@@ -192,7 +200,7 @@ async def download_unprocessed_link(file: File, link: str, initial_response: Res
             output = temp_dir / file.name
             output.touch()
             download_response = cast("Response", response)
-            download_task = create_task(to_thread(stream_response, download_response, output, link))
+            download_task = create_task(to_thread(stream_response, download_response, output, link, extra_headers=request_headers))
 
         file.type = get_file_mime_type(
             file.name, response_type or file.type or "application/octet-stream"

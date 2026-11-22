@@ -22,7 +22,7 @@ from backend.database.models import Directory, File, User
 from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
 from backend.database.redis_server import Redis
 from backend.server.jwt_handler import get_current_user
-from backend.server.security import create_public_zip_token, resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
+from backend.server.security import resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
 from backend.server.zip_stream import VirtualZip64Archive, ZipStreamEntry, stream_zip64
 from core.data_center import Database
 from core.stream import Stream

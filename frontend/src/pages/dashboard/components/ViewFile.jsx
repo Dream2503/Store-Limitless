@@ -348,6 +348,9 @@ function VideoPlayer({file, streamUrl, active = true}) {
     }, [restoreLongPressSpeed, revealControls, seekBy]);
 
     const handleVideoClick = useCallback((event) => {
+        // Clicking the video surface explicitly gives the player keyboard focus,
+        // so left/right seek it until focus moves elsewhere.
+        wrapRef.current?.focus({preventScroll: true});
         if (ignoreNextClickRef.current) {
             ignoreNextClickRef.current = false;
             window.clearTimeout(ignoreClickTimerRef.current);
@@ -444,7 +447,6 @@ function VideoPlayer({file, streamUrl, active = true}) {
         const target = event.target;
         const tagName = target?.tagName?.toLowerCase();
         if (tagName === "input" || tagName === "textarea" || tagName === "select" || target?.isContentEditable) return;
-        const player = wrapRef.current;
         const targetInsidePlayer = target instanceof Element && Boolean(target.closest(".ytp-player"));
         const focusInsidePlayer = document.activeElement instanceof Element
             && Boolean(document.activeElement.closest(".ytp-player"));

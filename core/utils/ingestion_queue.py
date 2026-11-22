@@ -29,10 +29,10 @@ _HEARTBEAT: Final[float] = 10.0
 
 try:
     UPLOAD_CONCURRENCY: Final[int] = max(
-        1, min(4, int(os.environ.get("STORELIMITLESS_FILE_UPLOADS", "4")))
+        1, min(1, int(os.environ.get("STORELIMITLESS_FILE_UPLOADS", "1")))
     )
 except ValueError:
-    UPLOAD_CONCURRENCY = 4
+    UPLOAD_CONCURRENCY = 1
 
 _ENQUEUE: Final[str] = """
 -- storelimitless-ingestion-enqueue

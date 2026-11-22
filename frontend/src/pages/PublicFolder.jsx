@@ -108,6 +108,8 @@ export default function PublicFolder() {
     const [error, setError] = useState("");
     const [query, setQuery] = useState("");
     const [selectedItems, setSelectedItems] = useState(() => new Set());
+    const selectedItemsRef = useRef(selectedItems);
+    selectedItemsRef.current = selectedItems;
     const [marquee, setMarquee] = useState(null);
     const [detailsItem, setDetailsItem] = useState(null);
     const [contextMenu, setContextMenu] = useState(null);
@@ -299,12 +301,13 @@ export default function PublicFolder() {
 
         const itemNode = event.target.closest("[data-selection-id]");
         const itemKey = itemNode?.getAttribute("data-selection-id") || null;
+        const currentSelection = selectedItemsRef.current;
         dragStateRef.current = {
             startX: event.clientX,
             startY: event.clientY,
             moved: false,
-            baseSelection: new Set(selectedItems),
-            preserve: event.ctrlKey || event.metaKey || event.shiftKey || Boolean(itemKey && selectedItems.has(itemKey)),
+            baseSelection: new Set(currentSelection),
+            preserve: event.ctrlKey || event.metaKey || event.shiftKey || Boolean(itemKey && currentSelection.has(itemKey)),
         };
 
         // Preserve ordinary click/double-click behavior on an item. Empty-space
@@ -512,9 +515,13 @@ export default function PublicFolder() {
             setMarquee(null);
         };
 
+        // Listen at page level rather than only on the centered file-list column.
+        // This lets users begin a marquee drag from the empty side margins too.
+        window.addEventListener("mousedown", handleSelectionMouseDown);
         window.addEventListener("mousemove", handleMouseMove);
         window.addEventListener("mouseup", handleMouseUp);
         return () => {
+            window.removeEventListener("mousedown", handleSelectionMouseDown);
             window.removeEventListener("mousemove", handleMouseMove);
             window.removeEventListener("mouseup", handleMouseUp);
         };
@@ -798,7 +805,6 @@ export default function PublicFolder() {
 
                         <div className="mt-5 flex min-h-[180px] flex-col gap-4">
                             <div ref={selectionSurfaceRef}
-                                 onMouseDown={handleSelectionMouseDown}
                                  onClick={handleSurfaceClick}
                                  onContextMenu={(event) => {
                                      if (!event.target.closest("[data-selection-id]")) {

@@ -127,3 +127,9 @@ def stop() -> None:
         with _LOCK:
             if _STATE == "starting":
                 _STATE = "stopped"
+
+
+def status_text() -> str:
+    """Return a compact status string for the native Android startup screen."""
+    with _LOCK:
+        return f"{_STATE}: {_ERROR}"

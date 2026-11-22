@@ -22,7 +22,7 @@ from backend.database.models import Directory, File, User
 from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
 from backend.database.redis_server import Redis
 from backend.server.jwt_handler import get_current_user
-from backend.server.security import resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
+from backend.server.security import create_public_zip_token, resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
 from backend.server.zip_stream import VirtualZip64Archive, ZipStreamEntry, stream_zip64
 from core.data_center import Database
 from core.stream import Stream
@@ -115,7 +115,7 @@ def _public_cors_headers(request: Request) -> dict[str, str]:
 
     return {
         "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
         "Access-Control-Allow-Headers": "Authorization, Content-Type, Range, If-Range, If-None-Match, If-Modified-Since, Accept, Origin, X-Requested-With",
         "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length, Content-Disposition, ETag",
         "Vary": "Origin",
@@ -952,6 +952,89 @@ def _public_folder_zip_records_sync(
         ))
 
     return root, descendants, files
+
+
+@router.post("/download-zip/folder/{share_id}/selection")
+async def public_folder_selection_zip_link(share_id: str, request: Request) -> JSONResponse:
+    """Create a short-lived ZIP link for selected items inside one public shared folder."""
+
+    try:
+        selection = await request.json()
+    except (ValueError, TypeError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail="A valid JSON selection is required",
+            headers=_public_cors_headers(request),
+        ) from error
+
+    if not isinstance(selection, dict):
+        raise HTTPException(status_code=422, detail="Invalid ZIP selection", headers=_public_cors_headers(request))
+
+    file_share_ids = selection.get("file_share_ids", [])
+    folder_share_ids = selection.get("folder_share_ids", [])
+    if not isinstance(file_share_ids, list) or not isinstance(folder_share_ids, list):
+        raise HTTPException(status_code=422, detail="File and folder selections must be lists", headers=_public_cors_headers(request))
+
+    selected_count = len(file_share_ids) + len(folder_share_ids)
+    if selected_count < 1 or selected_count > 500:
+        raise HTTPException(
+            status_code=422,
+            detail="Select between 1 and 500 files and folders to download as a ZIP",
+            headers=_public_cors_headers(request),
+        )
+
+    for share_ids in (file_share_ids, folder_share_ids):
+        if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value) for value in share_ids):
+            raise HTTPException(status_code=422, detail="Invalid public item identifier", headers=_public_cors_headers(request))
+        if len(set(share_ids)) != len(share_ids):
+            raise HTTPException(status_code=422, detail="Duplicate selected items are not allowed", headers=_public_cors_headers(request))
+
+    records = await asyncio.to_thread(_public_folder_zip_records_sync, share_id)
+    if records is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Public folder not found",
+            headers=_public_cors_headers(request),
+        )
+
+    root, descendants, files = records
+    files_by_share_id = {
+        str(file.public_slug): file
+        for file in files
+        if file.public_slug
+    }
+    folders_by_share_id = {
+        str(folder.public_slug): folder
+        for folder in descendants
+        if folder.public_slug
+    }
+
+    selected_files = [files_by_share_id[value] for value in file_share_ids if value in files_by_share_id]
+    selected_folders = [folders_by_share_id[value] for value in folder_share_ids if value in folders_by_share_id]
+    if len(selected_files) != len(file_share_ids) or len(selected_folders) != len(folder_share_ids):
+        raise HTTPException(
+            status_code=404,
+            detail="One or more selected items are outside this shared folder or are no longer available",
+            headers=_public_cors_headers(request),
+        )
+
+    token = create_public_zip_token(
+        [int(file.id) for file in selected_files if file.id is not None],
+        root.username,
+        folder_ids=[int(folder.id) for folder in selected_folders if folder.id is not None],
+        expires_in=15 * 60,
+    )
+    write_log(
+        "INFO",
+        Database,
+        "PUBLIC ZIP LINK",
+        root.username,
+        f"Created public selection ZIP link files={len(selected_files)} folders={len(selected_folders)}",
+    )
+    return JSONResponse(
+        {"public_token": token, "expires_in": 15 * 60},
+        headers={**_public_cors_headers(request), "Cache-Control": "private, no-store"},
+    )
 
 
 @router.head("/download-zip/folder/{share_id}")

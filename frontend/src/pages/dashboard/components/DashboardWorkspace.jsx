@@ -1,5 +1,5 @@
 import {iconBtn} from "../constants.js";
-import {formatDate, formatFileSize, getFileIcon} from "../utils.js";
+import {formatDate, formatFileSize, getFileIcon, getFileKind} from "../utils.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {useNavigate} from "react-router-dom";
 
@@ -344,8 +344,8 @@ export default function DashboardWorkspace(props) {
                                             >
                                                 {file.name}
                                             </button>)}
-                                            <p className="mt-0.5 text-xs uppercase text-[#707070]">
-                                                {file.name?.split(".").pop() || "File"} · {file.type?.split("/").pop() || "File"}
+                                            <p className="mt-0.5 text-xs text-[#707070]">
+                                                {(file.name?.split(".").pop() || "FILE").toUpperCase()} · {(getFileKind(file.name) || "File").replace(/^./, (letter) => letter.toUpperCase())}
                                             </p>
                                         </div>
                                     </div>

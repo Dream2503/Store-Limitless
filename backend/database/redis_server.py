@@ -214,6 +214,7 @@ class Redis:
                             path=Path(cast("str", record["path"])),
                             modified_at=datetime.fromisoformat(cast("str", record["modified_at"])),
                             deleted_at=datetime.fromisoformat(cast("str", record["deleted_at"])) if record["deleted_at"] else None,
+                            public_slug=str(record.get("public_slug") or ""),
                             username=cast("str", record["username"]),
                         )
                         for record in records
@@ -388,7 +389,7 @@ class Redis:
             with POOL.connection() as connection:
                 directories: list[DirectoryDict] = connection.execute(
                     """
-                    SELECT id, path, modified_at, deleted_at, username
+                    SELECT id, path, modified_at, deleted_at, public_slug, username
                     FROM directories
                     WHERE username = %s;
                     """,

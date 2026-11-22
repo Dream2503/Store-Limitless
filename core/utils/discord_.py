@@ -35,8 +35,8 @@ class Discord(DataCenter, metaclass=ConfigMeta):
     ready: bool = False
 
     @staticmethod
-    async def upload(chunk: bytes, filename: str, progress: Progress) -> str:
-        """Upload one chunk and retry transient Discord/API connection failures."""
+    async def upload(chunk: bytes, filename: str, progress: Progress) -> tuple[str, str]:
+        """Upload one chunk and return its message ID and attachment CDN URL together."""
 
         max_attempts: int = 5
 
@@ -47,7 +47,13 @@ class Discord(DataCenter, metaclass=ConfigMeta):
                     Discord.LOOP,
                 )
                 message: Message = await wrap_future(send_future)
-                return str(message.id)
+                if not message.attachments:
+                    raise OSError(f"Discord upload returned message {message.id} without an attachment")
+
+                # Capture the URL from this exact successful send response. The
+                # message ID remains the durable refresh key if Discord expires
+                # this CDN URL later.
+                return str(message.id), str(message.attachments[0].url)
 
             except (ClientPayloadError, ClientConnectionError, TimeoutError) as error:
                 if attempt >= max_attempts:

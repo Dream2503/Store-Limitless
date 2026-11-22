@@ -6,10 +6,11 @@ import os
 import platform
 import sys
 from logging import INFO, WARNING, basicConfig, getLogger
+from threading import RLock
 from pathlib import Path
 from typing import Literal, TextIO
 
-from filelock import FileLock, SoftFileLock
+from filelock import FileLock
 
 HOST: Literal["LOCAL", "CLOUD"] = "LOCAL"
 IS_ANDROID: bool = os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android"
@@ -62,9 +63,10 @@ TELEGRAM_SESSION: Path = BASE_DIR / "telegram_bot"
 AVAILABLE_DATACENTERS: frozenset[str] = frozenset({"Discord", "Telegram"})
 
 LOG_HANDLER: TextIO = open(LOG_PATH, "a", encoding="utf-8")
-# Android's shared-media filesystem may not implement POSIX flock().
-# SoftFileLock uses atomic lock-file creation instead, which works on Android.
-LOCK = SoftFileLock(LOG_LOCK_PATH) if IS_ANDROID else FileLock(LOG_LOCK_PATH)
+# Android runs the embedded backend in one application process. A thread lock
+# is sufficient there and avoids POSIX flock(), which Android shared storage
+# does not implement. Desktop keeps the inter-process FileLock.
+LOCK = RLock() if IS_ANDROID else FileLock(LOG_LOCK_PATH)
 
 basicConfig(level=INFO, filename=LOG_PATH, filemode="a", format="[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s")
 getLogger("httpx").setLevel(WARNING)

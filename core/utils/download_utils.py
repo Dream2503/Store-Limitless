@@ -1664,6 +1664,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 "upload_total": file_sizes[index],
                 "upload_speed": 0.0,
                 "upload_eta": None,
+                "download_complete": False,
                 "status": "queued",
                 "message": "Waiting for download",
             })
@@ -1729,6 +1730,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     min(size, int(item.get("download_transfer") or 0)),
                 )
                 item["download_total"] = size
+                item["download_complete"] = downloaded >= size
 
                 if index in active_uploads:
                     # Leave upload_transfer/status to the uploader task.
@@ -2037,7 +2039,11 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 aggregate_upload += uploaded
 
             progress.ingestion_type = "torrent"
-            progress.download_active = True
+            progress.download_active = any(
+                not bool(item.get("download_complete"))
+                and item.get("status") not in {"error", "cancelled", "skipped"}
+                for item in tray_items
+            )
             progress.download_transfer = min(total_upload_bytes, aggregate_download)
             progress.download_total = total_upload_bytes
             progress.name = torrent_name
@@ -2093,7 +2099,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
         )
         final_progress.download_transfer = total_upload_bytes
         final_progress.download_total = total_upload_bytes
-        final_progress.download_active = True
+        final_progress.download_active = False
         final_progress.ingestion_type = "torrent"
         final_progress.torrent_items = [dict(item) for item in tray_items]
         write_log(

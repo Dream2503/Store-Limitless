@@ -230,6 +230,36 @@ ensure_github_release() {
     fi
 }
 
+prune_unexpected_release_assets() {
+    local current_name expected keep
+    local -a expected_names=()
+
+    while IFS= read -r asset; do
+        [[ -n "$asset" ]] && expected_names+=("${asset##*/}")
+    done < <(desktop_release_assets)
+    expected_names+=("StoreLimitless.apk")
+
+    local current_names
+    current_names="$(gh release view "$GITHUB_RELEASE_TAG" --repo "$GITHUB_REPO" --json assets --jq '.assets[].name')"
+
+    while IFS= read -r current_name; do
+        [[ -n "$current_name" ]] || continue
+        keep=0
+        for expected in "${expected_names[@]}"; do
+            if [[ "$current_name" == "$expected" ]]; then
+                keep=1
+                break
+            fi
+        done
+
+        if [[ "$keep" == "0" ]]; then
+            log "Removing stale release asset '$current_name' so the full release contains exactly five files"
+            gh release delete-asset "$GITHUB_RELEASE_TAG" "$current_name" \
+                --repo "$GITHUB_REPO" --yes
+        fi
+    done <<< "$current_names"
+}
+
 verify_release_has_assets() {
     local names
     local name
@@ -287,6 +317,7 @@ if [[ "$PUBLISH_ALL" == "1" ]]; then
     done < <(desktop_release_assets)
     RELEASE_ASSETS+=("$APK_ASSET")
 
+    prune_unexpected_release_assets
     log "Publishing all five release assets to GitHub"
     gh release upload "$GITHUB_RELEASE_TAG" "${RELEASE_ASSETS[@]}" \
         --repo "$GITHUB_REPO" --clobber

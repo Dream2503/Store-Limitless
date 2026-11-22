@@ -21,6 +21,7 @@ from core.data_center import DataCenter
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.download_utils import ensure_torrent_directory, safe_torrent_component, torrent_relative_parts
 from core.utils.progress import Progress
+from core.utils.upload_manager import UPLOAD_CONCURRENCY
 
 
 MAX_DIRECTORY_PAGES = 200
@@ -806,10 +807,10 @@ async def download_http_directory(
     if base_directory is None or base_directory.id is None:
         raise ValueError("The destination directory no longer exists")
 
-    try:
-        max_downloads = max(1, min(16, int(os.environ.get("STORELIMITLESS_HTTP_DIRECTORY_DOWNLOADS", "4"))))
-    except ValueError:
-        max_downloads = 4
+    # Keep one worker per shared whole-file transfer slot. Each worker releases
+    # its slot only after both downloading and uploading a file, then immediately
+    # takes the next entry from the queue.
+    max_downloads = UPLOAD_CONCURRENCY
 
     progress = Progress(listing.root_name, "Creating directories", 0)
     progress.ingestion_type = "http_directory"

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field
-from psycopg.types.json import Jsonb
+from backend.database.postgres_types import Jsonb
 
 from backend.database.connection import POOL
 from backend.database.redis_server import Redis

@@ -213,13 +213,10 @@ def _inspect_http_directory_sync(link: str) -> tuple[HttpDirectoryListing | None
         if not _is_same_origin(requested, page_url):
             raise OSError("The directory listing redirected to another host; refusing to crawl it")
         final_path = unquote(urlsplit(page_url).path)
-        if final_path.startswith(requested_path):
+        if final_path.startswith(requested_path) or final_path.rstrip("/") == requested_path.rstrip("/"):
             root_path = requested_path
-        elif final_path.endswith("/"):
-            root_path = final_path
         else:
-            # Some directory hosts redirect /folder/ to /folder/index.html.
-            root_path = final_path.rsplit("/", 1)[0].rstrip("/") + "/"
+            raise OSError("The directory listing redirected outside the submitted folder")
 
         root_name_source = requested_path.rstrip("/").rsplit("/", 1)[-1]
         root_name = safe_torrent_component(unquote(root_name_source) or (urlsplit(page_url).hostname or "HTTP directory"))
@@ -231,9 +228,13 @@ def _inspect_http_directory_sync(link: str) -> tuple[HttpDirectoryListing | None
         parser.feed(root_html)
         parser.close()
 
-        first_page_url = _directory_page_url(page_url) if final_path.endswith("/") else _directory_page_url(
-            urlunsplit((urlsplit(page_url).scheme, urlsplit(page_url).netloc, root_path, "", ""))
-        )
+        first_page_url = _directory_page_url(urlunsplit((
+            urlsplit(page_url).scheme,
+            urlsplit(page_url).netloc,
+            requested_parts.path,
+            requested_parts.query,
+            "",
+        )))
         pending_directories = [first_page_url]
         visited_pages: set[str] = set()
         entries: dict[tuple[str, ...], HttpDirectoryEntry] = {}
@@ -302,9 +303,23 @@ def _inspect_http_directory_sync(link: str) -> tuple[HttpDirectoryListing | None
                 child_final_url = _clean_http_url(child_response.url)
                 if not _is_same_origin(requested, child_final_url):
                     raise OSError("A nested directory redirected to another host; refusing to crawl it")
-                if not unquote(urlsplit(child_final_url).path).startswith(root_path):
+                child_requested_parts = urlsplit(directory_url)
+                child_requested_path = unquote(child_requested_parts.path)
+                child_final_path = unquote(urlsplit(child_final_url).path)
+                if not child_final_path.startswith(root_path):
                     raise OSError("A nested directory redirected outside the submitted folder")
-                child_page_url = _directory_page_url(child_final_url)
+                if not (
+                    child_final_path.startswith(child_requested_path)
+                    or child_final_path.rstrip("/") == child_requested_path.rstrip("/")
+                ):
+                    raise OSError("A nested directory redirected outside its own path")
+                child_page_url = _directory_page_url(urlunsplit((
+                    urlsplit(child_final_url).scheme,
+                    urlsplit(child_final_url).netloc,
+                    child_requested_parts.path,
+                    child_requested_parts.query,
+                    "",
+                )))
                 child_response.encoding = child_response.encoding or "utf-8"
                 child_html = _read_html(child_response)
             finally:

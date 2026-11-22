@@ -36,6 +36,8 @@ class MainActivity : Activity() {
     @Volatile private var folderPickerNext = false
     private var folderPickerRequest = false
     private var apiOrigin = DEFAULT_API_URL
+    private var appLoaded = false
+    private var showingConfigScreen = false
 
     private val fileChooserRequestCode = 4107
     private val folderChooserRequestCode = 4108
@@ -51,6 +53,11 @@ class MainActivity : Activity() {
         val savedConfig = EncryptedConfigStore.load(this)
         val configuredEndpoint = normalizeApiUrl(savedConfig?.optString("API_URL").orEmpty())
         if (configuredEndpoint == null) {
+            // Clear credentials left by the earlier embedded-server setup.
+            // Android now stores only the public API base URL.
+            if (savedConfig != null) {
+                EncryptedConfigStore.save(this, JSONObject().put("API_URL", DEFAULT_API_URL))
+            }
             showConfigScreen(JSONObject().put("API_URL", DEFAULT_API_URL))
         } else {
             apiOrigin = configuredEndpoint
@@ -186,6 +193,7 @@ class MainActivity : Activity() {
     }
 
     private fun showConfigScreen(existing: JSONObject?) {
+        showingConfigScreen = true
         val scroll = ScrollView(this)
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -270,6 +278,8 @@ class MainActivity : Activity() {
     }
 
     private fun launchApp() {
+        showingConfigScreen = false
+        appLoaded = true
         setContentView(webView)
         webView.loadUrl("$appOrigin/index.html")
     }
@@ -433,6 +443,12 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Android API")
     override fun onBackPressed() {
+        if (showingConfigScreen && appLoaded) {
+            showingConfigScreen = false
+            setContentView(webView)
+            return
+        }
+
         if (MobileTransferScheduler.hasActiveTransfers(this)) {
             moveTaskToBack(true)
             showMessage("Transfers are running in the background. Reopen StoreLimitless to monitor them.")

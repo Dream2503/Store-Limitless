@@ -7,7 +7,6 @@ import android.app.Service
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
-import android.util.Log
 
 /** Pre-Android 14 fallback for transfers started directly by the user. */
 class MobileTransferForegroundService : Service() {
@@ -32,14 +31,12 @@ class MobileTransferForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
-            else -> return START_STICKY
-        }
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -61,10 +58,8 @@ class MobileTransferForegroundService : Service() {
     }
 
     companion object {
-        private const val TAG = "StoreLimitlessTransferService"
         private const val CHANNEL_ID = "storelimitless-transfer"
         private const val NOTIFICATION_ID = 44023
         const val ACTION_START = "com.storelimitless.mobile.TRANSFER_START"
-        const val ACTION_STOP = "com.storelimitless.mobile.TRANSFER_STOP"
     }
 }

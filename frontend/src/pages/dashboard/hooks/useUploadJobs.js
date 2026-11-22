@@ -27,16 +27,19 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         // initiated transfer job / foreground service is active. begin/finish are
         // idempotent native state transitions, not per-file reference counts.
         let nativeTransferActive = false;
+        let nativeTransferStateKnown = false;
         const syncNativeTransferState = (active) => {
             const bridge = window.AndroidTransfers;
             if (!bridge) return;
             const next = Boolean(active);
-            if (next === nativeTransferActive) return;
-            nativeTransferActive = next;
+            if (next === nativeTransferActive && nativeTransferStateKnown) return;
             try {
                 if (next) bridge.beginTransfer();
                 else bridge.finishTransfer();
+                nativeTransferActive = next;
+                nativeTransferStateKnown = true;
             } catch (error) {
+                nativeTransferStateKnown = false;
                 console.warn("Could not update Android transfer lifecycle:", error);
             }
         };

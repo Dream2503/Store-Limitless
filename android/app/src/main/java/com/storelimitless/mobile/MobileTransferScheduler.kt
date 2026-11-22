@@ -42,7 +42,9 @@ internal object MobileTransferScheduler {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             app.getSystemService(JobScheduler::class.java)?.cancel(JOB_ID)
         } else {
-            startLegacyForegroundService(app, MobileTransferForegroundService.ACTION_STOP)
+            // Do not launch a foreground service just to stop it. Android may
+            // reject a background FGS start even though the desired action is stop.
+            app.stopService(Intent(app, MobileTransferForegroundService::class.java))
         }
     }
 

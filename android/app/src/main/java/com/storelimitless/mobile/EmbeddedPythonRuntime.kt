@@ -21,8 +21,16 @@ internal object EmbeddedPythonRuntime {
     @Synchronized
     fun start(context: Context): PyObject {
         val app = context.applicationContext
-        val config: JSONObject = EncryptedConfigStore.load(app)
-            ?: throw IllegalStateException("Configure the local PostgreSQL database and a storage provider first.")
+        val config: JSONObject = try {
+            app.assets.open("mobile-env.json").bufferedReader(Charsets.UTF_8).use { reader ->
+                JSONObject(reader.readText())
+            }
+        } catch (error: Exception) {
+            throw IllegalStateException(
+                "Android environment values were not bundled. Run 'python3 android/build_android.py' after configuring core/utils/env.py.",
+                error
+            )
+        }
 
         installFrontendAssets(app)
 

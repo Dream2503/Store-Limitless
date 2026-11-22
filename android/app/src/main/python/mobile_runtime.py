@@ -72,14 +72,14 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
     if not (frontend / "index.html").is_file():
         raise FileNotFoundError(f"Bundled frontend was not installed at {frontend}")
 
-    # All writable runtime state lives below Android/media/<package>.
-    # This includes Python caches, temporary files, transfers, provider
-    # sessions, SQLite-backed Redis state, application logs and backups.
-    python_home = app_data / "home"
-    cache_dir = app_data / "cache"
-    temp_dir = app_data / "tmp"
+    # Mirror the desktop layout: transfer owns all temporary/cache data,
+    # while logs and Telegram session files stay directly under app_data.
+    # Dot-prefixed support directories keep the shared folder uncluttered.
     transfer_dir = app_data / "transfer"
-    for directory in (app_data, logs_path, python_home, cache_dir, temp_dir, transfer_dir):
+    python_home = transfer_dir / ".home"
+    cache_dir = transfer_dir / ".cache"
+    temp_dir = transfer_dir / ".tmp"
+    for directory in (app_data, logs_path, transfer_dir, python_home, cache_dir, temp_dir):
         directory.mkdir(parents=True, exist_ok=True)
 
     values = {

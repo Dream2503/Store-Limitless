@@ -75,6 +75,90 @@ class _AnchorParser(HTMLParser):
             self._text = []
 
 
+class _BhadooRowsParser(HTMLParser):
+    """Extract filenames, sizes and signed download links from rendered Bhadoo file rows."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rows: list[dict[str, object]] = []
+        self._row: dict[str, object] | None = None
+        self._row_div_depth = 0
+        self._anchor: dict[str, object] | None = None
+        self._badge_text: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = {key.lower(): value or "" for key, value in attrs}
+        if tag.lower() == "div":
+            classes = set(str(attributes.get("class") or "").split())
+            if self._row is None and "list-group-item" in classes:
+                self._row = {"name": "", "file_href": "", "download_url": "", "size_text": ""}
+                self._row_div_depth = 1
+            elif self._row is not None:
+                self._row_div_depth += 1
+
+        if self._row is None:
+            return
+
+        if tag.lower() == "input":
+            value = str(attributes.get("value") or "").strip()
+            if value and not self._row.get("download_url"):
+                self._row["download_url"] = value
+        elif tag.lower() == "a":
+            href = str(attributes.get("href") or "").strip()
+            classes = set(str(attributes.get("class") or "").split())
+            self._anchor = {"href": href, "is_name": "countitems" in classes, "text": []}
+            if href and "download.aspx" in urlsplit(href).path.lower():
+                self._row["download_url"] = href
+            elif href and ("?a=view" in href or href.rstrip("/").endswith("/")):
+                self._row["file_href"] = href
+        elif tag.lower() == "span" and "badge" in set(str(attributes.get("class") or "").split()):
+            self._badge_text = []
+
+    def handle_data(self, data: str) -> None:
+        if self._anchor is not None and data.strip():
+            cast_text = self._anchor.get("text")
+            if isinstance(cast_text, list):
+                cast_text.append(data.strip())
+        if self._badge_text is not None and data.strip():
+            self._badge_text.append(data.strip())
+
+    def handle_endtag(self, tag: str) -> None:
+        lowered = tag.lower()
+        if lowered == "a" and self._anchor is not None:
+            text = " ".join(str(part) for part in self._anchor.get("text", []) if str(part))
+            if self._anchor.get("is_name") and text and self._row is not None:
+                self._row["name"] = text
+            elif self._row is not None and self._anchor.get("href") and not self._row.get("file_href"):
+                self._row["file_href"] = str(self._anchor.get("href") or "")
+            self._anchor = None
+        elif lowered == "span" and self._badge_text is not None:
+            if self._row is not None:
+                self._row["size_text"] = " ".join(self._badge_text)
+            self._badge_text = None
+        elif lowered == "div" and self._row is not None:
+            self._row_div_depth -= 1
+            if self._row_div_depth <= 0:
+                self.rows.append(self._row)
+                self._row = None
+                self._row_div_depth = 0
+                self._anchor = None
+                self._badge_text = None
+
+
+def _parse_listing_size(value: object) -> int:
+    """Convert visible directory-listing sizes such as 239.55 MB into bytes."""
+
+    match = re.search(r"([0-9]+(?:[.,][0-9]+)?)\s*(bytes?|[kmgtpe]?i?b)\b", str(value or ""), re.IGNORECASE)
+    if match is None:
+        return 0
+    try:
+        amount = float(match.group(1).replace(",", "."))
+    except ValueError:
+        return 0
+    unit = match.group(2).casefold()
+    powers = {"byte": 0, "bytes": 0, "b": 0, "kb": 1, "kib": 1, "mb": 2, "mib": 2, "gb": 3, "gib": 3, "tb": 4, "tib": 4, "pb": 5, "pib": 5, "eb": 6, "eib": 6}
+    return max(0, int(amount * (1000 ** powers.get(unit, 0))))
+
 def _is_same_origin(left: str, right: str) -> bool:
     """Compare scheme, hostname, and effective port for two HTTP URLs."""
 
@@ -337,6 +421,112 @@ def _bhadoo_list_page(session: Session, page_url: str, page_index: int, page_tok
     next_token = payload.get("nextPageToken") or data.get("nextPageToken")
     return files, str(next_token) if next_token else None
 
+
+def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
+    """Try the rendered directory HTML first, using its real signed download links."""
+
+    requested = _clean_http_url(link)
+    requested_parts = urlsplit(requested)
+    root_path = unquote(requested_parts.path)
+    if not re.match(r"^/\d+:/", root_path) or not root_path.endswith("/"):
+        raise ValueError("Not a Bhadoo GDIndex folder URL")
+    root_name = safe_torrent_component(root_path.rstrip("/").rsplit("/", 1)[-1] or "Google Drive")
+    root_prefix = root_path if root_path.endswith("/") else f"{root_path}/"
+    session = Session()
+    session.headers.update(REQUEST_HEADERS)
+    try:
+        pending: list[tuple[str, tuple[str, ...]]] = [(requested, ())]
+        visited: set[str] = set()
+        entries: dict[tuple[str, ...], HttpDirectoryEntry] = {}
+        pages_scanned = 0
+
+        while pending:
+            page_url, parent_parts = pending.pop(0)
+            page_key = urlunsplit((urlsplit(page_url).scheme, urlsplit(page_url).netloc, unquote(urlsplit(page_url).path), "", ""))
+            if page_key in visited:
+                continue
+            visited.add(page_key)
+            if pages_scanned >= MAX_DIRECTORY_PAGES:
+                raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_PAGES} HTML listing pages")
+
+            response = session.get(
+                page_url,
+                stream=True,
+                allow_redirects=True,
+                headers={"Referer": page_url},
+                timeout=(30, 60),
+            )
+            try:
+                response.raise_for_status()
+                final_url = _clean_http_url(response.url)
+                if not _is_same_origin(requested, final_url):
+                    raise OSError("The Bhadoo listing redirected to another host; refusing to crawl it")
+                final_path = unquote(urlsplit(final_url).path)
+                if not final_path.startswith(root_prefix):
+                    raise OSError("The Bhadoo listing redirected outside the submitted folder")
+                response.encoding = response.encoding or "utf-8"
+                html_text = _read_html(response)
+            finally:
+                response.close()
+
+            parser = _BhadooRowsParser()
+            parser.feed(html_text)
+            parser.close()
+            pages_scanned += 1
+
+            for row in parser.rows:
+                raw_name = str(row.get("name") or "").strip()
+                raw_href = str(row.get("file_href") or "").strip()
+                raw_download = str(row.get("download_url") or "").strip()
+                if not raw_name and raw_href:
+                    raw_name = unquote(urlsplit(urljoin(page_url, raw_href)).path.rstrip("/").rsplit("/", 1)[-1])
+                if not raw_name or raw_name in {".", ".."}:
+                    continue
+                is_directory = bool(raw_href) and urlsplit(urljoin(page_url, raw_href)).path.endswith("/") and not raw_download
+                try:
+                    safe_name = safe_torrent_component(raw_name)
+                except ValueError:
+                    continue
+                relative_parts = (*parent_parts, safe_name)
+
+                if is_directory:
+                    child_url = _clean_http_url(urljoin(page_url, raw_href))
+                    child_path = unquote(urlsplit(child_url).path)
+                    if not _is_same_origin(requested, child_url) or not child_path.startswith(root_prefix):
+                        continue
+                    pending.append((_directory_page_url(child_url), relative_parts))
+                    continue
+
+                if not raw_download:
+                    continue
+                download_url = _clean_http_url(urljoin(page_url, raw_download))
+                if not _is_same_origin(requested, download_url):
+                    continue
+                if "download.aspx" not in urlsplit(download_url).path.casefold():
+                    continue
+                entries.setdefault(
+                    relative_parts,
+                    HttpDirectoryEntry(
+                        download_url,
+                        relative_parts,
+                        _parse_listing_size(row.get("size_text")),
+                        None,
+                        page_url,
+                    ),
+                )
+                if len(entries) > MAX_DIRECTORY_FILES:
+                    raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_FILES} files")
+
+        # Some Bhadoo workers return only the JavaScript shell on a backend GET;
+        # their client then fills #list asynchronously. Use the native listing API
+        # only in that case, rather than making it the first choice.
+        if not entries:
+            return _inspect_bhadoo_directory_sync(link)
+
+        ordered_entries = tuple(sorted(entries.values(), key=lambda entry: (entry.relative_parts, entry.url)))
+        return HttpDirectoryListing(root_name=root_name, entries=ordered_entries)
+    finally:
+        session.close()
 
 def _inspect_bhadoo_directory_sync(link: str) -> HttpDirectoryListing:
     """Recursively enumerate a Bhadoo GDIndex folder using its native listing API."""
@@ -607,12 +797,16 @@ async def inspect_http_directory(link: str) -> tuple[HttpDirectoryListing | None
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.path.endswith("/"):
         return None, None
     if re.match(r"^/\d+:/", unquote(parsed.path)):
-        listing = await to_thread(_inspect_bhadoo_directory_sync, link)
+        listing = await to_thread(_inspect_bhadoo_html_directory_sync, link)
         return listing, None
     return await to_thread(_inspect_http_directory_sync, link)
 
 
-async def download_http_directory(file: File, listing: HttpDirectoryListing) -> AsyncGenerator[Progress]:
+async def download_http_directory(
+        file: File,
+        listing: HttpDirectoryListing,
+        selected_files: set[int] | None = None,
+) -> AsyncGenerator[Progress]:
     """Download every indexed file and store it beneath a new directory in StoreLimitless."""
 
     data_center = DataCenter(file.data_center)
@@ -638,7 +832,15 @@ async def download_http_directory(file: File, listing: HttpDirectoryListing) -> 
     work_queue: Queue[tuple[int, HttpDirectoryEntry, Directory, JsonObject] | None] = Queue()
     workers: list[Task[None]] = []
 
-    for index, entry in enumerate(listing.entries):
+    selected_entries = [
+        (index, entry)
+        for index, entry in enumerate(listing.entries)
+        if selected_files is None or index in selected_files
+    ]
+    if selected_files is not None and (not selected_files or len(selected_entries) != len(selected_files)):
+        raise ValueError("The selected HTTP directory file indexes are invalid or no longer available")
+
+    for index, entry in selected_entries:
         parent_parts = entry.relative_parts[:-1]
         target_directory = directory_cache.get(parent_parts)
         if target_directory is None:
@@ -652,6 +854,7 @@ async def download_http_directory(file: File, listing: HttpDirectoryListing) -> 
         relative_path = "/".join((listing.root_name, *entry.relative_parts))
         item: JsonObject = {
             "file_index": index,
+            "torrent_index": 0,
             "name": relative_path,
             "path": relative_path,
             "size": entry.size,

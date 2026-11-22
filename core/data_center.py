@@ -120,8 +120,16 @@ class DataCenter:
         await restore_cache_index(DataCenter.CACHE_DIR, DataCenter.CACHE_LIMIT)
 
     @staticmethod
-    async def upload(chunk: bytes, filename: str, progress: Progress) -> str:
-        """Upload one chunk; concrete storage providers must implement this operation."""
+    async def upload(
+            chunk: bytes,
+            filename: str,
+            progress: Progress,
+    ) -> str | tuple[str, str | None]:
+        """Upload a chunk and return its message reference, optionally with a CDN URL.
+
+        Message-only providers return a string. CDN-backed providers return a
+        (message_reference, cdn_url) pair from the same upload operation.
+        """
 
         raise NotImplementedError("DataCenter subclasses must implement upload().")
 

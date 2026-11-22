@@ -28,29 +28,39 @@ Instead, `mobile_runtime.py` starts the API and bundled static frontend
 directly on loopback, initializes the SQLite state adapter, and keeps their
 lifecycle in the Android app process.
 
-## First-run configuration
+## Android startup configuration
 
-On first launch, enter the same backend configuration values used by your
-StoreLimitless LOCAL installation:
+The Android app does not show an environment setup screen. On launch it reads
+the configuration asset bundled into the APK and immediately starts the
+embedded FastAPI server and React frontend.
 
-- **PostgreSQL connection URL** (`DATABASE_URL`), for example a Supabase
-  PostgreSQL connection string with TLS enabled.
-- **JWT signing secret** (`SECRET_KEY`), at least 32 characters.
-- At least one complete storage provider:
-  - Discord bot token and file-dump channel ID; or
-  - Telegram API ID, API hash, bot token, and file-dump chat/channel ID.
+The local build script reads these values from `core/utils/env.py`:
 
-Google API key, Telegram user session string, and proxy token are optional.
+- `DATABASE_URL`
+- `SECRET_KEY`
+- `GOOGLE_API_KEY`
+- `DISCORD_TOKEN` and `DISCORD_FILE_DUMP_ID`
+- `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_TOKEN`, and
+  `TELEGRAM_FILE_DUMP_ID`
+- `TELEGRAM_USER_SESSION_STRING`
+- `STORELIMITLESS_PROXY_TOKEN`
 
-The values are encrypted at rest with AES-GCM using an Android Keystore key.
-They are decrypted only when the embedded Python server starts. The app
-connects directly from the phone to the configured PostgreSQL database and
-Discord/Telegram provider. The APK does not contain your personal server
-credentials.
+Values must be literal Python assignments, for example
+`DATABASE_URL: str = "postgresql://..."` or
+`DISCORD_FILE_DUMP_ID: int = 123456789`. The build script parses the Python
+syntax without executing the file. Dynamic expressions such as
+`os.environ.get(...)` are not extracted.
 
-You can change these values later using **Local server settings** in the
-dashboard sidebar. Saving new settings restarts the app process so all Python
-modules are re-imported with the updated environment.
+At least `DATABASE_URL`, a `SECRET_KEY` of 32 or more characters, and one
+complete storage provider (Discord or Telegram) are required. Google API key,
+Telegram user session, and proxy token are optional.
+
+**Security warning:** the generated `mobile-env.json` is packaged inside the
+APK. APK contents can be extracted, so all credentials in `core/utils/env.py`
+become recoverable by anyone who obtains the APK. This is intended only for
+your private testing builds. Do not publish or share these APKs. Keep the
+credential-bearing local `env.py` out of commits and back it up before pulling
+changes that touch that file.
 
 ## Android-specific backend adaptations
 
@@ -90,44 +100,52 @@ service has an Android implementation yet:
 
 ## Build prerequisites
 
-Install:
+Install these tools on your build computer:
 
-1. Android Studio with Android SDK Platform 36 and Build Tools 36.
-2. JDK 17.
-3. Gradle 8.13 (or open the project in Android Studio and use its Gradle
-   integration).
-4. Node.js 22.13 or newer and npm.
+1. JDK 17.
+2. Android Studio / Android SDK Platform 36 and Build Tools 36.
+3. Gradle 8.13.
+4. Python 3.10 or newer.
+5. Node.js 22.13 or newer and npm.
 
-Chaquopy embeds Python 3.12 and installs the Android-specific package list from
-`android/requirements-mobile.txt`. Python does not need to be installed
-separately on the build machine.
+Set `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) to your Android SDK directory,
+and ensure the SDK's `platform-tools` directory is on `PATH` if you want to
+install the APK with `adb`.
 
-## Build a debug APK
+## Build the Android release APK locally
 
-Open the `android/` directory in Android Studio and run
-`app > Tasks > build > assembleDebug`.
-
-Or from the `android/` directory:
+Run these commands from the repository root on Ubuntu/Linux:
 
 ```bash
-gradle --no-daemon assembleDebug
+git checkout mobile-development
+git pull origin mobile-development
+python3 android/build_android.py
 ```
 
-The APK is written to:
+The script reads the literal values from `core/utils/env.py`, validates the
+database and storage-provider settings, generates the private build-only
+`mobile-env.json` asset under `android/app/build/`, invokes Gradle's
+`assembleRelease` task, and copies the installable APK to:
 
 ```text
-app/build/outputs/apk/debug/app-debug.apk
+release/android/StoreLimitless.apk
 ```
 
-## GitHub Actions build
+Install it on a connected Android device with:
 
-The **Build StoreLimitless Android APK** workflow runs for changes to the
-Android, backend, core, frontend, or workflow sources. It can also be started
-manually from the Actions tab on the `mobile-development` branch.
+```bash
+adb devices
+adb install -r release/android/StoreLimitless.apk
+```
 
-The workflow tests the SQLite state adapter, builds the Vite frontend,
-assembles the standalone debug APK, and uploads
-`storelimitless-android-debug` as an artifact.
+To rebuild after changing any values in `core/utils/env.py`, run
+`python3 android/build_android.py` again. The release variant is signed with
+the standard local debug key for personal testing. Use your own private
+keystore before distributing it to anyone else.
+
+Do not build by invoking `gradle assembleRelease` directly: use the Python
+script so the configuration asset is generated first and the APK is copied
+into `release/android/`.
 
 ## Startup diagnostics
 
@@ -135,9 +153,3 @@ The app writes the Python bootstrap traceback to
 `files/mobile-startup.log` in its application-private storage. Runtime logs
 are written to `files/logs.log`. Use Android Studio's Logcat and Device File
 Explorer to inspect them when the local servers fail to start.
-
-## Automated build validation
-
-The standalone Android build workflow runs on pushes, pull requests targeting
-`mobile-development`, and manual workflow dispatches. It compiles the Python
-backend, tests the SQLite and PostgreSQL adapters, and assembles the APK.

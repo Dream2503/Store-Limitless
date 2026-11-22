@@ -76,6 +76,7 @@ class MainActivity : Activity() {
         }
 
         webView.addJavascriptInterface(NativeTransfersBridge(), "AndroidTransfers")
+        webView.addJavascriptInterface(NativeAuthBridge(), "AndroidAuth")
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
@@ -542,6 +543,37 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Keep the signed-in token in app-private storage as a durable fallback for WebView
+     * DOM storage. SharedPreferences survives Activity/process restarts and APK updates.
+     */
+    private inner class NativeAuthBridge {
+        @JavascriptInterface
+        fun getSavedToken(): String {
+            return getSharedPreferences(AUTH_PREFERENCES, MODE_PRIVATE)
+                .getString(AUTH_TOKEN_KEY, "")
+                .orEmpty()
+        }
+
+        @JavascriptInterface
+        fun saveToken(token: String) {
+            if (token.isBlank() || token.length > MAX_AUTH_TOKEN_LENGTH) return
+            val saved = getSharedPreferences(AUTH_PREFERENCES, MODE_PRIVATE)
+                .edit()
+                .putString(AUTH_TOKEN_KEY, token)
+                .commit()
+            if (!saved) Log.e(TAG, "Could not persist the Android login session.")
+        }
+
+        @JavascriptInterface
+        fun clearToken() {
+            getSharedPreferences(AUTH_PREFERENCES, MODE_PRIVATE)
+                .edit()
+                .remove(AUTH_TOKEN_KEY)
+                .commit()
+        }
+    }
+
     private inner class NativeTransfersBridge {
         @JavascriptInterface
         fun beginTransfer() {
@@ -604,6 +636,7 @@ class MainActivity : Activity() {
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.removeJavascriptInterface("AndroidTransfers")
+            webView.removeJavascriptInterface("AndroidAuth")
             webView.destroy()
         }
         // Do not stop Python here. Android transfer jobs/services own the
@@ -613,6 +646,9 @@ class MainActivity : Activity() {
 
     companion object {
         private const val TAG = "StoreLimitlessMobile"
+        private const val AUTH_PREFERENCES = "storelimitless_auth"
+        private const val AUTH_TOKEN_KEY = "access_token"
+        private const val MAX_AUTH_TOKEN_LENGTH = 8_192
         private const val MAX_FOLDER_FILES = 5_000
         private const val NOTIFICATION_PERMISSION_REQUEST = 4109
         private const val COLOR_PAGE = 0xFF0B0E0C.toInt()

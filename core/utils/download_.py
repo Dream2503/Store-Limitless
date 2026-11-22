@@ -185,6 +185,12 @@ async def download_unprocessed_link(
                 output.touch()
                 download_task = create_task(to_thread(download_google_drive_file, link, output))
             else:
+                # Distinguish connection setup from both queue waiting and active
+                # byte transfer. This avoids displaying 0 B/s as if bytes were moving.
+                progress.message = "Connecting to source"
+                progress.download_active = False
+                yield progress
+
                 # Open the response only after this file owns a transfer slot. This
                 # prevents remote hosts from sending bytes for files whose progress
                 # cannot yet be sampled by upload_growing_file().

@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState} from "react";
+import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {Link, useNavigate, useParams, useSearchParams} from "react-router-dom";
 import {API_URL} from "../api.js";
 import {ThemeToggle} from "../ThemeContext.jsx";
@@ -148,8 +148,8 @@ export default function PublicFolder() {
         return () => controller.abort();
     }, [shareId]);
 
-    const allFolders = Array.isArray(manifest?.folders) ? manifest.folders : [];
-    const allFiles = Array.isArray(manifest?.files) ? manifest.files : [];
+    const allFolders = useMemo(() => Array.isArray(manifest?.folders) ? manifest.folders : [], [manifest?.folders]);
+    const allFiles = useMemo(() => Array.isArray(manifest?.files) ? manifest.files : [], [manifest?.files]);
     const rootFolderName = manifest?.folder?.name || "Shared folder";
     const requestedPath = searchParams.get("path") || "";
 
@@ -417,15 +417,15 @@ export default function PublicFolder() {
         setDetailsItem(item);
     };
 
-    const scrollToItem = (item) => {
+    const scrollToItem = useCallback((item) => {
         const node = selectionSurfaceRef.current
             ? Array.from(selectionSurfaceRef.current.querySelectorAll("[data-selection-id]"))
                 .find((element) => element.getAttribute("data-selection-id") === item.key)
             : null;
         node?.scrollIntoView({block: "nearest", inline: "nearest", behavior: "auto"});
-    };
+    }, []);
 
-    const selectKeyboardItem = (item, extendRange = false) => {
+    const selectKeyboardItem = useCallback((item, extendRange = false) => {
         if (!item) return;
         if (extendRange) {
             const anchorIndex = selectableItems.findIndex((candidate) => candidate.key === selectionAnchorRef.current);
@@ -445,7 +445,7 @@ export default function PublicFolder() {
             selectionAnchorRef.current = item.key;
         }
         scrollToItem(item);
-    };
+    }, [scrollToItem, selectableItems]);
 
     useEffect(() => {
         const handleMouseDown = (event) => {
@@ -682,7 +682,7 @@ export default function PublicFolder() {
 
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [contextMenu, currentPath, detailsItem, navigateUp, normalizedQuery, openDetails, openItem, scrollToItem, selectableItems, selectedItems]);
+    }, [contextMenu, currentPath, detailsItem, navigateUp, normalizedQuery, openDetails, openItem, scrollToItem, selectKeyboardItem, selectableItems, selectedItems]);
 
     const handleKeyboardContextMenu = (event, item) => {
         event.preventDefault();

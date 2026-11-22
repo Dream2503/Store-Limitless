@@ -68,8 +68,8 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.12"
-        // Match the host interpreter to the app runtime. build-android.sh
-        // installs this interpreter and exports its absolute path.
+        // Match the host interpreter to the app runtime. The unified build.sh
+        // orchestrator invokes the internal Android builder which installs it.
         buildPython(System.getenv("CHAQUOPY_BUILD_PYTHON") ?: "python3.12")
         pip {
             // pyaes is pure Python but Chaquopy's binary-only package index

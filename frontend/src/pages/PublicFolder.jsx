@@ -277,18 +277,11 @@ export default function PublicFolder() {
                                         </a>
                                     </div>
                                 </div>
-                            )) : (
-                                <div className="px-4 py-14 text-center text-sm text-[#91a396]">
-                                    {isSearching
-                                        ? "No matching files or folders."
-                                        : "This folder does not contain any active files."}
-                                </div>
-                            )}
-                            {!visibleFolders.length && !visibleFiles.length && (
+                            )) : !visibleFolders.length ? (
                                 <div className="px-4 py-14 text-center text-sm text-[#91a396]">
                                     {isSearching ? "No matching files or folders." : "This folder is empty."}
                                 </div>
-                            )}
+                            ) : null}
                         </section>
                         <p className="mt-4 text-center text-[11px] text-[#718477]">Shared publicly by StoreLimitless · Viewing only</p>
                     </>

@@ -470,7 +470,10 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 // If the batch-item route lost a race, fall back to cancelling the
                 // active child directly. File-child terminal reconciliation keeps the
                 // parent browser queue alive and advances it after this child stops.
-                const childId = String(transfer?.activeJobId || "");
+                const currentBatch = uploadJobs.find((job) => job.jobId === jobId);
+                const childId = Number(currentBatch?.currentIndex || 0) === itemIndex
+                    ? String(transfer?.activeJobId || "")
+                    : "";
                 if (childId) {
                     try {
                         const fallback = await fetch(`${API_URL}/auth/upload-jobs/${encodeURIComponent(childId)}/cancel`, {

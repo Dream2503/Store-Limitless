@@ -686,8 +686,6 @@ function describeJob(job) {
     const items = Array.isArray(job.items) ? job.items : [];
     const torrents = Array.isArray(job.torrentFiles) ? job.torrentFiles : [];
     const itemCount = Number(job.totalItems) || items.length || 0;
-    const downloadedCount = items.filter(isItemDownloadComplete).length;
-    const finished = items.filter((item) => item?.status === "completed").length;
     const singleItem = itemCount === 1 ? items[0] : null;
     const rawItemName = String(singleItem?.name || "");
     const rawCurrentName = String(job.currentName || "");

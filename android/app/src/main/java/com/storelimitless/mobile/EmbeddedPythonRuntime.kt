@@ -53,6 +53,11 @@ internal object EmbeddedPythonRuntime {
             "StoreLimitless storage is not writable: ${storageRoot.absolutePath}."
         }
 
+        // Older Android builds used a file-based flock lock for logging.
+        // The Android runtime now uses an in-process lock, so remove that
+        // obsolete zero-byte lock file from the visible data directory.
+        File(storageRoot, "logs.lock").delete()
+
         val transferDirectory = File(storageRoot, "transfer")
         check(transferDirectory.mkdirs() || transferDirectory.isDirectory) {
             "Could not create StoreLimitless transfer directory."

@@ -58,6 +58,10 @@ if redis.call('EXISTS', KEYS[3]) == 0 then
     return -2
 end
 if head[1] ~= ARGV[1] then return 0 end
+-- Drop leases whose owner stopped renewing. Otherwise a crashed worker can
+-- occupy a slot forever and make the queue run below its configured concurrency.
+local expired_before = tonumber(ARGV[2]) - tonumber(ARGV[5])
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', expired_before)
 local active = redis.call('ZCARD', KEYS[2])
 if active >= tonumber(ARGV[3]) then return 0 end
 redis.call('ZADD', KEYS[2], tonumber(ARGV[2]), ARGV[1])
@@ -205,6 +209,7 @@ async def ingestion_upload_slot(ticket: IngestionUploadTicket) -> AsyncIterator[
                 int(__import__("time").time() * 1000),
                 UPLOAD_CONCURRENCY,
                 _PREFIX,
+                _LEASE_TTL_MS,
             ))
             if result == 1:
                 acquired = True

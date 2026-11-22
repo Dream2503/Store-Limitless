@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState} from "react";
+import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
 import MoveModal from "./dashboard/components/MoveModal.jsx";
 import UploadPage from "./dashboard/components/UploadModal.jsx";
@@ -245,7 +245,7 @@ export default function DashboardPage({active = true} = {}) {
      * @param {string | null} [anchor]
      * @returns {void}
      */
-    const saveCurrentSelectionSnapshot = (keys = Array.from(selectedItems), anchor = selectionAnchorRef.current) => {
+    const saveCurrentSelectionSnapshot = useCallback((keys = Array.from(selectedItems), anchor = selectionAnchorRef.current) => {
         const snapshots = selectionSnapshotsByViewRef.current || (selectionSnapshotsByViewRef.current = {});
         snapshots[currentSelectionViewKey] = {
             pathname: location.pathname, activeTab, searchQuery, keys: Array.from(keys), anchor, savedAt: Date.now(),
@@ -259,7 +259,7 @@ export default function DashboardPage({active = true} = {}) {
         } catch (error) {
             console.warn("Could not preserve directory selection:", error);
         }
-    };
+    }, [selectedItems, currentSelectionViewKey, location.pathname, activeTab, searchQuery]);
     if (!selectionRestoreRef.current.checked) {
         selectionRestoreRef.current.checked = true;
         try {
@@ -282,7 +282,7 @@ export default function DashboardPage({active = true} = {}) {
      * @param {FileEntry} file
      * @returns {void}
      */
-    const handleFileClick = (file) => {
+    const handleFileClick = useCallback((file) => {
         saveCurrentSelectionSnapshot();
         // Save the current selection before the dashboard unmounts for the viewer.
         // Backspace, Escape, and browser Back then restore the same selection.
@@ -326,7 +326,7 @@ export default function DashboardPage({active = true} = {}) {
         navigate(`/view/${encodeURIComponent(String(file.id))}`, {
             state: fileNavigation ? {fileNavigation} : null,
         });
-    };
+    }, [saveCurrentSelectionSnapshot, location.pathname, activeTab, searchQuery, selectedItems, currentFolder, files, navigate]);
 
 
     useEffect(() => {
@@ -646,7 +646,7 @@ export default function DashboardPage({active = true} = {}) {
      * @param {string} endpoint
      * @returns {Promise<void>}
      */
-    const requestSelectionDelete = async (endpoint) => {
+    const requestSelectionDelete = useCallback(async (endpoint) => {
         const token = getToken();
         if (!token) {
             navigate("/");
@@ -667,13 +667,13 @@ export default function DashboardPage({active = true} = {}) {
             }
             throw new Error(message);
         }
-    };
+    }, [navigate]);
 
     /**
      * Execute the currently confirmed bulk action.
      * @returns {Promise<void>}
      */
-    const executeBulkAction = async () => {
+    const executeBulkAction = useCallback(async () => {
         if (!confirmAction || bulkActionLoading) return;
 
         const items = confirmAction.items;
@@ -749,7 +749,7 @@ export default function DashboardPage({active = true} = {}) {
             setPageError(error.message || "The background operation failed.");
             void fetchFiles();
         });
-    };
+    }, [confirmAction, bulkActionLoading, activeTab, requestSelectionDelete, fetchFiles]);
 
     /**
      * Clear the access token and navigate to the authentication page.
@@ -767,13 +767,13 @@ export default function DashboardPage({active = true} = {}) {
      * @param {string} folderPath
      * @returns {void}
      */
-    const openFolder = (folderPath) => {
+    const openFolder = useCallback((folderPath) => {
         // Save the current directory's selection before changing the route. When
         // browser Back/Backspace returns here, restore the same selected items.
         saveCurrentSelectionSnapshot();
         navigate(folderPathToRoute(folderPath));
         setSearchQuery("");
-    };
+    }, [saveCurrentSelectionSnapshot, navigate]);
 
     /**
      * Switch between dashboard tabs and reset the folder search.
@@ -1582,10 +1582,10 @@ export default function DashboardPage({active = true} = {}) {
      * @param {SelectableItem} item
      * @returns {void}
      */
-    const openSelectedItem = (item) => {
+    const openSelectedItem = useCallback((item) => {
         if (!item || activeTab === "trash") return;
         if (item.type === "folder") openFolder(item.path); else handleFileClick(item.object);
-    };
+    }, [activeTab, openFolder, handleFileClick]);
 
     /**
      * Rename a file or folder and synchronize affected dashboard paths.
@@ -1644,14 +1644,14 @@ export default function DashboardPage({active = true} = {}) {
      * @param {SelectableItem} item
      * @returns {void}
      */
-    const openRenameDialog = (item) => {
+    const openRenameDialog = useCallback((item) => {
         // Keep selection and the range-selection anchor intact when the dialog
         // is cancelled. The selected item remains selected after a successful rename too.
         renameSelectionSnapshotRef.current = {
             keys: Array.from(selectedItems), anchor: selectionAnchorRef.current,
         };
         setRenameTarget(item);
-    };
+    }, [selectedItems]);
 
     /**
      * Close rename UI and restore the selection snapshot.
@@ -1672,7 +1672,7 @@ export default function DashboardPage({active = true} = {}) {
      * @param {string} mode
      * @returns {void}
      */
-    const requestBulkConfirmation = (mode) => {
+    const requestBulkConfirmation = useCallback((mode) => {
         const items = selectableItems.filter((item) => selectedItems.has(item.key));
         if (!items.length) return;
         setBulkActionError("");
@@ -1681,19 +1681,19 @@ export default function DashboardPage({active = true} = {}) {
             mode, items, // Keep the exact pre-dialog selection so Escape/Cancel restores it.
             selectionSnapshot: Array.from(selectedItems), selectionAnchor: selectionAnchorRef.current,
         });
-    };
+    }, [selectableItems, selectedItems]);
 
     /**
      * Cancel a pending bulk action and restore its prior selection.
      * @returns {void}
      */
-    const cancelBulkConfirmation = () => {
+    const cancelBulkConfirmation = useCallback(() => {
         if (!confirmAction || bulkActionLoading) return;
         setSelectedItems(new Set(confirmAction.selectionSnapshot ?? confirmAction.items.map((item) => item.key)));
         selectionAnchorRef.current = confirmAction.selectionAnchor ?? confirmAction.items[0]?.key ?? null;
         setConfirmAction(null);
         setBulkActionError("");
-    };
+    }, [confirmAction, bulkActionLoading]);
 
     useEffect(() => {
         if (!confirmAction) return undefined;

@@ -6,6 +6,7 @@ each DataCenter implementation.
 """
 
 from core.utils.ingestion_queue import (
+    UPLOAD_CONCURRENCY,
     IngestionUploadTicket,
     cancel_ingestion_upload,
     enqueue_ingestion_upload,
@@ -13,6 +14,7 @@ from core.utils.ingestion_queue import (
 )
 
 __all__ = [
+    "UPLOAD_CONCURRENCY",
     "IngestionUploadTicket",
     "cancel_ingestion_upload",
     "enqueue_ingestion_upload",

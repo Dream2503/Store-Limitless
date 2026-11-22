@@ -447,6 +447,7 @@ class Redis:
                         "path": str(value.path),
                         "modified_at": value.modified_at,
                         "deleted_at": value.deleted_at,
+                        "public_slug": value.public_slug,
                         "username": value.username,
                     },
                     default=str,

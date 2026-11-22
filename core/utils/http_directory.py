@@ -13,7 +13,7 @@ import json
 import os
 import re
 from time import monotonic
-from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 from requests import Response, Session, get
 
@@ -263,17 +263,21 @@ def _bhadoo_list_page(session: Session, page_url: str, page_index: int, page_tok
     origin = f"{parsed.scheme}://{parsed.netloc}"
     headers = {
         **REQUEST_HEADERS,
+        "Accept": "*/*",
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         "Referer": page_url,
         "Origin": origin,
         "X-Requested-With": "XMLHttpRequest",
     }
+    # Match jQuery's $.post form encoding exactly, including its empty values for null fields.
+    form_body = urlencode({
+        "password": "",
+        "page_token": page_token or "",
+        "page_index": page_index,
+    })
     response = session.post(
         page_url,
-        data={
-            "password": "",
-            "page_token": page_token or "",
-            "page_index": str(page_index),
-        },
+        data=form_body,
         headers=headers,
         timeout=(30, 60),
     )
@@ -283,7 +287,12 @@ def _bhadoo_list_page(session: Session, page_url: str, page_index: int, page_tok
                 "The Bhadoo directory rejected the listing request. It may require a password, "
                 "Basic Authentication, or browser-only access."
             )
-        response.raise_for_status()
+        if not response.ok:
+            detail = " ".join((response.text or "").split())[:800]
+            raise OSError(
+                f"Bhadoo listing endpoint returned HTTP {response.status_code} "
+                f"for {urlsplit(page_url).path!r}: {detail or response.reason or 'no response body'}"
+            )
         payload = _decode_bhadoo_response(response.text)
     finally:
         response.close()

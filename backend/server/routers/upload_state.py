@@ -1255,10 +1255,18 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                 for item in items:
                     item_size = max(0, int(item.get("size") or item.get("total") or 0))
                     item_status = str(item.get("status") or "queued")
-                    if item_status in {"waiting_upload", "uploading", "completed", "downloaded"}:
+                    download_complete = item.get("download_complete")
+                    is_download_complete = download_complete is True or (
+                        download_complete is None
+                        and item_status in {"waiting_upload", "uploading", "completed", "downloaded"}
+                    )
+                    if is_download_complete:
                         downloaded_bytes += item_size
-                    elif item_status == "downloading":
-                        downloaded_bytes += min(item_size, max(0, int(item.get("download_transfer", item.get("transfer", 0)) or 0)))
+                    elif item_status in {"downloading", "uploading"}:
+                        downloaded_bytes += min(
+                            item_size,
+                            max(0, int(item.get("download_transfer", item.get("transfer", 0)) or 0)),
+                        )
                     if item_status == "completed":
                         uploaded_bytes += item_size
                     elif item_status == "uploading":
@@ -1270,8 +1278,16 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                 # pretending that a byte-accurate percentage is known.
                 discovered = max(1, len(items))
                 statuses = [str(item.get("status") or "queued") for item in items]
-                downloaded_items = sum(value in {"downloaded", "waiting_upload", "uploading", "completed"} for value in statuses)
-                downloading_items = sum(value == "downloading" for value in statuses)
+                downloaded_items = sum(
+                    status in {"downloaded", "waiting_upload", "completed"}
+                    or status == "uploading" and item.get("download_complete") is not False
+                    for item, status in zip(items, statuses)
+                )
+                downloading_items = sum(
+                    status == "downloading"
+                    or status == "uploading" and item.get("download_complete") is False
+                    for item, status in zip(items, statuses)
+                )
                 uploading_items = sum(value == "uploading" for value in statuses)
                 uploaded_items = sum(value == "completed" for value in statuses)
                 download_fraction = min(1.0, (downloaded_items + 0.5 * downloading_items) / discovered)

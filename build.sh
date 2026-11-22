@@ -110,7 +110,7 @@ done
 [[ -f "$ROOT/core/utils/env.py" ]] || die "Missing core/utils/env.py."
 [[ -f "$ROOT/android/build_android.py" ]] || die "Missing android/build_android.py."
 
-for tool in bash python3 gh file; do
+for tool in bash python3 gh; do
     command -v "$tool" >/dev/null 2>&1 || die "Required tool '$tool' is missing."
 done
 

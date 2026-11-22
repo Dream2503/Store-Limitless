@@ -10,7 +10,6 @@ import {useNavigate} from "react-router-dom";
 export default function DashboardWorkspace(props) {
     const navigate = useNavigate();
     const {
-        sidebarOpen,
         setSidebarOpen,
         searchQuery,
         setSearchQuery,
@@ -31,7 +30,6 @@ export default function DashboardWorkspace(props) {
         isSearching,
         loadingFiles,
         isSearchBusy,
-        searchLoading,
         filteredFolders,
         filteredFiles,
         isEmpty,
@@ -43,7 +41,6 @@ export default function DashboardWorkspace(props) {
         openSelectedItem,
         handleItemMenuButton,
         draggingKeys,
-        deletingId,
     } = props;
 
     return (<div className="flex h-screen flex-1 flex-col md:ml-60">
@@ -289,7 +286,6 @@ export default function DashboardWorkspace(props) {
                             {filteredFiles.map((file, index) => {
                                 const {icon, color} = getFileIcon(file.name);
                                 const isLast = index === filteredFiles.length - 1;
-                                const isDeleting = deletingId === file.id;
                                 const itemKey = `file:${file.id}`;
                                 const isSelected = selectedItems.has(itemKey);
                                 const selectionItem = {

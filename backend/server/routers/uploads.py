@@ -1264,101 +1264,101 @@ async def _delete_upload_batch(batch_id: str, username: str, *, cancel_active: b
 
 
 async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_active: bool = False) -> None:
-        """Delete a terminal batch and the child job records belonging to it."""
+    """Delete a terminal batch and the child job records belonging to it."""
 
-        metadata = await get_upload_batch_metadata(batch_id)
+    metadata = await get_upload_batch_metadata(batch_id)
 
-        if metadata is None:
-            # Serialize stale-index cleanup with late progress writes and concurrent
-            # dismiss requests that use the same per-batch lock.
-            batch_lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
-            async with batch_lock:
-                latest = await get_upload_batch_metadata(batch_id)
-                if latest is not None and latest.get("username") != username:
-                    raise HTTPException(status_code=404, detail="Upload task not found")
-                if latest is None:
-                    await Redis.redis.srem(user_upload_batches_key(username), batch_id)
-                    await Redis.delete_key(upload_batch_progress_key(batch_id))
-            return
-
-        if metadata.get("username") != username:
-            raise HTTPException(status_code=404, detail="Upload task not found")
-
-        child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
-
-        if metadata.get("status") in {"queued", "uploading", "paused"}:
-            if not cancel_active:
-                raise HTTPException(status_code=409, detail="Cancel the active upload task before removing it")
-
-            metadata = await update_upload_batch(
-                batch_id,
-                username,
-                cancelled=True,
-                cancelled_at=time(),
-                status="cancelled",
-                message="Upload task cancelled and removed",
-            )
-            if metadata.get("status") != "cancelled":
-                raise HTTPException(status_code=409, detail="Upload task is already finishing")
-
-            child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
-            current_child = str(metadata.get("current_job_id") or "")
-
-            if current_child and current_child not in child_ids:
-                child_ids.append(current_child)
-
-            for child_id in reversed(child_ids):
-                child_meta = await get_upload_job_metadata(child_id)
-
-                if not child_meta or child_meta.get("username") != username:
-                    continue
-
-                try:
-                    child_progress: Progress = cast("Progress", await Redis.get(child_id, "Progress"))
-                    child_status = resolve_upload_job_status(str(child_progress.message or ""), child_meta)
-
-                except KeyError:
-                    continue
-
-                if child_status != "uploading":
-                    continue
-
-                try:
-                    await cancel_upload_job_state(child_id, username)
-
-                except HTTPException as error:
-                    if error.status_code != 409:
-                        raise
-
-            await update_upload_batch(
-                batch_id,
-                username,
-                cancelled=True,
-                status="cancelled",
-                message="Upload task cancelled and removed",
-            )
-
-        for child_id in child_ids:
-
-            child_meta = await get_upload_job_metadata(child_id)
-            if child_meta and child_meta.get("username") == username:
-                await cleanup_upload_artifacts(child_id)
-                await Redis.redis.srem(user_upload_jobs_key(username), child_id)
-                await Redis.delete_key(upload_job_key(child_id))
-                await Redis.delete(child_id, "Progress")
-
-        # Use the same lock as update_upload_batch(). Once this block removes
-        # the key, any already-in-flight PATCH will observe the missing batch and
-        # return the idempotent "removed" response instead of leaking a KeyError.
+    if metadata is None:
+        # Serialize stale-index cleanup with late progress writes and concurrent
+        # dismiss requests that use the same per-batch lock.
         batch_lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
         async with batch_lock:
             latest = await get_upload_batch_metadata(batch_id)
             if latest is not None and latest.get("username") != username:
                 raise HTTPException(status_code=404, detail="Upload task not found")
+            if latest is None:
+                await Redis.redis.srem(user_upload_batches_key(username), batch_id)
+                await Redis.delete_key(upload_batch_progress_key(batch_id))
+        return
 
-            await Redis.redis.srem(user_upload_batches_key(username), batch_id)
-            await Redis.delete_key(upload_batch_progress_key(batch_id))
-            await Redis.delete_key(upload_batch_key(batch_id))
+    if metadata.get("username") != username:
+        raise HTTPException(status_code=404, detail="Upload task not found")
+
+    child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
+
+    if metadata.get("status") in {"queued", "uploading", "paused"}:
+        if not cancel_active:
+            raise HTTPException(status_code=409, detail="Cancel the active upload task before removing it")
+
+        metadata = await update_upload_batch(
+            batch_id,
+            username,
+            cancelled=True,
+            cancelled_at=time(),
+            status="cancelled",
+            message="Upload task cancelled and removed",
+        )
+        if metadata.get("status") != "cancelled":
+            raise HTTPException(status_code=409, detail="Upload task is already finishing")
+
+        child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
+        current_child = str(metadata.get("current_job_id") or "")
+
+        if current_child and current_child not in child_ids:
+            child_ids.append(current_child)
+
+        for child_id in reversed(child_ids):
+            child_meta = await get_upload_job_metadata(child_id)
+
+            if not child_meta or child_meta.get("username") != username:
+                continue
+
+            try:
+                child_progress: Progress = cast("Progress", await Redis.get(child_id, "Progress"))
+                child_status = resolve_upload_job_status(str(child_progress.message or ""), child_meta)
+
+            except KeyError:
+                continue
+
+            if child_status != "uploading":
+                continue
+
+            try:
+                await cancel_upload_job_state(child_id, username)
+
+            except HTTPException as error:
+                if error.status_code != 409:
+                    raise
+
+        await update_upload_batch(
+            batch_id,
+            username,
+            cancelled=True,
+            status="cancelled",
+            message="Upload task cancelled and removed",
+        )
+
+    for child_id in child_ids:
+
+        child_meta = await get_upload_job_metadata(child_id)
+        if child_meta and child_meta.get("username") == username:
+            await cleanup_upload_artifacts(child_id)
+            await Redis.redis.srem(user_upload_jobs_key(username), child_id)
+            await Redis.delete_key(upload_job_key(child_id))
+            await Redis.delete(child_id, "Progress")
+
+    # Use the same lock as update_upload_batch(). Once this block removes
+    # the key, any already-in-flight PATCH will observe the missing batch and
+    # return the idempotent "removed" response instead of leaking a KeyError.
+    batch_lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
+    async with batch_lock:
+        latest = await get_upload_batch_metadata(batch_id)
+        if latest is not None and latest.get("username") != username:
+            raise HTTPException(status_code=404, detail="Upload task not found")
+
+        await Redis.redis.srem(user_upload_batches_key(username), batch_id)
+        await Redis.delete_key(upload_batch_progress_key(batch_id))
+        await Redis.delete_key(upload_batch_key(batch_id))
 
 
 @router.delete("/upload-batches/{batch_id}")

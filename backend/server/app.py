@@ -13,6 +13,7 @@ from backend.server.routers import auth, public
 from core.data_center import Database
 from core.utils import reset_log_context, sanitize_sensitive_urls, set_log_context, write_log
 
+
 class RequestFlowLoggingMiddleware:
     """Log HTTP requests without wrapping or buffering streaming responses."""
 
@@ -29,8 +30,8 @@ class RequestFlowLoggingMiddleware:
         started_at: float = perf_counter()
         status_code: int = 500
         request_error_logged: bool = False
-        method = str(scope.get("method", ""))
-        
+        method: str = str(scope.get("method", ""))
+
         async def send_with_request_id(message: Message) -> None:
             nonlocal status_code
             if message["type"] == "http.response.start":

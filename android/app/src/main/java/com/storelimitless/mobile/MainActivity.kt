@@ -549,6 +549,16 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun updateTransferProgress(title: String, detail: String, progress: Int, indeterminate: Boolean) {
+            MobileTransferScheduler.updateProgress(this@MainActivity, title, detail, progress, indeterminate)
+        }
+
+        @JavascriptInterface
+        fun notifyTransferFinished(completed: Int, failed: Int, cancelled: Int) {
+            MobileTransferScheduler.showFinished(this@MainActivity, completed, failed, cancelled)
+        }
+
+        @JavascriptInterface
         fun finishTransfer() {
             MobileTransferScheduler.finish(this@MainActivity)
         }

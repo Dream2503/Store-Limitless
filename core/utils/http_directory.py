@@ -1130,6 +1130,8 @@ async def download_http_directory(
                 stage = "Downloading files"
             elif any(item.get("status") == "uploading" for item in items):
                 stage = "Uploading files"
+            elif any(item.get("status") == "connecting" for item in items):
+                stage = "Connecting to source"
             elif any(item.get("status") == "waiting_slot" for item in items):
                 stage = "Waiting for transfer slots"
             else:

@@ -36,5 +36,3 @@ frontend/src-tauri/resources/backend/
 .vercel
 .env*
 
-# Local Android APKs embed core/utils/env.py credentials; never commit them.
-release/

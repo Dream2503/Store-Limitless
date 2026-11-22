@@ -100,52 +100,60 @@ service has an Android implementation yet:
 
 ## Build prerequisites
 
-Install these tools on your build computer:
+The one-command builder automatically checks and installs missing tools on
+Ubuntu/Debian Linux. It requires internet access and sudo access when system
+packages such as JDK 17 must be installed.
 
-1. JDK 17.
-2. Android Studio / Android SDK Platform 36 and Build Tools 36.
-3. Gradle 8.13.
-4. Python 3.10 or newer.
-5. Node.js 22.13 or newer and npm.
+It prepares:
 
-Set `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) to your Android SDK directory,
-and ensure the SDK's `platform-tools` directory is on `PATH` if you want to
-install the APK with `adb`.
+- JDK 17 (via the system package manager)
+- Gradle 8.13 (downloaded into `~/.local/opt/storelimitless-android`)
+- Node.js 22.13+ and npm (downloaded locally when needed)
+- Android SDK command-line tools, Platform 36, Build Tools 36.0.0, and
+  platform-tools (under `$ANDROID_HOME`, defaulting to `~/Android/Sdk`)
+- Python 3.10+ (uses the system interpreter; installs the Ubuntu/Debian
+  Python packages if missing)
+
+The SDK installer accepts the Android SDK licences non-interactively.
 
 ## Build the Android release APK locally
 
-Run these commands from the repository root on Ubuntu/Linux:
+From the repository root, update the Android testing branch and run:
 
 ```bash
-git checkout mobile-development
-git pull origin mobile-development
-python3 android/build_android.py
+git switch mobile-development
+git pull --ff-only origin mobile-development
+./build-android.sh
 ```
 
-The script reads the literal values from `core/utils/env.py`, validates the
-database and storage-provider settings, generates the private build-only
-`mobile-env.json` asset under `android/app/build/`, invokes Gradle's
-`assembleRelease` task, and copies the installable APK to:
+The builder reads literal values from your local `core/utils/env.py`,
+validates the database and storage-provider configuration, generates the
+private build-only `mobile-env.json` asset, invokes Gradle's
+`assembleRelease` task, verifies the resulting APK, and writes:
 
 ```text
 releases/android/StoreLimitless.apk
 ```
 
-Install it on a connected Android device with:
+The toolchains and downloads are cached between runs, so subsequent builds
+reuse them and proceed directly to the build if everything is already
+installed.
+
+Install the APK on a connected Android device with:
 
 ```bash
 adb devices
 adb install -r releases/android/StoreLimitless.apk
 ```
 
-To rebuild after changing any values in `core/utils/env.py`, run
-`python3 android/build_android.py` again. The release variant is signed with
-the standard local debug key for personal testing. Use your own private
-keystore before distributing it to anyone else.
+After changing any literal values in `core/utils/env.py`, run
+`./build-android.sh` again. The release variant is signed with the standard
+local debug key for personal testing. Use your own private keystore before
+distributing it to anyone else.
 
-Do not build by invoking `gradle assembleRelease` directly: use the Python
-script so the configuration asset is generated first and the APK is copied
-into `releases/android/`.
+For advanced use, `python3 android/build_android.py` still runs the APK
+builder directly, but it expects Gradle, Node.js/npm, JDK 17, and the Android
+SDK to already be configured.
 
 ## Startup diagnostics
 

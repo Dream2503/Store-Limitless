@@ -30,6 +30,9 @@ function getFileName(file) {
 
 const getTorrentKey = (torrent, index) => String(torrent?.queueIndex ?? index);
 const getItemSize = (item) => num(item?.total) || num(item?.size);
+const isItemDownloadComplete = (item) => item?.download_complete === true
+    || item?.download_complete == null
+        && ["downloaded", "waiting_upload", "uploading", "completed"].includes(String(item?.status || ""));
 const isHttpUrl = (value) => /^https?:\/\//i.test(String(value ?? "").trim());
 
 function isYouTubeUrl(value) {
@@ -262,8 +265,7 @@ function TorrentLinkPanel({torrent, items, parentStatus, index}) {
     const files = torrentItems.length ? torrentItems : previewFiles;
     const selectedCount = torrentItems.length;
     const has = (status) => torrentItems.some((item) => item.status === status);
-    const isDownloaded = (item) => item.download_complete === true
-        || item.download_complete == null && ["downloaded", "waiting_upload", "uploading", "completed"].includes(item.status);
+    const isDownloaded = isItemDownloadComplete;
     const downloadedCount = torrentItems.filter(isDownloaded).length;
     const allComplete = selectedCount > 0 && torrentItems.every((item) => item.status === "completed");
     const hasError = has("error");
@@ -722,9 +724,13 @@ function describeJob(job) {
     const torrentDownloadTransfer = hasTorrentItems ? items.reduce((sum, item) => {
         const size = num(item.size) || num(item.total);
         const status = String(item.status || "queued");
-        const downloaded = ["downloaded", "waiting_upload", "uploading", "completed"].includes(status)
+        // An uploading row may still be downloading. The explicit completion flag
+        // takes precedence over the coarse status; count only bytes actually received.
+        const downloaded = isItemDownloadComplete(item)
             ? size
-            : status === "downloading" ? num(item.download_transfer ?? item.transfer) : 0;
+            : ["downloading", "uploading"].includes(status)
+                ? num(item.download_transfer ?? (status === "downloading" ? item.transfer : 0))
+                : 0;
         return sum + (size > 0 ? Math.min(size, downloaded) : downloaded);
     }, 0) : 0;
     const torrentUploadTransfer = hasTorrentItems ? items.reduce((sum, item) => {
@@ -738,13 +744,13 @@ function describeJob(job) {
         : itemCount > 0
             ? items.reduce((sum, item) => {
                 const status = String(item.status || "queued");
-                if (["downloaded", "waiting_upload", "uploading", "completed"].includes(status)) return sum + 1;
-                if (status !== "downloading") return sum;
+                if (isItemDownloadComplete(item)) return sum + 1;
+                if (!["downloading", "uploading"].includes(status)) return sum;
 
                 // Folder entries can lack a size until Google Drive starts sending
                 // the file. Use live byte progress whenever a denominator is known;
-                // otherwise represent the active unknown-size download as in progress
-                // rather than leaving the whole folder at 0% until it finishes.
+                // otherwise represent an active download (including concurrent upload)
+                // as in progress rather than leaving the whole folder at 0% until it finishes.
                 const size = num(item.download_total) || num(item.total) || num(item.size);
                 if (size <= 0) return sum + 0.5;
                 const downloaded = Math.max(0, num(item.download_transfer ?? item.transfer));
@@ -788,10 +794,10 @@ function describeJob(job) {
     const stage = job.kind === "link" ? formatLinkStage(job.message) : "";
     const stagePercent = total > 0 ? Math.max(0, Math.min(99, transfer * 100 / total)) : null;
     const stageText = stage ? `${stage}${stagePercent !== null && STAGES_WITH_PERCENT.has(stage) ? ` · ${stagePercent.toFixed(0)}%` : ""}` : "";
-    // "Downloaded" means the torrent file is fully present locally. It may still
-    // be uploading to storage, so count downloaded, uploading, and completed rows.
+    // "Downloaded" means the source file is fully present locally. An item can
+    // have status="uploading" while its source download is still in progress.
     const downloadedFromItems = hasTorrentItems
-        ? items.filter((item) => ["downloaded", "waiting_upload", "uploading", "completed"].includes(item.status)).length
+        ? items.filter(isItemDownloadComplete).length
         : Number(job.completedItems) || 0;
     const downloadedCount = Math.min(itemCount, downloadedFromItems);
     const finished = Math.min(itemCount, hasTorrentItems

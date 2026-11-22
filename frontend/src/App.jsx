@@ -8,7 +8,7 @@ import ViewFile from "./pages/dashboard/components/ViewFile.jsx";
 import PublicFolder from "./pages/PublicFolder.jsx";
 import UploadTrayPage from "./pages/dashboard/components/UploadTrayPage.jsx";
 import ClipboardPage from "./pages/dashboard/components/ClipboardPage.jsx";
-import {AUTH_SESSION_END_EVENT, AUTH_SESSION_START_EVENT} from "./pages/dashboard/utils.js";
+import {AUTH_SESSION_END_EVENT, AUTH_SESSION_START_EVENT, getToken} from "./pages/dashboard/utils.js";
 import {ThemeProvider} from "./ThemeContext.jsx";
 
 
@@ -155,10 +155,10 @@ function PersistentRoutePages() {
         || new URLSearchParams(location.search).has("public_token")
         || !/^\d+$/.test(decodeURIComponent(viewRouteMatch[1]))
     );
-    const [hasSession, setHasSession] = useState(() => Boolean(localStorage.getItem("token")));
-    const [keepDashboardMounted, setKeepDashboardMounted] = useState(() => Boolean(localStorage.getItem("token")) && isDashboardRoute);
+    const [hasSession, setHasSession] = useState(() => Boolean(getToken()));
+    const [keepDashboardMounted, setKeepDashboardMounted] = useState(() => Boolean(getToken()) && isDashboardRoute);
     // Read the token directly during render so route guards never see stale React session state.
-    const hasStoredSession = Boolean(localStorage.getItem("token"));
+    const hasStoredSession = Boolean(getToken());
     const shouldMountDashboard = hasStoredSession && (keepDashboardMounted || isDashboardRoute);
     // The dashboard stays mounted to preserve its cached state and upload tray. A
     // file viewer is intentionally route-scoped: leaving it fully unmounts PDF.js,
@@ -170,7 +170,7 @@ function PersistentRoutePages() {
 
     useEffect(() => {
         const syncSession = () => {
-            const sessionActive = Boolean(localStorage.getItem("token"));
+            const sessionActive = Boolean(getToken());
             setHasSession(sessionActive);
             if (!sessionActive) {
                 // A new login must not revive a viewer that belonged to the previous session.
@@ -195,7 +195,7 @@ function PersistentRoutePages() {
     }, []);
 
     useEffect(() => {
-        setHasSession(Boolean(localStorage.getItem("token")));
+        setHasSession(Boolean(getToken()));
         if (hasSession && isDashboardRoute) setKeepDashboardMounted(true);
     }, [hasSession, isDashboardRoute, isViewRoute, isPublicViewRoute, location.pathname, location.search]);
 
@@ -203,9 +203,9 @@ function PersistentRoutePages() {
         {shouldMountDashboard && <DashboardPage active={isDashboardRoute}/>}
         {shouldMountView && <ViewFile key={`${location.pathname}${location.search}`} active={isViewRoute}/>}
         <Routes>
-            <Route path="/" element={<Landing/>}/>
-            <Route path="/login" element={<Auth initialMode="login"/>}/>
-            <Route path="/signup" element={<Auth initialMode="signup"/>}/>
+            <Route path="/" element={hasStoredSession ? <Navigate to="/home" replace/> : <Landing/>}/>
+            <Route path="/login" element={hasStoredSession ? <Navigate to="/home" replace/> : <Auth initialMode="login"/>}/>
+            <Route path="/signup" element={hasStoredSession ? <Navigate to="/home" replace/> : <Auth initialMode="signup"/>}/>
             <Route path="/upload-tray" element={hasStoredSession ? <UploadTrayPage/> : <Navigate to="/" replace/>}/>
             <Route path="/clipboard" element={hasStoredSession ? <ClipboardPage/> : <Navigate to="/login" replace/>}/>
             <Route path="/dashboard" element={<LegacyDashboardRedirect/>}/>

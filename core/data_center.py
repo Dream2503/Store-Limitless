@@ -26,7 +26,8 @@ class DataCenter:
     MAX_PARALLEL_DOWNLOADS: int = 1
     MAX_PARALLEL_UPLOADS: int
     CACHE_DIR: Path = TRANSFER_PATH / "cached"
-    CACHE_LIMIT: int = 256 * 1024 * 1024
+    # Keep up to 2 GiB of recently fetched provider chunks on local SSD.
+    CACHE_LIMIT: int = 2 * 1024 * 1024 * 1024
 
     def __new__(cls, name: str) -> type[DataCenter] | None:
         """Resolve a configured provider name to its provider class."""

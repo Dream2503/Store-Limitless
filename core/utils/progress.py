@@ -127,7 +127,10 @@ async def upload_growing_file(
                         )
                     message_id, cdn_url = upload_result
                     if not message_id or not cdn_url:
-                        raise OSError(f"{data_center.NAME} returned an incomplete message/CDN pair for {filename}")
+                        raise OSError(
+                            f"{data_center.NAME} returned an incomplete message/CDN pair "
+                            f"for {file.name}.part{index:03d}"
+                        )
                     message_id = str(message_id)
                     cdn_url = str(cdn_url)
                 else:

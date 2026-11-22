@@ -72,8 +72,9 @@ The current code defines two storage providers:
 - **Discord**: stores file parts as attachments/messages in a configured dump channel.
 - **Telegram**: stores file parts as documents in a configured Telegram destination.
 
-A file record keeps the provider name, byte size, MIME type, logical directory, modification time, and the ordered list of remote part links. The
-original file can be reconstructed by downloading those parts in order.
+A file record keeps the provider name, byte size, MIME type, logical directory, modification time, and an ordered JSONB list of two-element chunk-link
+pairs: `[provider message reference, nullable direct CDN URL]`. The message reference is the durable fallback; Discord CDN URLs are filled in lazily
+after the first successful read. The original file can be reconstructed by downloading those parts in order.
 
 The application provides these user-facing capabilities:
 
@@ -337,7 +338,8 @@ only when its database metadata and all expected remote parts agree.
 This separation means:
 
 - Renaming or moving a file normally changes metadata; it does not need to re-upload its bytes.
-- A file's `links` order is significant. It represents the part order used during reconstruction.
+- A file's `links` order is significant. Each JSONB entry is `[message_reference, cdn_url_or_null]`, and its position represents the part order used
+  during reconstruction. The message reference is durable; a Discord CDN URL is an optional fast path that is refreshed from the message when expired.
 - Losing the metadata database can make remote attachments difficult to associate with users and filenames, even if the remote messages still exist.
 - Backing up the database is therefore as important as keeping the storage provider content.
 
@@ -361,9 +363,10 @@ file's `data_center` field chooses which implementation is used for upload and d
 
 The current source defines a maximum part size of **10 MiB** (`10 * 1024 * 1024`) for the configured providers. Each provider also exposes its own
 `MAX_PARALLEL_UPLOADS` limit, which bounds simultaneous part uploads independently: the current classes set Discord to **2** and Telegram to **8**.
-The `links` array should contain one link for each stored part. The streaming code verifies the part count against the recorded file size. If you
-intend a different concurrency policy, change the provider class value in `core/utils/discord_.py` or `core/utils/telegram_.py` and update this
-reference accordingly.
+The `links` JSONB array should contain one two-element pair for each stored part. The first element is the provider message reference; the second is a
+nullable CDN URL. The database migration preserves existing message references and initializes every CDN URL to `null`. The streaming code verifies
+the part count against the recorded file size. If you intend a different concurrency policy, change the provider class value in
+`core/utils/discord_.py` or `core/utils/telegram_.py` and update this reference accordingly.
 
 ### 4. Cache and transfer files are disposable
 
@@ -759,11 +762,11 @@ Directory paths are unique per username. Directory moves/renames must update des
 | `size`         | Total file size in bytes.                              |
 | `modified_at`  | Last metadata modification time.                       |
 | `data_center`  | Provider name, currently `Discord` or `Telegram`.      |
-| `links`        | Ordered PostgreSQL `TEXT[]` of remote file-part links. |
+| `links`        | Ordered PostgreSQL `JSONB` array of `[message_reference, cdn_url_or_null]` chunk pairs. |
 | `deleted_at`   | Nullable trash marker.                                 |
 | `username`     | Owning account.                                        |
 
-The file record points to remote bytes; it is not the full file content itself. Keep the links array ordered and consistent with the part size and
+The file record points to remote bytes; it is not the full file content itself. Keep the link-pair array ordered and consistent with the part size and
 recorded file size.
 
 ### PostgreSQL and Redis roles
@@ -1607,7 +1610,7 @@ This project should be treated as a self-hosted application that requires securi
 - A `File` belongs to a user and a parent `Directory`.
 - Directory and file lookups must always be scoped to the authenticated username.
 - The `/home` directory is the logical root and must not become an ordinary movable/deletable folder.
-- `File.links` order must match the order of chunks used by the transfer/stream logic.
+- `File.links` must contain ordered `[message_reference, cdn_url_or_null]` pairs matching the transfer/stream chunk order.
 - `file.size`, `DataCenter.MAX_SIZE`, and the number of remote links must stay consistent.
 - Upload job metadata, the username-indexed job set, progress state, and active chunk-session state use different Redis keys; keep them consistent and
   ownership-scoped. Do not assume Redis job records alone can resume process-local background tasks after a runtime restart.

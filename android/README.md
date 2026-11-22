@@ -15,6 +15,16 @@ StoreLimitless React frontend and Python backend.
 - `mobile_runtime.py` starts a loopback-only Uvicorn/FastAPI server without
   running the desktop process manager in `core/main.py`.
 - Android-specific writable data is directed to the app-private files directory.
+- WebView file inputs use Android's system document picker for single- and
+  multi-file selection. Folder selection is not yet bridged from the Android
+  Storage Access Framework.
+- A SQLite-backed Redis command adapter is selected automatically by the
+  existing `Redis` facade on Android. Desktop Windows/Linux still use the
+  existing Redis server and `redis.asyncio` client.
+- The SQLite adapter covers the current string, hash, set and sorted-set
+  commands used by the app, including the ingestion queue's known Lua scripts
+  as equivalent atomic SQLite transactions. Its lock implementation is local
+  to the one embedded API process.
 
 ## Build prerequisites
 
@@ -46,17 +56,28 @@ app/build/outputs/apk/debug/app-debug.apk
 Install it on an ARM64 Android device. An x86_64 emulator is also configured for
 development.
 
+## Run the SQLite adapter tests
+
+From the repository root, with Python 3.12 available:
+
+```bash
+python -m unittest discover -s tests -p 'test_*.py' -v
+```
+
 ## Important: this is the Android foundation, not yet a complete port
 
 The native APK project and bundled frontend are in place, but the existing
 backend cannot yet be assumed to run on Android. Before the APK can provide
 working StoreLimitless features, the following backend work is still required:
 
-- Complete the SQLite implementation behind the existing `Redis` facade and
-  route all Android Redis operations to it, including atomic ingestion-queue
-  operations and locks.
-- Replace or redesign direct `psycopg`/PostgreSQL access for Android. Do not put
-  a privileged Supabase database password or service-role credential in the APK.
+- Run the SQLite adapter tests and verify the adapter on real Android devices.
+  SQLite locks are process-local and do not coordinate separate app processes.
+- Replace or redesign direct `psycopg`/PostgreSQL access for Android. The
+  existing connection module creates a PostgreSQL pool during import, while
+  the app's `core.utils.env` values are not shipped as application secrets.
+  Do not put a privileged Supabase database password or service-role credential
+  in the APK. A trusted remote database/API bridge or authenticated Supabase
+  access with correct RLS is required before the embedded API can start.
 - Package and validate Android-compatible wheels for FastAPI's dependency chain
   and every backend dependency actually imported by the API.
 - Build and integrate an ARM64 Android libtorrent implementation.
@@ -66,6 +87,12 @@ working StoreLimitless features, the following backend work is still required:
 - Add Android-managed transfer lifecycle support so uploads and downloads can
   continue safely when the UI is backgrounded. The current bootstrap does not
   yet register a transfer foreground service or user-initiated transfer job.
+- Add a native folder picker/bridge for the frontend's `webkitdirectory`
+  folder-upload flow. The current document picker only selects files.
+- Configure and package a verified set of Python wheels. The current Gradle
+  module embeds Python source but intentionally does not attempt to install the
+  entire desktop `requirements.txt`, which includes packages with native or
+  desktop-only requirements.
 
 The backend bootstrap writes its Python traceback to
 `files/mobile-startup.log` inside the app's private data directory. Use

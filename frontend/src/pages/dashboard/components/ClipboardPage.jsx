@@ -90,7 +90,27 @@ async function copyImageToClipboard(item) {
     const binary = atob(encoded);
     const bytes = new Uint8Array(binary.length);
     for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-    await navigator.clipboard.write([new ClipboardItem({[mimeType]: new Blob([bytes], {type: mimeType})})]);
+    let imageBlob = new Blob([bytes], {type: mimeType});
+
+    // Chromium's system clipboard write support is most consistent with PNG.
+    // Convert JPEG/WebP clips to PNG before copying them back to the OS clipboard.
+    if (mimeType !== "image/png") {
+        const bitmap = await createImageBitmap(imageBlob);
+        try {
+            const canvas = document.createElement("canvas");
+            canvas.width = bitmap.width;
+            canvas.height = bitmap.height;
+            const context = canvas.getContext("2d");
+            if (!context) throw new Error("Could not prepare this image for the system clipboard.");
+            context.drawImage(bitmap, 0, 0);
+            imageBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+            if (!imageBlob) throw new Error("Could not convert this image for the system clipboard.");
+        } finally {
+            bitmap.close?.();
+        }
+    }
+
+    await navigator.clipboard.write([new ClipboardItem({"image/png": imageBlob})]);
 }
 
 

@@ -220,7 +220,7 @@ class MainActivity : Activity() {
                     val value = config.optString(key).takeIf { it.isNotBlank() } ?: return@mapNotNull null
                     "$key=$value"
                 }
-                if (lines.isNotEmpty()) setText(lines.joinToString("\\n"))
+                if (lines.isNotEmpty()) setText(lines.joinToString("\n"))
             }
         }
         container.addView(
@@ -301,7 +301,7 @@ class MainActivity : Activity() {
     private fun parseEnvironmentText(raw: String): JSONObject {
         val parsed = JSONObject()
         val assignment = Regex(
-            """^\\s*(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\s*(?::\\s*[^=]+)?\\s*=\\s*(.*?)\\s*$"""
+            """^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=]+)?\s*=\s*(.*?)\s*$"""
         )
         raw.lineSequence().forEachIndexed { index, original ->
             val line = original.trim()

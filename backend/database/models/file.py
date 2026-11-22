@@ -5,7 +5,7 @@ File model and persistence operations. File metadata is stored in PostgreSQL and
 from asyncio import Lock, to_thread
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 from psycopg.types.json import Jsonb
@@ -253,6 +253,31 @@ class File(BaseModel):
                 connection.rollback()
                 write_log("ERROR", Database, "UPDATE FILE", self.username, f"Failed to update file: {e}")
                 raise
+
+    async def download_part(
+            self,
+            part_index: int,
+            provider: Any,
+            expected_size: int | None = None,
+    ) -> bytes:
+        """Download one stored part using its CDN URL first and persist any refreshed URL."""
+
+        if part_index < 0 or part_index >= len(self.links):
+            raise IndexError(f"Chunk index {part_index} is outside file {self.id}'s link list")
+
+        message_reference, cdn_url = self.links[part_index]
+        data, refreshed_cdn_url = await provider.download_with_cdn(
+            message_reference,
+            cdn_url,
+            expected_size,
+        )
+        if expected_size is not None and len(data) != expected_size:
+            raise OSError(f"Downloaded {len(data)} bytes; expected {expected_size}")
+
+        if refreshed_cdn_url and refreshed_cdn_url != cdn_url:
+            await self.update_cdn_link(part_index, refreshed_cdn_url)
+
+        return data
 
     async def update_cdn_link(self, part_index: int, cdn_url: str | None) -> None:
         """Atomically refresh one chunk's cached CDN URL in PostgreSQL and Redis."""

@@ -1462,6 +1462,22 @@ html[data-theme="light"] .clipboard-page {
 .clipboard-textarea:focus {
     border-color: var(--clipboard-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--clipboard-accent) 15%, transparent);
 }
+.clipboard-image-draft {
+    border-color: var(--clipboard-border); background: var(--clipboard-panel-raised);
+}
+.clipboard-image-draft-preview {
+    display: block; max-width: min(100%, 420px); max-height: 230px; flex: 0 1 auto;
+    border: 1px solid var(--clipboard-border); border-radius: 8px; object-fit: contain;
+    background: var(--clipboard-bg);
+}
+.clipboard-image-preview {
+    background: var(--clipboard-panel);
+}
+.clipboard-image-preview img {
+    display: block; max-width: 100%; max-height: 240px; width: auto; height: auto;
+    border: 1px solid var(--clipboard-border); border-radius: 8px; object-fit: contain;
+    background: var(--clipboard-bg);
+}
 .clipboard-entry-content {
     max-height: 360px; overflow: auto; color: var(--clipboard-text); font-family: inherit;
     overflow-wrap: anywhere; scrollbar-color: var(--clipboard-border) transparent;

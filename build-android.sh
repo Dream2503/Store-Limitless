@@ -212,11 +212,16 @@ fi
 export PATH="$(dirname "$SDKMANAGER"):$SDK_ROOT/platform-tools:$SDK_ROOT/cmdline-tools/latest/bin:$PATH"
 
 log "Accepting Android SDK licences"
-set +e
-yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
-LICENSE_STATUS=${PIPESTATUS[1]}
-set -e
-(( LICENSE_STATUS == 0 )) || die "Android SDK licence acceptance failed."
+# sdkmanager may close stdin immediately after accepting every licence.
+# That makes `yes` exit with SIGPIPE (141), which must not fail this build.
+# Run the pipeline in an if-condition so the ERR trap does not treat that
+# expected SIGPIPE as a fatal error, then inspect sdkmanager's status only.
+if yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses; then
+    LICENSE_STATUS=0
+else
+    LICENSE_STATUS=${PIPESTATUS[1]}
+fi
+(( LICENSE_STATUS == 0 )) || die "Android SDK licence acceptance failed (sdkmanager exit ${LICENSE_STATUS})."
 
 log "Installing/verifying Android SDK packages"
 "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;${ANDROID_PLATFORM}" "build-tools;${ANDROID_BUILD_TOOLS}"

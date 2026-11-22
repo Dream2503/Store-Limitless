@@ -1558,6 +1558,13 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             return torrent_file
 
         except Exception as error:
+            current_handle = handle
+            file_priority = getattr(current_handle, "file_priority", None)
+            if callable(file_priority):
+                try:
+                    file_priority(int(item["file_index"]), 0)
+                except Exception:
+                    pass
             item.update({
                 "status": "error",
                 "message": f"Upload failed: {str(error)[:160]}",
@@ -1732,7 +1739,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     min(size, int(item.get("download_transfer") or 0)),
                 )
                 item["download_total"] = size
-                item["download_complete"] = downloaded >= size
+                item["download_complete"] = stream_safe_bytes.get(index, 0) >= size
 
                 if index in active_uploads:
                     # Leave upload_transfer/status to the uploader task.
@@ -1963,7 +1970,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 item.update({
                     "download_transfer": downloaded,
                     "download_total": size,
-                    "download_complete": downloaded >= size,
+                    "download_complete": stream_safe_bytes.get(index, 0) >= size,
                     "upload_transfer": uploaded,
                     "upload_total": size,
                 })

@@ -3,20 +3,18 @@
 from __future__ import annotations
 
 from asyncio import Queue, Task, create_task, gather, sleep, to_thread
-from base64 import b64decode
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from shutil import which
-import json
 import os
 import re
 from time import monotonic
-from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
-from requests import Response, Session, get
+from requests import Response, get
 
 from backend.database.models import Directory, File
 from core.data_center import DataCenter
@@ -304,125 +302,6 @@ def _extract_page_entries(
 
     return files, directories
 
-BHADOO_WRAPPER_PREFIX = "Y29kZWlzcHJvdGVjdGVk"
-BHADOO_WRAPPER_SUFFIX = "YmFzZTY0aXNleGNsdWRlZA=="
-BHADOO_FOLDER_MIME = "application/vnd.google-apps.folder"
-
-
-def _decode_bhadoo_response(body: str) -> dict[str, object]:
-    """Decode the reversed Base64 envelope used by Bhadoo GDIndex workers."""
-
-    wrapped = str(body or "").strip()
-    if not wrapped.startswith(BHADOO_WRAPPER_PREFIX) or not wrapped.endswith(BHADOO_WRAPPER_SUFFIX):
-        if wrapped.startswith(BHADOO_WRAPPER_PREFIX):
-            raise PermissionError(
-                "The Bhadoo index rejected the listing. The folder may be password-protected "
-                "or require browser authentication."
-            )
-        raise ValueError("The Bhadoo index did not return its expected directory-list response")
-
-    encoded = wrapped[len(BHADOO_WRAPPER_PREFIX):-len(BHADOO_WRAPPER_SUFFIX)][::-1]
-    try:
-        decoded = b64decode(encoded, validate=True).decode("utf-8")
-        result = json.loads(decoded)
-    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError("Could not decode the Bhadoo directory listing response") from error
-
-    if not isinstance(result, dict):
-        raise ValueError("The Bhadoo directory listing response was not a JSON object")
-    return result
-
-
-def _bhadoo_url(base: str, path: str) -> str:
-    """Build a Bhadoo drive path URL while preserving its numeric drive prefix."""
-
-    parsed = urlsplit(base)
-    encoded_path = quote(path, safe="/:")
-    return urlunsplit((parsed.scheme, parsed.netloc, encoded_path, parsed.query, ""))
-
-
-def _bhadoo_list_page(session: Session, page_url: str, page_index: int, page_token: str | None) -> tuple[list[dict[str, object]], str | None]:
-    """Fetch one Bhadoo GDIndex listing page using the same POST protocol as its web UI."""
-
-    parsed = urlsplit(page_url)
-    origin = f"{parsed.scheme}://{parsed.netloc}"
-    headers = {
-        **REQUEST_HEADERS,
-        "Accept": "*/*",
-        "Referer": page_url,
-        "Origin": origin,
-        "X-Requested-With": "XMLHttpRequest",
-    }
-    form_values = {
-        "password": "",
-        "page_token": page_token or "",
-        "page_index": page_index,
-    }
-    response = session.post(
-        page_url,
-        json=form_values,
-        headers=headers,
-        timeout=(30, 60),
-    )
-    try:
-        # Older Bhadoo workers use request.formData(); newer/custom workers use
-        # request.json(). Prefer JSON, then retry form encoding only when the
-        # response explicitly indicates an unsupported content type/form parser.
-        if not response.ok:
-            error_body = " ".join((response.text or "").split())[:1200]
-            lowered_error = error_body.casefold()
-            legacy_form_markers = (
-                "formdata",
-                "form data",
-                "unsupported media type",
-                "content-type",
-            )
-            if response.status_code in {400, 415, 500} and any(
-                marker in lowered_error for marker in legacy_form_markers
-            ):
-                response.close()
-                form_headers = {
-                    **headers,
-                    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                }
-                response = session.post(
-                    page_url,
-                    data=urlencode(form_values),
-                    headers=form_headers,
-                    timeout=(30, 60),
-                )
-
-        if response.status_code in {401, 403}:
-            raise PermissionError(
-                "The Bhadoo directory rejected the listing request. It may require a password, "
-                "Basic Authentication, or browser-only access."
-            )
-        if not response.ok:
-            detail = " ".join((response.text or "").split())[:800]
-            raise OSError(
-                f"Bhadoo listing endpoint returned HTTP {response.status_code} "
-                f"for {urlsplit(page_url).path!r}: {detail or response.reason or 'no response body'}"
-            )
-        payload = _decode_bhadoo_response(response.text)
-    finally:
-        response.close()
-
-    error_data = payload.get("error")
-    if isinstance(error_data, dict) and str(error_data.get("code") or "") == "401":
-        raise PermissionError("This Bhadoo folder is password-protected; its folder password is required.")
-
-    data = payload.get("data")
-    if not isinstance(data, dict):
-        raise OSError("Bhadoo returned an empty directory listing")
-    raw_files = data.get("files")
-    if not isinstance(raw_files, list):
-        raise OSError("Bhadoo returned a directory listing without a files array")
-
-    files = [item for item in raw_files if isinstance(item, dict)]
-    next_token = payload.get("nextPageToken") or data.get("nextPageToken")
-    return files, str(next_token) if next_token else None
-
-
 def _browser_executable() -> str | None:
     """Find an installed Chromium-family browser before using Playwright's managed one."""
 
@@ -438,7 +317,22 @@ def _browser_executable() -> str | None:
         executable = which(name)
         if executable:
             return executable
-    return None
+
+    candidates = []
+    if os.name == "nt":
+        for variable in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            root = os.environ.get(variable)
+            if root:
+                candidates.extend((
+                    os.path.join(root, "Google", "Chrome", "Application", "chrome.exe"),
+                    os.path.join(root, "Microsoft", "Edge", "Application", "msedge.exe"),
+                ))
+    elif os.uname().sysname == "Darwin":
+        candidates.extend((
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        ))
+    return next((candidate for candidate in candidates if os.path.isfile(candidate)), None)
 
 
 def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
@@ -648,112 +542,6 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
             return HttpDirectoryListing(root_name=root_name, entries=ordered_entries)
         finally:
             browser.close()
-
-def _inspect_bhadoo_directory_sync(link: str) -> HttpDirectoryListing:
-    """Recursively enumerate a Bhadoo GDIndex folder using its native listing API."""
-
-    requested = _clean_http_url(link)
-    requested_parts = urlsplit(requested)
-    root_path = unquote(requested_parts.path)
-    if not re.match(r"^/\d+:/", root_path):
-        raise ValueError("Not a Bhadoo GDIndex drive path")
-    if not root_path.endswith("/"):
-        raise ValueError("A Bhadoo folder URL must end with a slash")
-    root_segments = root_path.split("/")
-    if any(segment in {".", ".."} or "\\" in segment or "\x00" in segment for segment in root_segments):
-        raise ValueError("The Bhadoo folder URL contains an unsafe path")
-
-    root_component = root_path.rstrip("/").rsplit("/", 1)[-1]
-    root_name = safe_torrent_component(root_component or (requested_parts.hostname or "Google Drive"))
-    session = Session()
-    session.headers.update(REQUEST_HEADERS)
-    try:
-        page = session.get(
-            requested,
-            allow_redirects=True,
-            headers={"Referer": requested},
-            timeout=(30, 60),
-        )
-        try:
-            page.raise_for_status()
-            resolved_root = _clean_http_url(page.url)
-            if not _is_same_origin(requested, resolved_root):
-                raise OSError("The Bhadoo folder redirected to another host; refusing to import it")
-            resolved_path = unquote(urlsplit(resolved_root).path)
-            drive_root = "/" + root_path.lstrip("/").split("/", 1)[0] + "/"
-            if not resolved_path.startswith(drive_root):
-                raise OSError("The Bhadoo folder redirected outside its drive root")
-            if resolved_path.rstrip("/") != root_path.rstrip("/"):
-                raise OSError("The Bhadoo folder redirected outside the submitted directory")
-            root_page_url = _bhadoo_url(resolved_root, root_path)
-        finally:
-            page.close()
-
-        pending_directories: list[tuple[str, tuple[str, ...]]] = [(root_page_url, ())]
-        visited_directories: set[str] = set()
-        entries: dict[tuple[str, ...], HttpDirectoryEntry] = {}
-        pages_scanned = 0
-
-        while pending_directories:
-            directory_url, parent_parts = pending_directories.pop(0)
-            normalized_url = urlunsplit((
-                urlsplit(directory_url).scheme,
-                urlsplit(directory_url).netloc,
-                unquote(urlsplit(directory_url).path),
-                urlsplit(directory_url).query,
-                "",
-            ))
-            if normalized_url in visited_directories:
-                continue
-            visited_directories.add(normalized_url)
-
-            page_token: str | None = None
-            page_index = 0
-            while True:
-                if pages_scanned >= MAX_DIRECTORY_PAGES:
-                    raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_PAGES} listing pages")
-                files, next_token = _bhadoo_list_page(session, directory_url, page_index, page_token)
-                pages_scanned += 1
-
-                for item in files:
-                    raw_name = str(item.get("name") or "")
-                    if not raw_name.strip() or raw_name in {".", ".."} or "/" in raw_name or "\\" in raw_name:
-                        continue
-                    name = safe_torrent_component(raw_name)
-                    relative_parts = (*parent_parts, name)
-                    mime_type = str(item.get("mimeType") or "")
-
-                    if mime_type == BHADOO_FOLDER_MIME:
-                        child_path = unquote(urlsplit(directory_url).path).rstrip("/") + "/" + raw_name + "/"
-                        child_url = _bhadoo_url(directory_url, child_path)
-                        pending_directories.append((child_url, relative_parts))
-                        continue
-
-                    try:
-                        size = max(0, int(item.get("size") or 0))
-                    except (TypeError, ValueError):
-                        size = 0
-                    file_path = unquote(urlsplit(directory_url).path).rstrip("/") + "/" + raw_name
-                    file_url = _bhadoo_url(directory_url, file_path)
-                    entries.setdefault(
-                        relative_parts,
-                        HttpDirectoryEntry(file_url, relative_parts, size, mime_type or None, directory_url),
-                    )
-                    if len(entries) > MAX_DIRECTORY_FILES:
-                        raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_FILES} files")
-
-                if not next_token:
-                    break
-                page_token = next_token
-                page_index += 1
-
-        if not entries:
-            raise ValueError("The Bhadoo folder listing was readable, but it contained no downloadable files")
-
-        ordered_entries = tuple(sorted(entries.values(), key=lambda entry: (entry.relative_parts, entry.url)))
-        return HttpDirectoryListing(root_name=root_name, entries=ordered_entries)
-    finally:
-        session.close()
 
 def _inspect_http_directory_sync(link: str) -> tuple[HttpDirectoryListing | None, Response | None]:
     """Inspect a trailing-slash URL; return an open response for direct-file fallbacks."""

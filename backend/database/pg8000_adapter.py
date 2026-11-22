@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import ssl
+
+import certifi
 from contextlib import contextmanager
 from typing import Any, Iterator, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -136,7 +138,7 @@ class AndroidPostgresPool:
             "host": parsed.hostname,
             "port": parsed.port or 5432,
             "database": unquote(parsed.path.lstrip("/")),
-            "ssl_context": ssl.create_default_context(),
+            "ssl_context": ssl.create_default_context(cafile=certifi.where()),
             "timeout": 20,
             "application_name": "StoreLimitless Android",
         }

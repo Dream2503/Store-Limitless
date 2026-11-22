@@ -295,26 +295,6 @@ export default function PublicFolder() {
         }
     };
 
-    const handleSelectionMouseDown = (event) => {
-        if (event.button !== 0) return;
-        if (event.target.closest("[data-selection-ignore], button, input, textarea, select, a")) return;
-
-        const itemNode = event.target.closest("[data-selection-id]");
-        const itemKey = itemNode?.getAttribute("data-selection-id") || null;
-        const currentSelection = selectedItemsRef.current;
-        dragStateRef.current = {
-            startX: event.clientX,
-            startY: event.clientY,
-            moved: false,
-            baseSelection: new Set(currentSelection),
-            preserve: event.ctrlKey || event.metaKey || event.shiftKey || Boolean(itemKey && currentSelection.has(itemKey)),
-        };
-
-        // Preserve ordinary click/double-click behavior on an item. Empty-space
-        // drags can prevent the browser's default text-selection behavior immediately.
-        if (!itemNode) event.preventDefault();
-    };
-
     const handleSurfaceClick = (event) => {
         if (suppressClickRef.current) {
             suppressClickRef.current = false;
@@ -468,6 +448,26 @@ export default function PublicFolder() {
     };
 
     useEffect(() => {
+        const handleMouseDown = (event) => {
+            if (event.button !== 0) return;
+            if (event.target.closest("[data-selection-ignore], button, input, textarea, select, a")) return;
+
+            const itemNode = event.target.closest("[data-selection-id]");
+            const itemKey = itemNode?.getAttribute("data-selection-id") || null;
+            const currentSelection = selectedItemsRef.current;
+            dragStateRef.current = {
+                startX: event.clientX,
+                startY: event.clientY,
+                moved: false,
+                baseSelection: new Set(currentSelection),
+                preserve: event.ctrlKey || event.metaKey || event.shiftKey || Boolean(itemKey && currentSelection.has(itemKey)),
+            };
+
+            // Preserve normal click/double-click behavior on an item. Blank-space
+            // drags can prevent browser text selection from the initial pointer-down.
+            if (!itemNode) event.preventDefault();
+        };
+
         const handleMouseMove = (event) => {
             const drag = dragStateRef.current;
             if (!drag) return;
@@ -517,11 +517,11 @@ export default function PublicFolder() {
 
         // Listen at page level rather than only on the centered file-list column.
         // This lets users begin a marquee drag from the empty side margins too.
-        window.addEventListener("mousedown", handleSelectionMouseDown);
+        window.addEventListener("mousedown", handleMouseDown);
         window.addEventListener("mousemove", handleMouseMove);
         window.addEventListener("mouseup", handleMouseUp);
         return () => {
-            window.removeEventListener("mousedown", handleSelectionMouseDown);
+            window.removeEventListener("mousedown", handleMouseDown);
             window.removeEventListener("mousemove", handleMouseMove);
             window.removeEventListener("mouseup", handleMouseUp);
         };

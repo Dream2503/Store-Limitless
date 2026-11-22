@@ -934,20 +934,28 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
     async with operation_lock:
         metadata = await get_upload_batch_metadata(batch_id)
 
-        if metadata is None or metadata.get("username") != user.username:
+        # Clear Uploads may have completed first. Cancellation is idempotent once
+        # the batch has already been removed, so do not turn a late click into 404/500.
+        if metadata is None:
+            return JSONResponse({"batch_id": batch_id, "status": "removed"})
+        if metadata.get("username") != user.username:
             raise HTTPException(status_code=404, detail="Upload task not found")
 
         if metadata.get("status") in {"completed", "error", "cancelled"}:
             return JSONResponse({"batch_id": batch_id, "status": str(metadata.get("status"))})
 
-        metadata = await update_upload_batch(
-            batch_id,
-            user.username,
-            cancelled=True,
-            cancelled_at=time(),
-            status="cancelled",
-            message="Upload task cancelled",
-        )
+        try:
+            metadata = await update_upload_batch(
+                batch_id,
+                user.username,
+                cancelled=True,
+                cancelled_at=time(),
+                status="cancelled",
+                message="Upload task cancelled",
+            )
+        except KeyError:
+            return JSONResponse({"batch_id": batch_id, "status": "removed"})
+
         if metadata.get("status") != "cancelled":
             return JSONResponse({"batch_id": batch_id, "status": str(metadata.get("status") or "queued")})
 
@@ -1031,16 +1039,22 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
                 item["status"] = "cancelled"
                 item["message"] = "Cancelled or skipped"
 
-        await update_upload_batch(
-            batch_id,
-            user.username,
-            cancelled=True,
-            status="cancelled",
-            message=message,
-            items=item_states,
-            total_items=len(item_states),
-            completed_items=sum(1 for item in item_states if item.get("status") == "completed"),
-        )
+        try:
+            await update_upload_batch(
+                batch_id,
+                user.username,
+                cancelled=True,
+                status="cancelled",
+                message=message,
+                items=item_states,
+                total_items=len(item_states),
+                completed_items=sum(1 for item in item_states if item.get("status") == "completed"),
+            )
+        except KeyError:
+            # A stale batch deletion outside this request's normal clear path must
+            # still leave cancellation as a safe, idempotent operation.
+            return JSONResponse({"batch_id": batch_id, "status": "removed"})
+
         return JSONResponse({"batch_id": batch_id, "status": "cancelled"})
 
 

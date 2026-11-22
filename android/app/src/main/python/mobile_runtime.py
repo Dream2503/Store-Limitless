@@ -102,6 +102,17 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str) -> Non
     }
     os.environ.update(values)
 
+    # Chaquopy does not reliably expose Android's system CA store to OpenSSL.
+    # Use certifi's Mozilla CA bundle for Python TLS clients (pg8000, requests,
+    # urllib3 and default SSL contexts) while keeping certificate verification
+    # enabled. Never disable TLS verification to work around missing roots.
+    import certifi
+
+    ca_bundle = certifi.where()
+    os.environ["SSL_CERT_FILE"] = ca_bundle
+    os.environ["REQUESTS_CA_BUNDLE"] = ca_bundle
+    os.environ["CURL_CA_BUNDLE"] = ca_bundle
+
     # Match desktop LOCAL mode: advertise the phone's active LAN address for
     # generated share links, while the WebView itself uses loopback.
     try:

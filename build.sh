@@ -82,7 +82,7 @@ case "$MODE" in
         ;;
     backend)
         BUILD_DESKTOP=1
-        VERCEL_MODE="backend"
+        VERCEL_MODE=""
         PUBLISH_ALL=1
         ;;
     -h|--help|help)
@@ -299,8 +299,12 @@ else
     log "Frontend-only mode: leaving Linux and Windows artifacts untouched"
 fi
 
-log "Deploying Vercel $VERCEL_MODE project"
-bash "$VERCEL_BUILDER" "$VERCEL_MODE" "$ROOT"
+if [[ -n "$VERCEL_MODE" ]]; then
+    log "Deploying Vercel frontend project"
+    bash "$VERCEL_BUILDER" "$VERCEL_MODE" "$ROOT"
+else
+    log "Backend mode: leaving both Vercel projects unchanged"
+fi
 
 log "Building the Android release APK"
 bash "$ANDROID_BUILDER"

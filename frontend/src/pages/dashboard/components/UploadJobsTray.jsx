@@ -335,25 +335,28 @@ async function runTorrentImport(job, selection, onStarted) {
 
     const torrents = Array.isArray(job.torrentFiles) ? job.torrentFiles : [];
     if (torrents.length !== 1) {
-        throw new Error("Import one torrent per task. Multiple torrent links are not supported.");
+        throw new Error("Import one directory or torrent per task.");
     }
+    const source = torrents[0];
+    const isHttpDirectory = source.sourceType === "http-directory";
+    const sourceLabel = isHttpDirectory ? "HTTP directory" : "torrent";
 
     const selectedFor = (torrent, i) => selection[getTorrentKey(torrent, i)] || [];
     const patch = async (body) => {
         const response = await patchBatch(token, job.jobId, body);
         if (!response.ok) {
             const payload = await response.json().catch(() => ({}));
-            throw new Error(payload.detail || `Could not update torrent task (HTTP ${response.status}).`);
+            throw new Error(payload.detail || `Could not update import task (HTTP ${response.status}).`);
         }
         return response;
     };
     const totalFiles = torrents.reduce((count, torrent, i) => count + selectedFor(torrent, i).length, 0);
-    if (totalFiles === 0) throw new Error("Select at least one file from the torrent.");
+    if (totalFiles === 0) throw new Error(`Select at least one file from the ${sourceLabel}.`);
 
     let items = torrents.flatMap((torrent, i) => torrent.files
         .filter((file) => selectedFor(torrent, i).includes(Number(file.index)))
         .map((file) => ({
-            name: getFileName(file),
+            name: isHttpDirectory ? normalizePath(file.path) || getFileName(file) : getFileName(file),
             size: Number(file.size) || 0,
             status: "queued",
             message: "Queued",
@@ -365,7 +368,7 @@ async function runTorrentImport(job, selection, onStarted) {
 
     await patch({
         status: "uploading",
-        message: `Starting torrent download for ${totalFiles} selected file${totalFiles === 1 ? "" : "s"}`,
+        message: `Starting ${sourceLabel} download for ${totalFiles} selected file${totalFiles === 1 ? "" : "s"}`,
         items,
         total_items: totalFiles,
         completed_items: 0,
@@ -423,7 +426,7 @@ async function runTorrentImport(job, selection, onStarted) {
                 const activeName = active?.name || firstName;
                 const progressPatch = await patch({items, current_name: activeName, message: `${active?.message || "Processing"}: ${activeName}`});
                 if (!progressPatch.ok) {
-                    throw new Error(`Torrent is running, but its progress could not be saved (HTTP ${progressPatch.status}).`);
+                    throw new Error(`${sourceLabel} is running, but its progress could not be saved (HTTP ${progressPatch.status}).`);
                 }
             }
 
@@ -446,10 +449,10 @@ async function runTorrentImport(job, selection, onStarted) {
             current_name: items.find(owns)?.name || firstName,
             message: `Completed ${firstName}`,
         });
-        if (!completedPatch.ok) throw new Error(`Torrent file finished, but completion state could not be saved (HTTP ${completedPatch.status}).`);
+        if (!completedPatch.ok) throw new Error(`File finished, but completion state could not be saved (HTTP ${completedPatch.status}).`);
     }
 
-    const final = await patch({status: "completed", message: "All selected torrent files uploaded", completed_items: items.length});
+    const final = await patch({status: "completed", message: `All selected ${sourceLabel} files uploaded`, completed_items: items.length});
     if (!final.ok) throw new Error("Files finished, but task status could not be saved.");
 }
 
@@ -514,11 +517,11 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
                  className="flex max-h-[min(88dvh,54rem)] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#303b34] bg-[#111713] shadow-2xl shadow-black/50 outline-none">
             <header className="flex items-start justify-between gap-3 border-b border-[#29362e] px-5 py-4">
                 <div className="min-w-0">
-                    {torrents.length > 1 && <p className="text-xs text-[#3ecf8e]">Torrent {torrentIndex + 1} of {torrents.length}</p>}
+                    {torrents.length > 1 && <p className="text-xs text-[#3ecf8e]">{torrent.sourceType === "http-directory" ? "Directory" : "Torrent"} {torrentIndex + 1} of {torrents.length}</p>}
                     <h2 id="torrent-selection-title" className="mt-1 truncate text-base font-medium text-[#e8f0eb]"
                         title={torrent.name}>{torrent.name}</h2>
                     <p className="mt-1 text-xs text-[#8ca296]">
-                        Choose which files to download{torrents.length > 1 ? ". The next torrent opens when you continue." : "."}
+                        Choose which files to download{torrents.length > 1 ? ". The next source opens when you continue." : "."}
                     </p>
                 </div>
                 <button type="button" disabled={starting} onClick={onClose} aria-label="Close file selection"
@@ -540,7 +543,9 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
             <div className="upload-tray-scrollbar min-h-0 flex-1 divide-y divide-[#222d26] overflow-y-auto">
                 {torrent.files.map((file) => {
                     const checked = selected.has(Number(file.index));
-                    const name = getFileName(file);
+                    const name = torrent.sourceType === "http-directory"
+                        ? normalizePath(file.path) || getFileName(file)
+                        : getFileName(file);
                     return <div key={`${torrent.link}-${file.index}`} data-torrent-file-row="true" role="checkbox" aria-checked={checked} tabIndex={0}
                                 onClick={() => onToggle(key, file.index)}
                                 className={`group grid cursor-pointer select-none grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-5 py-2.5 transition-colors motion-reduce:transition-none hover:bg-[#19231c] focus:outline focus:outline-1 focus:-outline-offset-2 focus:outline-[#3ecf8e]/60 ${checked ? "bg-[#3ecf8e]/[0.04]" : ""}`}>
@@ -920,7 +925,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onDismi
         && (job.status === "uploading" || job.status === "paused")
         && (!job.isBatchItem || job.isBatchItemCurrent);
     const canCancel = isActive && (!job.isBatchItem || job.isBatchItemCurrent);
-    const hasPicker = torrents.length === 1 && job.status === "queued";
+    const hasPicker = torrents.length === 1 && job.status === "queued" && ["torrent", "http-directory"].includes(String(torrents[0]?.sourceType || "torrent"));
 
     return <article
         className="relative rounded-lg border border-[#212c25] bg-[#151d18]/50 px-3 py-2.5 transition-colors hover:border-[#2d4337] hover:bg-[#19231c]">
@@ -1157,7 +1162,7 @@ export default function UploadJobsTray({
     // Once torrent metadata has resolved, prompt for file selection automatically.
     useEffect(() => {
         if (selectionJob) return;
-        const queued = uploadJobs.find((job) => job.status === "queued" && job.torrentFiles?.length === 1 && !promptedRef.current.has(job.jobId));
+        const queued = uploadJobs.find((job) => job.status === "queued" && job.torrentFiles?.length === 1 && ["torrent", "http-directory"].includes(String(job.torrentFiles[0]?.sourceType || "torrent")) && !promptedRef.current.has(job.jobId));
         if (queued) openSelection(queued);
     }, [uploadJobs, selectionJob]);
 
@@ -1183,7 +1188,8 @@ export default function UploadJobsTray({
                 setStarting(false);
             });
         } catch (err) {
-            const message = err instanceof Error ? err.message : "Could not start torrent download.";
+            const sourceLabel = job?.torrentFiles?.[0]?.sourceType === "http-directory" ? "directory import" : "torrent download";
+            const message = err instanceof Error ? err.message : `Could not start ${sourceLabel}.`;
             const token = getToken();
 
             if (!pickerClosed) {
@@ -1193,7 +1199,7 @@ export default function UploadJobsTray({
                 if (token) {
                     void patchBatch(token, job.jobId, {
                         status: "queued",
-                        message: `Could not start torrent import: ${message}`,
+                        message: `Could not start ${sourceLabel}: ${message}`,
                     }).catch((patchError) => console.error("Could not restore torrent task after start failure:", patchError));
                 }
             } else if (err?.terminalStatus) {
@@ -1209,7 +1215,7 @@ export default function UploadJobsTray({
                 if (token) {
                     void patchBatch(token, job.jobId, {
                         status: "uploading",
-                        message: `Torrent import started; waiting for server progress: ${message}`,
+                        message: `Import started; waiting for server progress: ${message}`,
                     }).catch((patchError) => console.error("Could not save torrent recovery state:", patchError));
                 }
             }

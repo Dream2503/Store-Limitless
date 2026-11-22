@@ -28,6 +28,7 @@ from core.transfer import file_upload, link_upload
 from core.utils.telegram_link import resolve_telegram_message_link
 from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.download_utils import preview_torrent_files
+from core.utils.http_directory import inspect_http_directory
 from core.utils.download_manager import ordered_parallel_downloads
 from core.utils.progress import Progress
 from core.utils.upload_manager import cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot
@@ -1717,6 +1718,36 @@ async def torrent_preview(link: str, user: User = Depends(get_current_user)) -> 
     return JSONResponse(preview)
 
 
+@router.get("/http-directory-preview")
+async def http_directory_preview(link: str, user: User = Depends(get_current_user)) -> JSONResponse:
+    """Return selectable files from an HTTP directory without downloading their contents."""
+    raw_link = perform_validation(link.strip(), "link")
+    parsed = urlsplit(raw_link)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.path.endswith("/"):
+        raise HTTPException(status_code=400, detail="Expected an HTTP(S) directory URL ending in a slash")
+
+    try:
+        listing, initial_response = await inspect_http_directory(raw_link)
+        if initial_response is not None:
+            initial_response.close()
+        if listing is None:
+            raise ValueError("The URL did not return a supported directory listing")
+    except TimeoutError as error:
+        raise HTTPException(status_code=504, detail=str(error)) from error
+    except (PermissionError, ValueError, OSError, RuntimeError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    files = [
+        {
+            "index": index,
+            "path": "/".join(entry.relative_parts),
+            "name": entry.relative_parts[-1],
+            "size": max(0, int(entry.size or 0)),
+        }
+        for index, entry in enumerate(listing.entries)
+    ]
+    return JSONResponse({"name": listing.root_name, "source_type": "http-directory", "files": files})
+
 @router.post("/upload-link")
 async def upload_link(
         link: str,
@@ -1735,6 +1766,7 @@ async def upload_link(
     parsed_link: SplitResult = urlsplit(raw_link)
     is_magnet: bool = parsed_link.scheme.lower() == "magnet"
 
+    selected_http_files: set[int] | None = None
     if is_magnet:
         query: dict[str, list[str]] = {cast("str", key.lower()): cast("list[str]", values) for key, values in parse_qs(parsed_link.query).items()}
         exact_topics: list[str] = query.get("xt", [])
@@ -1756,8 +1788,18 @@ async def upload_link(
 
     else:
         selected_torrent_files = None
+        selected_http_files: set[int] | None = None
         link = perform_validation(raw_link, "link")
         parsed_link = urlsplit(link)
+        if selected_files:
+            if parsed_link.scheme.lower() not in {"http", "https"} or not parsed_link.path.endswith("/"):
+                raise HTTPException(status_code=400, detail="File selection is only supported for HTTP directory links")
+            try:
+                selected_http_files = {int(index) for index in json.loads(selected_files)}
+            except (TypeError, ValueError, json.JSONDecodeError) as error:
+                raise HTTPException(status_code=400, detail="Invalid selected HTTP directory file indexes") from error
+            if not selected_http_files or min(selected_http_files) < 0:
+                raise HTTPException(status_code=400, detail="Select at least one valid directory file")
         raw_name = "Telegram message" if is_telegram_message_link else (unquote(Path(parsed_link.path).name).strip() or (parsed_link.hostname or "Link import"))
 
     link_name: str = raw_name.replace("\\", "/").rsplit("/", 1)[-1].strip()[:255] or "Link import"
@@ -2190,7 +2232,7 @@ async def upload_link(
             # The task is cancelled while the async generator is paused at a
             # yielded progress update. Explicitly close the stream so the torrent
             # generator's finally block pauses/removes libtorrent and cancels uploads.
-            async with aclosing(link_upload(file, download_link, selected_torrent_files)) as link_progress:
+            async with aclosing(link_upload(file, download_link, selected_torrent_files, selected_http_files)) as link_progress:
                 async for progress in link_progress:
                     latest_metadata = await get_upload_job_metadata(job_id)
 

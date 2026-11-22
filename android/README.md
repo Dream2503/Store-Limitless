@@ -96,7 +96,7 @@ Install:
 2. JDK 17.
 3. Gradle 8.13 (or open the project in Android Studio and use its Gradle
    integration).
-4. Node.js 22.12 or newer and npm.
+4. Node.js 22.13 or newer and npm.
 
 Chaquopy embeds Python 3.12 and installs the Android-specific package list from
 `android/requirements-mobile.txt`. Python does not need to be installed

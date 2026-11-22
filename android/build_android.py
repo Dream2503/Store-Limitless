@@ -3,7 +3,7 @@
 
 The environment file is parsed as Python source. Only literal assignments are
 accepted, so expressions and imported values are never executed on the host.
-The generated JSON is kept under android/app/build and packaged into the APK.
+Generated Android build files are kept in the repository-level build directory.
 """
 
 from __future__ import annotations
@@ -21,7 +21,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID_DIR = ROOT / "android"
 ENV_FILE = ROOT / "core" / "utils" / "env.py"
-GENERATED_ASSETS = ANDROID_DIR / "app" / "build" / "generated" / "mobile-assets"
+BUILD_DIR = ROOT / "build"
+GENERATED_ASSETS = BUILD_DIR / "generated" / "mobile-assets"
 GENERATED_CONFIG = GENERATED_ASSETS / "mobile-env.json"
 APK_OUTPUT_DIR = ROOT / "releases" / "android"
 APK_OUTPUT = APK_OUTPUT_DIR / "StoreLimitless.apk"
@@ -177,14 +178,14 @@ def main() -> int:
     )
 
     apk_candidates = (
-        ANDROID_DIR / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk",
-        ANDROID_DIR / "app" / "build" / "outputs" / "apk" / "release" / "app-release-unsigned.apk",
+        BUILD_DIR / "outputs" / "apk" / "release" / "app-release.apk",
+        BUILD_DIR / "outputs" / "apk" / "release" / "app-release-unsigned.apk",
     )
     apk = next((candidate for candidate in apk_candidates if candidate.is_file()), None)
     if apk is None:
         raise SystemExit(
             "Gradle completed, but the release APK was not found under "
-            "android/app/build/outputs/apk/release/."
+            "build/outputs/apk/release/."
         )
 
     with zipfile.ZipFile(apk) as archive:

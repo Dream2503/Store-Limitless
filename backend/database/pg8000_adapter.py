@@ -106,7 +106,13 @@ class AndroidPostgresConnection:
 
         statement, params = self._prepare(statement, params)
         cursor = self._connection.cursor()
-        cursor.execute(statement, params)
+        # pg8000's DB-API cursor expects execute(sql) when there are no
+        # parameters. Passing None as the second argument reaches its
+        # parameter-count check and raises TypeError: len(None).
+        if params is None:
+            cursor.execute(statement)
+        else:
+            cursor.execute(statement, params)
         return DictCursor(cursor)
 
     def commit(self) -> None:

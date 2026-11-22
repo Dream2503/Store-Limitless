@@ -86,6 +86,9 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
         "STORELIMITLESS_PLATFORM": "android",
         "STORELIMITLESS_DATA_DIR": str(app_data),
         "STORELIMITLESS_LOG_DIR": str(logs_path),
+        # Optional PEM root/intermediate CA downloaded from the database provider.
+        # It is only loaded when this file exists in Android/media/<package>/.
+        "STORELIMITLESS_POSTGRES_CA_FILE": str(app_data / "postgres-ca.crt"),
         "STORELIMITLESS_FRONTEND_DIR": str(frontend),
         "STORELIMITLESS_API_URL": "http://127.0.0.1:8000",
         "VITE_API_URL": "http://127.0.0.1:8000",

@@ -162,7 +162,6 @@ release_asset_paths() {
         "$WINDOWS_RELEASE_DIR/StoreLimitlessServer.LOCAL_$VERSION.exe" \
         "$WINDOWS_RELEASE_DIR/StoreLimitlessServer.CLOUD._$VERSION.exe"
 }
-}
 
 validate_release_assets() {
     local asset
@@ -494,7 +493,7 @@ if [[ "$DEPLOY_MODE" != "frontend" ]]; then
     pull_production_environment "$BACKEND_DIR" "$BACKEND_ENV_FILE" "API proxy"
     require_backend_env_value() {
         local variable_name="$1"
-        if ! grep -Eq "^\${variable_name}=.+$" "$BACKEND_ENV_FILE"; then
+        if ! grep -Eq "^${variable_name}=.+$" "$BACKEND_ENV_FILE"; then
             fail "The API proxy production environment is missing $variable_name. Add it to the '$BACKEND_PROJECT' Vercel project's Production environment, then rerun this script."
         fi
     }

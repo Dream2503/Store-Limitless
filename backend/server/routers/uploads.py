@@ -188,10 +188,19 @@ async def copy_file_to_directory(
             """Append source chunks in order and flush each complete chunk for the uploader."""
             downloaded = 0
             index = 0
+            source_chunk_size = int(source_provider.MAX_SIZE)
+
+            async def download_source_part(part_index: int) -> bytes:
+                expected_part_size = min(
+                    source_chunk_size,
+                    max(0, expected_size - part_index * source_chunk_size),
+                )
+                return await source.download_part(part_index, source_provider, expected_part_size)
+
             async with aiofiles.open(stage_path, "wb") as output:
                 async for chunk in ordered_parallel_downloads(
                     range(len(source.links)),
-                    lambda part_index: source_provider.download(source.links[part_index]),
+                    download_source_part,
                     concurrency=source_provider.MAX_PARALLEL_DOWNLOADS,
                     slot_key=source_provider.NAME,
                 ):
@@ -1906,10 +1915,23 @@ async def upload_link(
             async def download_source() -> None:
                 """Write source chunks in their original order as concurrent reads complete."""
                 downloaded = 0
+                source_chunk_size = int(source_provider.MAX_SIZE)
+
+                async def download_source_part(part_index: int) -> bytes:
+                    expected_part_size = min(
+                        source_chunk_size,
+                        max(0, expected_size - part_index * source_chunk_size),
+                    )
+                    return await source_file.download_part(
+                        part_index,
+                        source_provider,
+                        expected_part_size,
+                    )
+
                 async with aiofiles.open(stage_path, "wb") as output:
                     async for chunk in ordered_parallel_downloads(
                         range(len(source_file.links)),
-                        lambda part_index: source_provider.download(source_file.links[part_index]),
+                        download_source_part,
                         concurrency=source_provider.MAX_PARALLEL_DOWNLOADS,
                         slot_key=source_provider.NAME,
                     ):

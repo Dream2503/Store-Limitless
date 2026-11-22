@@ -1456,7 +1456,9 @@ html[data-theme="light"] .clipboard-page {
 .clipboard-card-heading {border-color: var(--clipboard-border); background: var(--clipboard-panel-raised);}
 .clipboard-textarea {
     min-height: 150px; border-color: var(--clipboard-border); background: var(--clipboard-bg);
-    color: var(--clipboard-text); caret-color: var(--clipboard-accent); white-space: pre-wrap; overflow-wrap: anywhere;
+    color: var(--clipboard-text); caret-color: var(--clipboard-accent);
+    white-space: pre; overflow-wrap: normal; word-break: normal; overflow-x: auto;
+    -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain;
 }
 .clipboard-textarea::placeholder {color: var(--clipboard-subtle);}
 .clipboard-textarea:focus {
@@ -1480,7 +1482,9 @@ html[data-theme="light"] .clipboard-page {
 }
 .clipboard-entry-content {
     max-height: 360px; overflow: auto; color: var(--clipboard-text); font-family: inherit;
-    overflow-wrap: anywhere; scrollbar-color: var(--clipboard-border) transparent;
+    white-space: pre; overflow-wrap: normal; word-break: normal;
+    -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain;
+    scrollbar-color: var(--clipboard-border) transparent;
 }
 .clipboard-entry-copy, .clipboard-entry-delete {
     display: inline-flex; min-height: 29px; align-items: center; justify-content: center; gap: 5px;

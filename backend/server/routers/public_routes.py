@@ -624,6 +624,7 @@ async def _virtual_zip_response(
 
     range_start, range_end, partial = selected_range
     response_length = range_end - range_start + 1
+    is_full_archive_stream = range_start == 0 and range_end == archive.length - 1
     headers = {
         "Content-Disposition": _content_disposition(_safe_zip_download_filename(filename), attachment=True),
         # Keep this media type so Cloudflare Tunnel treats the response as live streaming.
@@ -634,9 +635,16 @@ async def _virtual_zip_response(
         "X-Content-Type-Options": "nosniff",
         "X-Accel-Buffering": "no",
         "Referrer-Policy": "no-referrer",
-        "Content-Length": str(response_length),
         **_public_cors_headers(request),
     }
+    # Bounded byte ranges have a deterministic body length and must retain it for
+    # resume/download managers. A complete streaming GET deliberately omits this
+    # header: if a large source read or client connection ends early, the server
+    # must not turn that interruption into an ASGI Content-Length mismatch error.
+    # HEAD still advertises the exact virtual archive size without sending a body.
+    if request.method == "HEAD" or not is_full_archive_stream:
+        headers["Content-Length"] = str(response_length)
+
     if partial:
         headers["Content-Range"] = f"bytes {range_start}-{range_end}/{archive.length}"
 

@@ -571,7 +571,7 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
                     </button>
                     <button ref={startRef} type="button" disabled={starting || (isLast && nothingSelected)} onClick={isLast ? onStart : onNext}
                             className="rounded-md border border-[#2e8058] bg-[#17643d] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1d794a] disabled:cursor-not-allowed disabled:opacity-50">
-                        {starting ? "Starting…" : isLast ? "Start download" : "Next torrent"}
+                        {starting ? "Starting…" : isLast ? "Start download" : "Next source"}
                     </button>
                 </div>
             </footer>

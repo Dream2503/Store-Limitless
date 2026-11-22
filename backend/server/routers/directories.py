@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from backend.database.models import Directory, File, User
 from backend.server.jwt_handler import OAuth2_scheme, get_current_user
-from backend.server.security import create_public_share_id, create_public_stream_token, create_public_zip_token, create_session_bound_stream_token
+from backend.server.security import create_public_directory_share_id, create_public_share_id, create_public_stream_token, create_public_zip_token, create_session_bound_stream_token
 from backend.server.utils import perform_validation
 from core.config import TRANSFER_PATH
 from core.data_center import Database
@@ -756,6 +756,26 @@ async def create_public_link(fid: int, user: User = Depends(get_current_user)) -
     # Keep public_token during the transition so older deployed frontends continue
     # to work. New clients should use the opaque share_id and /s/{share_id} route.
     return {"share_id": share_id, "public_token": legacy_public_token}
+
+@router.post("/directory/{did}/public-link")
+async def create_public_directory_link(did: int, user: User = Depends(get_current_user)) -> dict[str, str]:
+    """Create or reuse a permanent public share ID for an owned active directory."""
+
+    directory: Directory | None = await Directory.get(user.username, did=did)
+
+    if directory is None or directory.username != user.username:
+        raise HTTPException(status_code=404, detail="Folder not found")
+
+    share_id = create_public_directory_share_id(directory, user.username)
+    write_log(
+        "INFO",
+        Database,
+        "PUBLIC LINK",
+        user.username,
+        f"Created public folder share link directory_id={did} share_id={share_id} path={directory.path}",
+    )
+    return {"share_id": share_id}
+
 
 @router.post("/file/{fid}/private-stream-link")
 async def create_private_stream_link(

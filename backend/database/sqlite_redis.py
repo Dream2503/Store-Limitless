@@ -30,8 +30,11 @@ class _SQLiteLock:
 
     async def acquire(self, blocking: bool = True) -> bool:
         if not blocking:
-            self._acquired = self._lock.acquire()
-            return self._acquired
+            if self._lock.locked():
+                return False
+            await self._lock.acquire()
+            self._acquired = True
+            return True
 
         if self._blocking_timeout is None:
             await self._lock.acquire()

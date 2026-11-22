@@ -365,22 +365,26 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
     pages_scanned = 0
 
     with sync_playwright() as playwright:
-        executable = _browser_executable()
+        managed_executable = playwright.chromium.executable_path
+        system_executable = _browser_executable()
         launch_options: dict[str, object] = {"headless": True, "args": browser_args}
-        if executable:
-            launch_options["executable_path"] = executable
+        # Prefer Playwright's browser revision to avoid DevTools protocol mismatches.
+        if not os.path.isfile(managed_executable):
+            if system_executable:
+                launch_options["executable_path"] = system_executable
+            else:
+                raise RuntimeError(
+                    "No Chromium browser is installed. Run 'python -m playwright install chromium' "
+                    "or install Chromium/Google Chrome on the server."
+                )
 
         try:
             browser = playwright.chromium.launch(**launch_options)
         except Exception as error:
-            if executable:
-                raise RuntimeError(
-                    f"Could not start the installed browser at {executable!r}. "
-                    "Install Chromium or run 'python -m playwright install chromium'."
-                ) from error
+            executable = str(launch_options.get("executable_path") or managed_executable)
             raise RuntimeError(
-                "No Chromium browser is installed for Playwright. Run 'python -m playwright install chromium' "
-                "or install Chromium/Google Chrome on the server."
+                f"Could not start the Chromium browser at {executable!r}. "
+                "Install Chromium or run 'python -m playwright install chromium'."
             ) from error
 
         try:

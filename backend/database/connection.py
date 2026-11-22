@@ -42,7 +42,11 @@ try:
                 path        TEXT        NOT NULL,
                 modified_at TIMESTAMPTZ NOT NULL,
                 deleted_at  TIMESTAMPTZ,
+                public_slug TEXT        NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', ''),
                 username    TEXT        NOT NULL,
+
+                CONSTRAINT ck_directories_public_slug_format
+                    CHECK (length(public_slug) = 32 AND public_slug ~ '^[0-9a-f]+$'),
 
                 CONSTRAINT fk_directories_user
                     FOREIGN KEY (username)
@@ -119,6 +123,25 @@ try:
                 END IF;
             END;
             $file_links_pair_migration$;
+
+            -- Give every directory a stable opaque public ID, including existing folders.
+            ALTER TABLE directories ADD COLUMN IF NOT EXISTS public_slug TEXT;
+            ALTER TABLE directories
+                ALTER COLUMN public_slug SET DEFAULT replace(gen_random_uuid()::text, '-', '');
+
+            UPDATE directories
+            SET public_slug = replace(gen_random_uuid()::text, '-', '')
+            WHERE public_slug IS NULL
+               OR length(public_slug) <> 32
+               OR public_slug !~ '^[0-9a-f]+$';
+
+            ALTER TABLE directories ALTER COLUMN public_slug SET NOT NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_directories_public_slug
+                ON directories (public_slug);
+
+            ALTER TABLE directories DROP CONSTRAINT IF EXISTS ck_directories_public_slug_format;
+            ALTER TABLE directories ADD CONSTRAINT ck_directories_public_slug_format
+                CHECK (length(public_slug) = 32 AND public_slug ~ '^[0-9a-f]+$');
 
             -- Upgrade databases that already have the files table.
             ALTER TABLE files ADD COLUMN IF NOT EXISTS public_slug TEXT;

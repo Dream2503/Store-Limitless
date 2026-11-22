@@ -15,10 +15,11 @@ from core.utils.env import DATABASE_URL
 try:
     UserDict: TypeAlias = dict[str, str | datetime]
     DirectoryDict: TypeAlias = dict[str, int | str | datetime | None]
-    FileDict: TypeAlias = dict[str, int | str | datetime | list[str] | None]
+    FileLinkDict: TypeAlias = list[list[str | None]]
+    FileDict: TypeAlias = dict[str, int | str | datetime | FileLinkDict | None]
 
-    POOL: ConnectionPool[Connection[dict[str, int | str | datetime | list[str] | None]]] = cast(
-        "ConnectionPool[Connection[dict[str, int | str | datetime | list[str] | None]]]",
+    POOL: ConnectionPool[Connection[dict[str, int | str | datetime | FileLinkDict | None]]] = cast(
+        "ConnectionPool[Connection[dict[str, int | str | datetime | FileLinkDict | None]]]",
         cast("object", ConnectionPool(
             DATABASE_URL,
             kwargs={"row_factory": dict_row},
@@ -59,7 +60,7 @@ try:
                 size         BIGINT      NOT NULL,
                 modified_at  TIMESTAMPTZ NOT NULL,
                 data_center  TEXT        NOT NULL,
-                links        TEXT[]      NOT NULL,
+                links        JSONB       NOT NULL DEFAULT '[]'::jsonb,
                 deleted_at   TIMESTAMPTZ,
                 public_slug  TEXT        NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', ''),
                 username     TEXT        NOT NULL,
@@ -75,6 +76,49 @@ try:
                     FOREIGN KEY (username)
                         REFERENCES users (username)
             );
+
+            -- Migrate legacy PostgreSQL text[] chunk references into ordered
+            -- JSONB pairs: [message reference, nullable CDN URL]. This is safe
+            -- to run on every startup and preserves every existing message ID.
+            DO $file_links_pair_migration$
+            DECLARE
+                links_type TEXT;
+            BEGIN
+                SELECT udt_name
+                INTO links_type
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'files'
+                  AND column_name = 'links';
+
+                IF links_type IN ('_text', '_varchar') THEN
+                    ALTER TABLE files ADD COLUMN links_pair_jsonb JSONB;
+
+                    UPDATE files AS f
+                    SET links_pair_jsonb = COALESCE(
+                        (
+                            SELECT jsonb_agg(
+                                jsonb_build_array(source_link, NULL::text)
+                                ORDER BY source_order
+                            )
+                            FROM unnest(f.links) WITH ORDINALITY AS source(source_link, source_order)
+                        ),
+                        '[]'::jsonb
+                    );
+
+                    ALTER TABLE files DROP COLUMN links;
+                    ALTER TABLE files RENAME COLUMN links_pair_jsonb TO links;
+                    ALTER TABLE files ALTER COLUMN links SET DEFAULT '[]'::jsonb;
+                    ALTER TABLE files ALTER COLUMN links SET NOT NULL;
+                ELSIF links_type = 'jsonb' THEN
+                    ALTER TABLE files ALTER COLUMN links SET DEFAULT '[]'::jsonb;
+                    UPDATE files SET links = '[]'::jsonb WHERE links IS NULL;
+                    ALTER TABLE files ALTER COLUMN links SET NOT NULL;
+                ELSE
+                    RAISE EXCEPTION 'Unsupported files.links type: %', links_type;
+                END IF;
+            END;
+            $file_links_pair_migration$;
 
             -- Upgrade databases that already have the files table.
             ALTER TABLE files ADD COLUMN IF NOT EXISTS public_slug TEXT;

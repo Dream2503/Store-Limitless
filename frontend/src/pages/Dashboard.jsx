@@ -523,6 +523,20 @@ export default function DashboardPage({active = true} = {}) {
         }
 
         try {
+            const archiveName = downloadName.toLowerCase().endsWith(".zip") ? downloadName : `${downloadName}.zip`;
+
+            // ZIP downloads use the native Android HTTP client too. That keeps
+            // both link creation and the large archive stream out of WebView fetch.
+            if (typeof window.AndroidTransfers?.downloadZip === "function") {
+                window.AndroidTransfers.downloadZip(
+                    JSON.stringify(uniqueFileIds),
+                    JSON.stringify(uniqueFolderIds),
+                    archiveName,
+                    token
+                );
+                return;
+            }
+
             const response = await fetch(`${API_URL}/auth/files/zip-link`, {
                 method: "POST",
                 headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
@@ -541,7 +555,6 @@ export default function DashboardPage({active = true} = {}) {
             }
             if (!data.public_token) throw new Error("The server did not return a ZIP download token.");
 
-            const archiveName = downloadName.toLowerCase().endsWith(".zip") ? downloadName : `${downloadName}.zip`;
             const filenameQuery = new URLSearchParams({filename: archiveName}).toString();
             triggerBrowserDownload(`${API_URL}/public/download-zip/${encodeURIComponent(data.public_token)}?${filenameQuery}`);
         } catch (error) {

@@ -43,7 +43,7 @@ export default function DashboardWorkspace(props) {
         draggingKeys,
     } = props;
 
-    return (<div className="flex h-screen flex-1 flex-col md:ml-60">
+    return (<div className="flex h-screen w-full min-w-0 flex-1 flex-col md:ml-60">
         {/* Header */}
         <header
             className="fixed top-0 right-0 z-40 flex h-14 w-full items-center justify-between border-b border-[#2e2e2e] bg-[#171717] px-6 md:w-[calc(100%-240px)]">
@@ -89,7 +89,7 @@ export default function DashboardWorkspace(props) {
         </header>
 
         {/* Main View Area */}
-        <main className="dashboard-main-scroll flex-1 overflow-y-auto bg-[#1c1c1c] px-4 pb-8 pt-20 md:px-8">
+        <main className="dashboard-main-scroll min-w-0 w-full flex-1 overflow-y-auto bg-[#1c1c1c] px-4 pb-8 pt-20 md:px-8">
             <div
                 ref={selectionSurfaceRef}
                 onMouseDown={handleSelectionMouseDown}
@@ -102,7 +102,7 @@ export default function DashboardWorkspace(props) {
                     if (event.target.closest("[data-selection-id], [data-selection-ignore], button, input, textarea, select, a")) return;
                     clearSelection();
                 }}
-                className="dashboard-selection-surface relative min-h-full select-none"
+                className="dashboard-selection-surface relative min-h-full w-full min-w-0 select-none"
             >
                 {!isTrash ? (<div
                     className="dashboard-location-banner mb-6 w-full rounded-xl border border-[#343434] bg-gradient-to-r from-[#202020] via-[#1d1d1d] to-[#191919] px-4 py-3.5 shadow-[0_8px_28px_rgba(0,0,0,0.12)] sm:px-5">
@@ -113,9 +113,9 @@ export default function DashboardWorkspace(props) {
                         </div>
                         <div className="min-w-0 flex-1">
                             <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#707070]">Current location</p>
-                            <nav aria-label="Folder path" className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
+                            <nav aria-label="Folder path" className="mt-1 flex w-full min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
                                 {breadcrumbSegments.map(({label, path, isHome}, i) => (
-                                    <span key={`${path}-${i}`} className="inline-flex min-w-0 items-center gap-1.5">
+                                    <span key={`${path}-${i}`} className="inline-flex min-w-0 max-w-full items-center gap-1.5">
                                     {i > 0 && <span className="material-symbols-outlined text-[16px] text-[#555555]"
                                                     aria-hidden="true">chevron_right</span>}
                                         <button
@@ -180,7 +180,7 @@ export default function DashboardWorkspace(props) {
                             Folders
                         </h3>
 
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                        <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
                             {filteredFolders.map(({path, id, is_deleted: folderIsDeleted, total_size_bytes: totalSizeBytes}) => {
                                 const displayName = path.split("/").pop();
                                 const itemKey = `folder:${id}`;
@@ -211,7 +211,7 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openFolder(path);
                                     }}
-                                    className={`group relative select-none cursor-default rounded-lg border p-4 text-left transition-all duration-200 ease-out motion-reduce:transition-none ${isFolderDropTarget ? "border-[#3ecf8e] bg-[#3ecf8e]/[0.14] ring-2 ring-[#3ecf8e]/30" : isSelected ? "border-[#3ecf8e]/60 bg-[#3ecf8e]/[0.08] ring-1 ring-[#3ecf8e]/30" : "border-[#2e2e2e] bg-[#1f1f1f] hover:border-[#4d4d4d] hover:bg-[#232323]"}`}
+                                    className={`group relative min-w-0 select-none cursor-default rounded-lg border p-4 text-left transition-all duration-200 ease-out motion-reduce:transition-none ${isFolderDropTarget ? "border-[#3ecf8e] bg-[#3ecf8e]/[0.14] ring-2 ring-[#3ecf8e]/30" : isSelected ? "border-[#3ecf8e]/60 bg-[#3ecf8e]/[0.08] ring-1 ring-[#3ecf8e]/30" : "border-[#2e2e2e] bg-[#1f1f1f] hover:border-[#4d4d4d] hover:bg-[#232323]"}`}
                                     style={draggingKeys.has(itemKey) ? {
                                         opacity: 0, transform: "scale(0.985)", pointerEvents: "none",
                                     } : undefined}
@@ -219,7 +219,7 @@ export default function DashboardWorkspace(props) {
                                     <button
                                         type="button"
                                         draggable={false}
-                                        className={`block w-full select-none text-left ${isTrash ? "cursor-default" : "cursor-pointer"}`}
+                                        className={`block w-full min-w-0 select-none text-left ${isTrash ? "cursor-default" : "cursor-pointer"}`}
                                     >
                                                 <span
                                                     className="material-symbols-outlined text-[36px] text-[#898989] transition-colors group-hover:text-[#3ecf8e]"
@@ -271,9 +271,9 @@ export default function DashboardWorkspace(props) {
                             Files
                         </h3>
 
-                        <div className="overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
-                            <div className="min-w-[1040px]">
-                                <div className="grid grid-cols-[64px_minmax(360px,3fr)_110px_120px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                        <div className="min-w-0 overflow-hidden rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
+                            <div className="min-w-0 sm:min-w-[1040px]">
+                                <div className="hidden sm:grid sm:grid-cols-[64px_minmax(360px,3fr)_110px_120px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                     <div className="text-xs font-medium text-[#898989]">ID</div>
                                     <div className="text-xs font-medium text-[#898989]">Name</div>
                                     <div className="text-xs font-medium text-[#898989]">Size</div>
@@ -316,13 +316,13 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openSelectedItem(selectionItem);
                                     }}
-                                    className={`group grid min-w-[1040px] grid-cols-[64px_minmax(360px,3fr)_110px_120px_150px_100px_36px] select-none cursor-default items-center gap-3 px-4 py-2.5 transition-all duration-200 ease-out motion-reduce:transition-none ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
+                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_36px] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1040px] sm:grid-cols-[64px_minmax(360px,3fr)_110px_120px_150px_100px_36px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
                                     style={draggingKeys.has(itemKey) ? {
                                         opacity: 0, transform: "scale(0.995)", pointerEvents: "none",
                                     } : undefined}
                                 >
                                     {/* Sequential database ID, displayed without zero padding. */}
-                                    <div className="font-mono text-xs tabular-nums text-[#898989]">
+                                    <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">
                                         {file.id ?? "—"}
                                     </div>
 
@@ -343,28 +343,35 @@ export default function DashboardWorkspace(props) {
                                             <p className="mt-0.5 text-xs text-[#707070]">
                                                 {(file.name?.split(".").pop() || "FILE").toUpperCase()} · {(getFileKind(file.name) || "File").replace(/^./, (letter) => letter.toUpperCase())}
                                             </p>
+                                            <p className="mt-1 flex min-w-0 flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-[#858585] sm:hidden">
+                                                <span>ID {file.id ?? "—"}</span>
+                                                <span>{formatFileSize(file.size)}</span>
+                                                <span>{file.data_center || "—"}</span>
+                                                <span>{formatDate(file.modified_at)}</span>
+                                                <span>{Number.isFinite(Number(file.total_parts)) ? `${Number(file.total_parts)} parts` : "Parts —"}</span>
+                                            </p>
                                         </div>
                                     </div>
 
                                     {/* File size */}
-                                    <div className="font-mono text-xs tabular-nums text-[#898989]">
+                                    <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">
                                         {formatFileSize(file.size)}
                                     </div>
 
                                     {/* Data center */}
-                                    <div className="min-w-0">
+                                    <div className="hidden min-w-0 sm:block">
                                         <span className="inline-block max-w-full truncate rounded border border-[#363636] bg-[#242424] px-2 py-0.5 text-xs text-[#b4b4b4]">
                                             {file.data_center || "—"}
                                         </span>
                                     </div>
 
                                     {/* Last modified */}
-                                    <div className="text-xs tabular-nums text-[#898989]">
+                                    <div className="hidden text-xs tabular-nums text-[#898989] sm:block">
                                         {formatDate(file.modified_at)}
                                     </div>
 
                                     {/* Number of provider chunks */}
-                                    <div className="font-mono text-xs tabular-nums text-[#898989]">
+                                    <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">
                                         {Number.isFinite(Number(file.total_parts)) ? Number(file.total_parts) : "—"}
                                     </div>
 

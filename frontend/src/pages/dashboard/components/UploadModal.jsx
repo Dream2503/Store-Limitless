@@ -283,7 +283,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         break;
                     } catch (error) {
                         if (isItemCancelled()) {
-                            throw new Error("File upload was cancelled.");
+                            throw new Error("File upload was cancelled.", {cause: error});
                         }
                         if (cancelToken.cancelled) {
                             throw error;
@@ -678,7 +678,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                     });
                 } catch (error) {
                     if (error?.name === "AbortError") {
-                        throw new Error("The upload tray update timed out. The file transfer itself is not affected; retry the task if the queue does not resume.");
+                        throw new Error("The upload tray update timed out. The file transfer itself is not affected; retry the task if the queue does not resume.", {cause: error});
                     }
                     throw error;
                 } finally {

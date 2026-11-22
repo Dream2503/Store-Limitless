@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from backend.database.models.file import File
+from core.utils.discord_ import Discord
+from core.utils.progress import Progress, upload_growing_file
 from core.utils.telegram_ import Telegram
 
 
@@ -45,6 +50,115 @@ class StorageLinkPolicyTests(unittest.IsolatedAsyncioTestCase):
         clear_cdn_links.assert_awaited_once_with()
         download.assert_awaited_once_with("123456")
         download_with_cdn.assert_not_awaited()
+
+    async def test_discord_upload_returns_message_reference_and_latest_cdn_url(self) -> None:
+        cdn_url = "https://cdn.discordapp.com/attachments/channel/123456/chunk.bin?ex=latest"
+        message = SimpleNamespace(
+            id=123456,
+            attachments=[SimpleNamespace(url=cdn_url)],
+        )
+
+        with (
+            patch.object(Discord, "FILE_DUMP", SimpleNamespace(send=lambda **kwargs: None), create=True),
+            patch.object(Discord, "LOOP", object(), create=True),
+            patch("core.utils.discord_.discord.File", return_value=object()),
+            patch("core.utils.discord_.run_coroutine_threadsafe", return_value=object()),
+            patch("core.utils.discord_.wrap_future", new=AsyncMock(return_value=message)),
+        ):
+            result = await Discord.upload(b"chunk-data", "sample.part001", Progress("sample", "Uploading", 10))
+
+        self.assertEqual(result, ("123456", cdn_url))
+
+    async def test_upload_growing_file_persists_discord_message_and_cdn_pairs_in_part_order(self) -> None:
+        class DiscordUploadProvider:
+            NAME = "Discord"
+            USES_CDN = True
+            MAX_SIZE = 4
+            MAX_PARALLEL_UPLOADS = 2
+
+            @staticmethod
+            async def upload(chunk: bytes, filename: str, progress: Progress) -> tuple[str, str]:
+                part_number = filename.rsplit("part", 1)[1]
+                return (
+                    f"message-{part_number}",
+                    f"https://cdn.discordapp.com/attachments/{part_number}/chunk.bin?ex=current",
+                )
+
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "sample.bin"
+            source_path.write_bytes(b"0123456789")
+            file = File(
+                directory_id=1,
+                name="sample.bin",
+                type="application/octet-stream",
+                size=0,
+                data_center="Discord",
+                links=[],
+                username="test-user",
+            )
+
+            with patch("core.utils.progress.write_log"):
+                async for _ in upload_growing_file(
+                    file,
+                    source_path,
+                    DiscordUploadProvider,
+                    Progress("sample.bin", "Uploading", 10),
+                ):
+                    pass
+
+        self.assertEqual(
+            file.links,
+            [
+                ("message-001", "https://cdn.discordapp.com/attachments/001/chunk.bin?ex=current"),
+                ("message-002", "https://cdn.discordapp.com/attachments/002/chunk.bin?ex=current"),
+                ("message-003", "https://cdn.discordapp.com/attachments/003/chunk.bin?ex=current"),
+            ],
+        )
+        self.assertEqual(file.size, 10)
+
+    async def test_upload_growing_file_keeps_telegram_cdn_fields_null(self) -> None:
+        class TelegramUploadProvider:
+            NAME = "Telegram"
+            USES_CDN = False
+            MAX_SIZE = 4
+            MAX_PARALLEL_UPLOADS = 2
+
+            @staticmethod
+            async def upload(chunk: bytes, filename: str, progress: Progress) -> str:
+                part_number = filename.rsplit("part", 1)[1]
+                return f"telegram-message-{part_number}"
+
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "sample.bin"
+            source_path.write_bytes(b"0123456789")
+            file = File(
+                directory_id=1,
+                name="sample.bin",
+                type="application/octet-stream",
+                size=0,
+                data_center="Telegram",
+                links=[],
+                username="test-user",
+            )
+
+            with patch("core.utils.progress.write_log"):
+                async for _ in upload_growing_file(
+                    file,
+                    source_path,
+                    TelegramUploadProvider,
+                    Progress("sample.bin", "Uploading", 10),
+                ):
+                    pass
+
+        self.assertEqual(
+            file.links,
+            [
+                ("telegram-message-001", None),
+                ("telegram-message-002", None),
+                ("telegram-message-003", None),
+            ],
+        )
+
 
 
 if __name__ == "__main__":

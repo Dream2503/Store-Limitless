@@ -70,13 +70,14 @@ internal object MobileFileDownloader {
                 val totalBytes = connection.contentLengthLong
                 val mimeType = connection.contentType?.substringBefore(';')?.trim()
                     ?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
-                destination = createDestination(app, safeName, mimeType)
+                val currentDestination = createDestination(app, safeName, mimeType)
+                destination = currentDestination
 
                 var downloaded = 0L
                 var lastPercent = -1
                 var lastUpdate = 0L
                 connection.inputStream.buffered().use { input ->
-                    destination.output.buffered().use { output ->
+                    currentDestination.output.buffered().use { output ->
                         val buffer = ByteArray(DEFAULT_BUFFER_SIZE * 8)
                         while (true) {
                             val count = input.read(buffer)
@@ -112,7 +113,7 @@ internal object MobileFileDownloader {
                     )
                 }
 
-                destination.commit()
+                currentDestination.commit()
                 destination = null
                 showFinished(app, safeName, downloaded)
                 Log.i(TAG, "Saved $safeName to Downloads (${downloaded} bytes)")
@@ -218,8 +219,8 @@ internal object MobileFileDownloader {
     private fun safeFilename(value: String, fileId: Long): String {
         val normalized = Normalizer.normalize(value.trim(), Normalizer.Form.NFC)
             .substringAfterLast('/')
-            .substringAfterLast('\\\\')
-            .replace(Regex("[\\\\u0000-\\\\u001f\\\\u007f<>:\\"|?*]"), "_")
+            .substringAfterLast('\\')
+            .replace(Regex("[\\u0000-\\u001f\\u007f<>:\"|?*]"), "_")
             .trim(' ', '.')
             .take(180)
         return normalized.ifBlank { "StoreLimitless-$fileId" }

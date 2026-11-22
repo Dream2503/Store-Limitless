@@ -8,15 +8,13 @@ Users are keyed by username in the current schema and have no numeric ID.
 Run from the repository root:
     python backend/database/backup.py
 
-The default output is one CSV per public base table in a timestamped folder
-under BACKUP_DIR. The optional "pretty" format is retained for compatibility.
+The utility always overwrites one CSV file per public base table directly in BACKUP_DIR.
 """
 
 from __future__ import annotations
 
 import csv
 import json
-from argparse import ArgumentParser
 import shutil
 import tempfile
 from datetime import datetime, timezone
@@ -26,7 +24,6 @@ from typing import Any
 import psycopg
 import redis
 from psycopg import sql
-from tabulate import tabulate
 
 from core.config import BACKUP_DIR
 from core.utils.env import DATABASE_URL
@@ -342,10 +339,9 @@ def _export_table(
     connection: psycopg.Connection[Any],
     table_name: str,
     output_directory: Path,
-    output_format: str,
     table_index: int,
 ) -> int:
-    """Export one public table as CSV (default) or legacy pretty text."""
+    """Export one public table as a UTF-8 CSV file."""
 
     table = sql.Identifier("public", table_name)
     primary_key = _primary_key_columns(connection, table_name)
@@ -355,43 +351,33 @@ def _export_table(
         order_by = sql.SQL(", ").join(sql.Identifier(column) for column in primary_key)
         query += sql.SQL(" ORDER BY {}").format(order_by)
 
-    filename = output_directory / (f"{table_name}.csv" if output_format == "csv" else f"{table_name}.txt")
+    filename = output_directory / f"{table_name}.csv"
     row_count = 0
-    pretty_rows: list[list[object]] = []
 
     with connection.cursor(name=f"backup_export_{table_index}") as cursor:
         cursor.execute(query)
         headers = [str(column.name) for column in cursor.description]
 
-        if output_format == "csv":
-            with filename.open("w", newline="", encoding="utf-8-sig") as output:
-                writer = csv.writer(output)
-                writer.writerow(headers)
+        with filename.open("w", newline="", encoding="utf-8-sig") as output:
+            writer = csv.writer(output)
+            writer.writerow(headers)
 
-                while True:
-                    rows = cursor.fetchmany(CSV_BATCH_SIZE)
-                    if not rows:
-                        break
-                    writer.writerows(
-                        [_csv_value(value) for value in row]
-                        for row in rows
-                    )
-                    row_count += len(rows)
-        else:
-            for row in cursor:
-                pretty_rows.append([_csv_value(value) for value in row])
-            row_count = len(pretty_rows)
-            filename.write_text(
-                tabulate(pretty_rows, headers=headers, tablefmt="pretty", showindex=False),
-                encoding="utf-8",
-            )
+            while True:
+                rows = cursor.fetchmany(CSV_BATCH_SIZE)
+                if not rows:
+                    break
+                writer.writerows(
+                    [_csv_value(value) for value in row]
+                    for row in rows
+                )
+                row_count += len(rows)
 
     print(f"Saved {row_count} row(s) to {filename}")
     return row_count
 
 
-def create_backup(output_format: str = "csv") -> Path:
-    """Compact IDs, export all public tables, and overwrite the single existing backup set."""
+def create_backup() -> Path:
+    """Compact IDs, export all public tables, and overwrite the single existing CSV backup set."""
 
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     print(
@@ -436,25 +422,23 @@ def create_backup(output_format: str = "csv") -> Path:
                 print(f"Found {len(tables)} public table(s) to export.")
 
                 for index, row in enumerate(tables):
-                    table_name = str(row[0])
                     _export_table(
                         connection,
-                        table_name,
+                        str(row[0]),
                         staging_directory,
-                        output_format,
                         index,
                     )
 
-        # The ID changes and staged export are committed together. Sequence updates
-        # happen afterwards because PostgreSQL sequence changes are not transactional.
+        # Sequence updates happen after the data transaction because PostgreSQL
+        # sequence changes are not rolled back with ordinary table updates.
         database_committed = True
         with psycopg.connect(DATABASE_URL) as sequence_connection:
             with sequence_connection.transaction():
                 _reset_identity_sequence(sequence_connection, DIRECTORY_TABLE)
                 _reset_identity_sequence(sequence_connection, FILE_TABLE)
 
-        # Publish into the original BACKUP_DIR layout, replacing the previous
-        # table exports instead of creating another timestamped backup directory.
+        # Keep the original single-backup layout: users.csv, directories.csv,
+        # files.csv, etc. Replace each old CSV only after every new export succeeds.
         for staged_file in staging_directory.iterdir():
             if staged_file.is_file():
                 staged_file.replace(BACKUP_DIR / staged_file.name)
@@ -465,9 +449,8 @@ def create_backup(output_format: str = "csv") -> Path:
 
     except Exception as error:
         if database_committed:
-            # Do not discard the completed staged export after the database commits.
             raise RuntimeError(
-                "Database ID compaction and export were committed, but publishing the single backup set "
+                "Database ID compaction and CSV export were committed, but publishing the single backup set "
                 f"failed. Preserve/check the staged files at {staging_directory}. Original error: {error}"
             ) from error
 
@@ -476,20 +459,8 @@ def create_backup(output_format: str = "csv") -> Path:
 
 
 def main() -> int:
-    parser = ArgumentParser(
-        description="Compact directory/file IDs and export all public PostgreSQL tables."
-    )
-    parser.add_argument(
-        "format",
-        nargs="?",
-        choices=("csv", "pretty"),
-        default="csv",
-        help="Backup output format (default: csv).",
-    )
-    args = parser.parse_args()
-
     try:
-        create_backup(args.format)
+        create_backup()
     except Exception as error:
         print(f"Backup failed: {type(error).__name__}: {error}")
         return 1
@@ -498,5 +469,7 @@ def main() -> int:
     return 0
 
 
+if __name__ == "__main__":
+    raise SystemExit(main())
 if __name__ == "__main__":
     raise SystemExit(main())

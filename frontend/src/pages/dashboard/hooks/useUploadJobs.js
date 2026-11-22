@@ -423,7 +423,11 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
             if (transfer) {
                 if (!(transfer.cancelledItemIndexes instanceof Set)) transfer.cancelledItemIndexes = new Set();
                 transfer.cancelledItemIndexes.add(itemIndex);
-                for (const xhr of transfer.xhrs || []) xhr.abort();
+                const currentBatch = uploadJobs.find((job) => job.jobId === jobId);
+                const isCurrentItem = Number(currentBatch?.currentIndex || 0) === itemIndex;
+                if (isCurrentItem) {
+                    for (const xhr of transfer.xhrs || []) xhr.abort();
+                }
             }
 
             setUploadJobs((current) => current.map((job) => {

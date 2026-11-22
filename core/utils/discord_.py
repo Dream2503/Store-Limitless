@@ -77,51 +77,104 @@ class Discord(DataCenter, metaclass=ConfigMeta):
         exit(0)  # do something i dont want the return type to be ``str | None`` i want ``str``
 
     @staticmethod
-    async def download(flink: str) -> bytes:
-        """Retrieve a Discord attachment, retrying incomplete CDN reads without a short total timeout."""
+    async def _download_cdn_attachment(
+            url: str,
+            timeout: ClientTimeout,
+            expected_size: int | None = None,
+    ) -> tuple[bytes, str]:
+        """Read an attachment directly from its CDN URL without contacting Discord's API."""
+
+        async with ClientSession(timeout=timeout) as session:
+            async with session.get(url) as response:
+                if response.status != 200:
+                    raise OSError(f"Discord CDN returned HTTP {response.status}")
+
+                chunks: list[bytes] = []
+                async for chunk in response.content.iter_chunked(1024 * 1024):
+                    if chunk:
+                        chunks.append(chunk)
+
+                data = b"".join(chunks)
+                if not data:
+                    raise OSError("Discord CDN returned an empty attachment")
+                if expected_size is not None and len(data) != expected_size:
+                    raise OSError(
+                        f"Discord CDN returned {len(data)} bytes; expected {expected_size}"
+                    )
+
+                return data, str(response.url)
+
+    @staticmethod
+    async def download_with_cdn(
+            message_reference: str,
+            cdn_url: str | None,
+            expected_size: int | None = None,
+    ) -> tuple[bytes, str | None]:
+        """Try a cached CDN URL first, then refresh it through the Discord message API."""
 
         while not Discord.ready:
             await sleep(0.1)
 
-        last_error: Exception | None = None
-        timeout: ClientTimeout = ClientTimeout(total=None, sock_connect=30, sock_read=120)
+        timeout = ClientTimeout(total=None, sock_connect=30, sock_read=120)
 
+        # A previously cached CDN URL is the fast path. It avoids Discord API calls
+        # entirely while the attachment URL remains valid.
+        if cdn_url:
+            try:
+                return await Discord._download_cdn_attachment(cdn_url, timeout, expected_size)
+            except (ClientPayloadError, ClientConnectionError, TimeoutError, OSError) as error:
+                write_log(
+                    "WARNING",
+                    Discord,
+                    "CDN CACHE",
+                    "",
+                    f"Cached CDN URL failed for message {message_reference}; refreshing from Discord: {error}",
+                )
+
+        last_error: Exception | None = None
         for attempt in range(1, 6):
             try:
-                fetch_future = run_coroutine_threadsafe(Discord.FILE_DUMP.fetch_message(int(flink)), Discord.LOOP)
+                fetch_future = run_coroutine_threadsafe(
+                    Discord.FILE_DUMP.fetch_message(int(message_reference)),
+                    Discord.LOOP,
+                )
                 message: Message = await wrap_future(fetch_future)
 
                 if not message.attachments:
-                    raise OSError(f"No attachment found in Discord message {flink}")
+                    raise OSError(f"No attachment found in Discord message {message_reference}")
 
-                async with ClientSession(timeout=timeout) as session:
-                    async with session.get(message.attachments[0].url) as response:
-                        if response.status != 200:
-                            raise OSError(f"Discord CDN returned status {response.status}")
+                refreshed_url = message.attachments[0].url
+                return await Discord._download_cdn_attachment(
+                    refreshed_url,
+                    timeout,
+                    expected_size,
+                )
 
-                        chunks: list[bytes] = []
-
-                        async for chunk in response.content.iter_chunked(1024 * 1024):
-                            if chunk:
-                                chunks.append(chunk)
-
-                        data: bytes = b"".join(chunks)
-
-                        if not data:
-                            raise OSError(f"Discord CDN returned an empty attachment for message {flink}")
-
-                        return data
-
-            except (ClientPayloadError, ClientConnectionError, TimeoutError, OSError) as error:
+            except (ClientPayloadError, ClientConnectionError, TimeoutError, OSError, discord.HTTPException) as error:
                 last_error = error
-
                 if attempt == 5:
                     break
 
-                write_log("WARNING", Discord, "STREAM", "", f"CDN read for message {flink} failed (attempt {attempt}/5): {error}")
+                write_log(
+                    "WARNING",
+                    Discord,
+                    "STREAM",
+                    "",
+                    f"Discord message/CDN read failed for message {message_reference} "
+                    f"(attempt {attempt}/5): {error}",
+                )
                 await sleep(min(2 ** (attempt - 1), 8))
 
-        raise OSError(f"Could not retrieve Discord attachment {flink} after 5 attempts") from last_error
+        raise OSError(
+            f"Could not retrieve Discord attachment for message {message_reference} after 5 attempts"
+        ) from last_error
+
+    @staticmethod
+    async def download(flink: str) -> bytes:
+        """Compatibility wrapper for callers that only need the attachment bytes."""
+
+        data, _ = await Discord.download_with_cdn(flink, None)
+        return data
 
     @staticmethod
     @app.event

@@ -25,10 +25,10 @@ _API_SERVER: Any | None = None
 _FRONTEND_SERVER: Any | None = None
 
 
-def _write_startup_log(data_dir: str, message: str) -> None:
-    """Persist startup diagnostics in app-private storage."""
+def _write_startup_log(data_dir: str, message: str, logs_dir: str | None = None) -> None:
+    """Persist startup diagnostics in the visible Android/media log directory."""
     try:
-        path = Path(data_dir) / "mobile-startup.log"
+        path = Path(logs_dir or os.environ.get("STORELIMITLESS_LOG_DIR") or data_dir) / "mobile-startup.log"
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as stream:
             stream.write(message.rstrip() + "\n")
@@ -36,7 +36,7 @@ def _write_startup_log(data_dir: str, message: str) -> None:
         pass
 
 
-def _load_environment(data_dir: str, frontend_dir: str, config_json: str) -> None:
+def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) -> None:
     """Apply Android configuration before importing any backend modules."""
     config = json.loads(config_json)
     database_url = str(config.get("DATABASE_URL", "")).strip()
@@ -67,6 +67,7 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str) -> Non
         raise ValueError("Configure at least one complete Discord or Telegram storage provider.")
 
     app_data = Path(data_dir).expanduser().resolve()
+    logs_path = Path(logs_dir).expanduser().resolve()
     frontend = Path(frontend_dir).expanduser().resolve()
     if not (frontend / "index.html").is_file():
         raise FileNotFoundError(f"Bundled frontend was not installed at {frontend}")
@@ -75,12 +76,13 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str) -> Non
     cache_dir = app_data / "cache"
     temp_dir = app_data / "tmp"
     transfer_dir = app_data / "transfer"
-    for directory in (app_data, python_home, cache_dir, temp_dir, transfer_dir):
+    for directory in (app_data, logs_path, python_home, cache_dir, temp_dir, transfer_dir):
         directory.mkdir(parents=True, exist_ok=True)
 
     values = {
         "STORELIMITLESS_PLATFORM": "android",
         "STORELIMITLESS_DATA_DIR": str(app_data),
+        "STORELIMITLESS_LOG_DIR": str(logs_path),
         "STORELIMITLESS_FRONTEND_DIR": str(frontend),
         "STORELIMITLESS_API_URL": "http://127.0.0.1:8000",
         "VITE_API_URL": "http://127.0.0.1:8000",
@@ -137,12 +139,14 @@ def _verify_database() -> None:
             raise RuntimeError("PostgreSQL did not return a health-check result.")
 
 
-def _serve(data_dir: str, frontend_dir: str, config_json: str) -> None:
+def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) -> None:
     """Run FastAPI and the static frontend on loopback in one asyncio thread."""
     global _STATE, _ERROR, _API_SERVER, _FRONTEND_SERVER
 
     try:
-        _load_environment(data_dir, frontend_dir, config_json)
+        os.environ["STORELIMITLESS_LOG_DIR"] = str(Path(logs_dir).expanduser().resolve())
+        Path(logs_dir).expanduser().mkdir(parents=True, exist_ok=True)
+        _load_environment(data_dir, frontend_dir, config_json, logs_dir)
 
         import asyncio
         from fastapi.middleware.cors import CORSMiddleware
@@ -266,6 +270,7 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str) -> None:
                     data_dir,
                     "StoreLimitless localhost API ready at http://127.0.0.1:8000; "
                     "frontend ready at http://127.0.0.1:5173.",
+                    logs_dir,
                 )
 
                 done, _ = await asyncio.wait(
@@ -326,10 +331,10 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str) -> None:
         with _LOCK:
             _STATE = "failed"
             _ERROR = detail
-        _write_startup_log(data_dir, traceback.format_exc())
+        _write_startup_log(data_dir, traceback.format_exc(), logs_dir)
 
 
-def start(data_dir: str, frontend_dir: str, config_json: str) -> str:
+def start(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str | None = None) -> str:
     """Start the embedded local servers once and return immediately."""
     global _SERVER_THREAD, _STATE, _ERROR
 
@@ -342,9 +347,10 @@ def start(data_dir: str, frontend_dir: str, config_json: str) -> str:
 
         _STATE = "starting"
         _ERROR = ""
+        resolved_logs_dir = logs_dir or str(Path(data_dir) / "logs")
         _SERVER_THREAD = threading.Thread(
             target=_serve,
-            args=(data_dir, frontend_dir, config_json),
+            args=(data_dir, frontend_dir, config_json, resolved_logs_dir),
             name="storelimitless-local-servers",
             daemon=True,
         )

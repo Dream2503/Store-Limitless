@@ -110,9 +110,9 @@ class Redis:
 
         if environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android":
             from backend.database.sqlite_redis import SQLiteRedisClient
-            from core.config import BASE_DIR
+            from core.config import TRANSFER_PATH
 
-            cls.redis = SQLiteRedisClient(BASE_DIR / "redis.sqlite3")
+            cls.redis = SQLiteRedisClient(TRANSFER_PATH / "redis.sqlite3")
             try:
                 await cls.redis.initialize()
             except Exception as error:

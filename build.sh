@@ -57,7 +57,7 @@ Environment overrides:
   VERSION=0.1.0
   GITHUB_RELEASE_TAG=v0.1.0
   GITHUB_REPO=Dream2503/Store-Limitless
-  ALLOW_PUBLIC_APK_WITH_EMBEDDED_SECRETS=1  Explicitly override the public-release safeguard
+  ALLOW_PUBLIC_RELEASE_WITH_EMBEDDED_SECRETS=1  Explicitly override the public-release safeguard
 USAGE
 }
 
@@ -119,12 +119,13 @@ log "Checking GitHub authentication"
 gh auth status --hostname github.com >/dev/null 2>&1 \
     || die "GitHub CLI is not authenticated. Run 'gh auth login' with access to $GITHUB_REPO."
 
-# The Android APK embeds secrets extracted from core/utils/env.py. A public
-# GitHub release would make those credentials downloadable by anyone.
+# The PyInstaller desktop executables and Android APK can contain credentials
+# from the local core/utils/env.py used for the build. Public release assets
+# would make those embedded credentials downloadable by anyone.
 REPOSITORY_VISIBILITY="$(gh repo view "$GITHUB_REPO" --json visibility --jq '.visibility' 2>/dev/null)" \
-    || die "Could not determine the visibility of $GITHUB_REPO; refusing to publish an APK containing credentials."
-if [[ "${REPOSITORY_VISIBILITY^^}" == "PUBLIC" && "${ALLOW_PUBLIC_APK_WITH_EMBEDDED_SECRETS:-0}" != "1" ]]; then
-    die "Refusing to publish the credential-containing Android APK to public repository $GITHUB_REPO. Keep the repository/release private, remove secrets from the APK, or explicitly set ALLOW_PUBLIC_APK_WITH_EMBEDDED_SECRETS=1 after rotating and accepting exposure of the embedded credentials."
+    || die "Could not determine the visibility of $GITHUB_REPO; refusing to publish release artifacts containing configuration."
+if [[ "${REPOSITORY_VISIBILITY^^}" == "PUBLIC" && "${ALLOW_PUBLIC_RELEASE_WITH_EMBEDDED_SECRETS:-0}" != "1" ]]; then
+    die "Refusing to publish binaries built with local core/utils/env.py secrets to public repository $GITHUB_REPO. Make the repository private or remove credentials from the packaged binaries. Only after rotating credentials and accepting exposure, explicitly set ALLOW_PUBLIC_RELEASE_WITH_EMBEDDED_SECRETS=1."
 fi
 
 export VERSION

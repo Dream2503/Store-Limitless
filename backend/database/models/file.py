@@ -291,7 +291,7 @@ class File(BaseModel):
 
         lock = _FILE_LINK_UPDATE_LOCKS.setdefault((self.username, self.id), Lock())
         async with lock:
-            message_reference, current_cdn_url = self.links[part_index]
+            _, current_cdn_url = self.links[part_index]
             if current_cdn_url == cdn_url:
                 return
 

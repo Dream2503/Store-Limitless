@@ -9,6 +9,12 @@ function parentFolderPath(path) {
     return parts.slice(0, -1).join("/");
 }
 
+function formatTimestamp(value) {
+    if (!value) return "Unknown";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "Unknown" : date.toLocaleString();
+}
+
 function publicFileDownloadUrl(shareId) {
     return API_URL + "/public/download/" + encodeURIComponent(String(shareId || ""));
 }
@@ -23,8 +29,9 @@ function PublicItemDetailsModal({item, rootName, onClose}) {
     const object = item?.object || {};
     const extension = item?.name?.includes(".") ? item.name.split(".").pop().toUpperCase() : "";
     const type = isFolder ? "Folder" : (object.type || extension || "File");
+    const folderParentPath = isFolder ? parentFolderPath(item.path) : "";
     const location = isFolder
-        ? (item.path ? rootName + (item.path ? "/" + parentFolderPath(item.path) : "") : "Shared root")
+        ? (folderParentPath ? rootName + "/" + folderParentPath : rootName)
         : (item.folder_path ? rootName + "/" + item.folder_path : rootName);
     const rows = [
         {label: "Type", value: type},
@@ -668,7 +675,7 @@ export default function PublicFolder() {
                                 <div className="min-w-0 flex-1">
                                     <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#83a18d]">Public folder</p>
                                     <h1 className="mt-1 break-words text-2xl font-semibold text-white sm:text-3xl">{rootFolderName}</h1>
-                                    <p className="mt-2 text-xs text-[#91a396]">Read-only access · Updated {formatDate(manifest.folder?.modified_at)}</p>
+                                    <p className="mt-2 text-xs text-[#91a396]">Read-only access · Updated {formatTimestamp(manifest.folder?.modified_at)}</p>
                                 </div>
                                 <div className="grid grid-cols-3 gap-2 sm:min-w-[300px]">
                                     <div className="rounded-lg border border-[#34483a] bg-black/15 px-3 py-2.5">

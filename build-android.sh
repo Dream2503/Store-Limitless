@@ -40,8 +40,17 @@ mkdir -p "$LOCAL_OPT" "$DOWNLOAD_CACHE"
 APT_GET="$(command -v apt-get || true)"
 [[ -n "$APT_GET" ]] || die "apt-get was not found. This automatic installer currently targets Ubuntu/Debian."
 
-if [[ "$(id -u)" -eq 0 ]]; then SUDO=(); elif command -v sudo >/dev/null 2>&1; then SUDO=(sudo); else
-    die "Missing system packages need administrator privileges. Install them manually or rerun with sudo access."
+if [[ "$(id -u)" -eq 0 ]]; then
+    SUDO=()
+    NEEDS_PRIVILEGE=0
+elif command -v sudo >/dev/null 2>&1; then
+    SUDO=(sudo)
+    NEEDS_PRIVILEGE=1
+else
+    # Existing toolchains can still be reused without sudo. Fail only if a
+    # missing system package actually needs to be installed.
+    SUDO=()
+    NEEDS_PRIVILEGE=1
 fi
 
 apt_package_installed() {
@@ -54,6 +63,9 @@ install_apt_packages() {
         if ! apt_package_installed "$package"; then missing+=("$package"); fi
     done
     if [[ "${#missing[@]}" == "0" ]]; then log "System dependencies already installed"; return; fi
+    if [[ "$NEEDS_PRIVILEGE" -eq 1 && "${#SUDO[@]}" -eq 0 ]]; then
+        die "Missing system packages need administrator privileges: ${missing[*]}. Install them manually or rerun with sudo access."
+    fi
     log "Installing missing system packages: ${missing[*]}"
     "${SUDO[@]}" "$APT_GET" update
     "${SUDO[@]}" "$APT_GET" install -y --no-install-recommends "${missing[@]}"

@@ -1333,7 +1333,7 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
         # Use the same limit as the shared FIFO lease manager. Each worker
         # holds one lease from source download through storage save, and takes
         # the next file immediately after releasing its completed file.
-        download_concurrency = UPLOAD_CONCURRENCY
+        download_concurrency = min(UPLOAD_CONCURRENCY, len(descriptors))
         for index, (entry, relative_parts, target_directory) in enumerate(descriptors):
             file_id = str(getattr(entry, "id"))
             download_queue.put_nowait((index, file_id, relative_parts, target_directory, items[index]))

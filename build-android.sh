@@ -197,7 +197,7 @@ if [[ -z "$SDKMANAGER" ]]; then
     SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
 fi
 [[ -x "$SDKMANAGER" ]] || die "Android SDK sdkmanager was not found."
-export PATH="$SDK_ROOT/platform-tools:$SDK_ROOT/cmdline-tools/latest/bin:$PATH"
+export PATH="$(dirname "$SDKMANAGER"):$SDK_ROOT/platform-tools:$SDK_ROOT/cmdline-tools/latest/bin:$PATH"
 
 log "Accepting Android SDK licences"
 set +e

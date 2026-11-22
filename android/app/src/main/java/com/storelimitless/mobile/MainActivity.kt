@@ -192,11 +192,11 @@ class MainActivity : Activity() {
             } catch (error: Exception) {
                 Log.e(TAG, "Embedded Python backend could not start", error)
                 runOnUiThread {
-                    Toast.makeText(
-                        this,
-                        "StoreLimitless backend could not start. See Android logs.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    showStartupMessage(
+                        "StoreLimitless could not initialize its embedded Python runtime.\n\n" +
+                            (error.message ?: error.toString()) +
+                            "\n\nCheck Android Studio Logcat for the full error."
+                    )
                 }
             }
         }

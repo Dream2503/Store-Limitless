@@ -1,57 +1,92 @@
 # StoreLimitless Android
 
-The Android app is a native Kotlin shell around the existing React interface. It
-packages the production Vite build into the APK and connects to the existing
-authenticated StoreLimitless API. Database access and Discord/Telegram provider
-credentials remain on the server; they are not copied into the APK.
+This is a **standalone Android build** of StoreLimitless. The APK contains the
+React frontend, a Chaquopy Python 3.12 runtime, the FastAPI backend, its
+Android-compatible dependencies, and the Android native shell.
 
-## Mobile architecture
+It does not use the hosted Vercel frontend or hosted StoreLimitless API.
 
-- Kotlin `MainActivity` hosts the bundled React app in Android WebView.
-- The app uses the stable API proxy `https://cdn-storelimitless.vercel.app` by default.
-- WebView serves the bundled interface under the virtual origin
-  `https://storelimitless.vercel.app`. This matches the origin permitted by
-  the current stable API proxy's CORS configuration. The origin is virtual:
-  assets are loaded from the APK through AndroidX WebKit's
-  `WebViewAssetLoader`; the app does not fetch the website's HTML.
-- First-run setup stores only the HTTPS API base URL, encrypted with AES-GCM
-  using a non-exportable Android Keystore key. The user can change it later
-  from **API settings** in the dashboard sidebar.
-- The frontend keeps using its existing login, upload, download, copy, queue,
-  and streaming endpoints. User authentication remains the existing bearer-token
-  flow.
-- Android's Storage Access Framework handles multi-file and folder selection.
-  Folder relative paths are passed to the React upload flow so nested folders
-  are recreated on the server. Folder enumeration is limited to 5,000 files.
-- The React upload queue informs the Android layer when work becomes active.
-  Android 14+ schedules a User-Initiated Data Transfer Job; earlier versions use
-  a `dataSync` foreground service with a persistent notification.
-- The transfer component keeps the app process eligible to run while the app is
-  backgrounded. The current upload body still runs in WebView and depends on
-  the selected browser `File` handles. Android cannot resume a transfer after a
-  force-stop, data clear, or process loss that destroys those handles; users
-  must reopen the app and submit the affected files again.
+## Local-server architecture
 
-## API configuration
+When the APK opens, it starts both StoreLimitless servers inside the Android
+application process:
 
-The default API URL is:
+| Component | Local address |
+|---|---|
+| React frontend (served from bundled Vite build) | `http://127.0.0.1:5173` |
+| FastAPI backend | `http://127.0.0.1:8000` |
+| Redis-compatible cache and job state | App-private SQLite database |
 
-`https://cdn-storelimitless.vercel.app`
+The WebView opens the local frontend at port 5173. The frontend's runtime
+`/config.js` endpoint points its API calls to port 8000, matching the desktop
+`HOST = "LOCAL"` behaviour.
 
-The Vercel proxy uses the backend's current upstream registration, so a new
-Cloudflare Quick Tunnel can be registered without rebuilding the APK.
+Android does not run the desktop process manager in `core/main.py`. That
+process manager starts desktop Vite, a Redis server, FTP, Cloudflare Tunnel,
+and other operating-system processes which are not part of the Android app.
+Instead, `mobile_runtime.py` starts the API and bundled static frontend
+directly on loopback, initializes the SQLite state adapter, and keeps their
+lifecycle in the Android app process.
 
-A custom API base URL must:
+## First-run configuration
 
-1. Use HTTPS and point to the root of the StoreLimitless API.
-2. Implement the same `/auth/*` and `/public/*` routes used by the frontend.
-3. Allow the WebView app origin `https://storelimitless.vercel.app` in its CORS
-   policy, including `Authorization`, `Content-Type`, and upload headers.
+On first launch, enter the same backend configuration values used by your
+StoreLimitless LOCAL installation:
 
-Do not enter database credentials, Supabase service-role keys, JWT signing
-secrets, or storage-provider tokens in the app. Configure those only on the
-trusted backend server. The encrypted Android setting is a server address, not
-a secret store for backend infrastructure credentials.
+- **PostgreSQL connection URL** (`DATABASE_URL`), for example a Supabase
+  PostgreSQL connection string with TLS enabled.
+- **JWT signing secret** (`SECRET_KEY`), at least 32 characters.
+- At least one complete storage provider:
+  - Discord bot token and file-dump channel ID; or
+  - Telegram API ID, API hash, bot token, and file-dump chat/channel ID.
+
+Google API key, Telegram user session string, and proxy token are optional.
+
+The values are encrypted at rest with AES-GCM using an Android Keystore key.
+They are decrypted only when the embedded Python server starts. The app
+connects directly from the phone to the configured PostgreSQL database and
+Discord/Telegram provider. The APK does not contain your personal server
+credentials.
+
+You can change these values later using **Local server settings** in the
+dashboard sidebar. Saving new settings restarts the app process so all Python
+modules are re-imported with the updated environment.
+
+## Android-specific backend adaptations
+
+- The existing PostgreSQL model layer uses the pure-Python `pg8000` adapter
+  on Android. The same PostgreSQL schema initialization and migration script
+  runs on first boot and subsequent app starts. Windows/Linux continue using
+  the existing `psycopg_pool` path.
+- The existing Redis facade uses `SQLiteRedisClient` on Android. The desktop
+  Redis server and redis-py client remain unchanged.
+- The embedded backend uses the bundled frontend files in app-private storage
+  and runs both HTTP listeners on loopback only.
+- Pydantic 1.10 is used in the Android package to avoid a compiled
+  `pydantic-core` dependency. A compatibility base model preserves the small
+  Pydantic v2 API surface used by the existing database models.
+- Android document and folder pickers use the Storage Access Framework.
+  Nested folder paths are preserved during upload. Folder enumeration is
+  limited to 5,000 files.
+- Android 14+ uses a User-Initiated Data Transfer Job while earlier versions
+  use a foreground `dataSync` service for transfers.
+
+## Features not yet native on Android
+
+The standalone app runs its own local API, but not every desktop-only optional
+service has an Android implementation yet:
+
+- Python `libtorrent` is a native desktop extension and is not included in this
+  Chaquopy build. The API can start normally, but torrent preview/download
+  endpoints report that the Android torrent engine is unavailable. An
+  Android-ABI libtorrent build and bridge are still required.
+- The desktop FTP server, Playwright/browser automation, Cloudflare Tunnel
+  manager, and desktop Redis server are not bundled. They are not required for
+  local WebView access to the API and ordinary file uploads/downloads.
+- Android background scheduling keeps the app process eligible while
+  transfers are active. A WebView upload still owns browser File handles, so a
+  force-stop or process death can interrupt an in-flight upload. This build
+  does not yet provide native, process-death-resumable transfer workers.
 
 ## Build prerequisites
 
@@ -59,15 +94,17 @@ Install:
 
 1. Android Studio with Android SDK Platform 36 and Build Tools 36.
 2. JDK 17.
-3. Gradle 8.13 (or open the project in Android Studio and use its Gradle wrapper).
+3. Gradle 8.13 (or open the project in Android Studio and use its Gradle
+   integration).
 4. Node.js 22.12 or newer and npm.
 
-Python is not required to build the APK. The GitHub Actions workflow still sets
-up Python to run the repository's standalone SQLite adapter tests.
+Chaquopy embeds Python 3.12 and installs the Android-specific package list from
+`android/requirements-mobile.txt`. Python does not need to be installed
+separately on the build machine.
 
 ## Build a debug APK
 
-Open the `android/` directory in Android Studio, let Gradle sync, then run
+Open the `android/` directory in Android Studio and run
 `app > Tasks > build > assembleDebug`.
 
 Or from the `android/` directory:
@@ -82,24 +119,19 @@ The APK is written to:
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-## Build it on GitHub
+## GitHub Actions build
 
-The workflow **Build StoreLimitless Android APK** runs on pushes affecting the
-Android or frontend project and can also be started manually:
+The **Build StoreLimitless Android APK** workflow runs for changes to the
+Android, backend, core, frontend, or workflow sources. It can also be started
+manually from the Actions tab on the `mobile-development` branch.
 
-1. Open the repository's **Actions** tab.
-2. Select **Build StoreLimitless Android APK**.
-3. Select `mobile-development` and choose **Run workflow**.
-4. Download the `storelimitless-android-debug` artifact after a successful run.
+The workflow tests the SQLite state adapter, builds the Vite frontend,
+assembles the standalone debug APK, and uploads
+`storelimitless-android-debug` as an artifact.
 
-The workflow runs the existing SQLite adapter tests, builds the Vite frontend,
-assembles the debug APK, and uploads the APK as a build artifact.
+## Startup diagnostics
 
-## Known limits
-
-This APK is a remote API client, not a port of the desktop process manager.
-Desktop-only components such as Playwright, FTP, Cloudflare process management,
-and the Python torrent engine run on the configured backend and are not bundled
-into the Android package. Torrent imports work only when the connected server
-supports them. The mobile app does not currently ship a local Android-native
-libtorrent engine or a process-death-resumable native transfer worker.
+The app writes the Python bootstrap traceback to
+`files/mobile-startup.log` in its application-private storage. Runtime logs
+are written to `files/logs.log`. Use Android Studio's Logcat and Device File
+Explorer to inspect them when the local servers fail to start.

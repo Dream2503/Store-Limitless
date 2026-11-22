@@ -1,0 +1,23 @@
+# Android-only embedded StoreLimitless server dependencies.
+# Deliberately excludes desktop-only psycopg, Redis server, Playwright, pyftpdlib,
+# asyncssh and Python libtorrent. Android uses pg8000 + SQLiteRedisClient.
+fastapi==0.103.2
+uvicorn==0.23.2
+pydantic==1.10.15
+aiofiles==23.2.1
+python-multipart==0.0.12
+pg8000==1.31.2
+filelock==3.16.1
+requests==2.32.3
+gdown==6.0.0
+yt-dlp
+discord.py==2.3.2
+telethon==1.36.0
+passlib==1.7.4
+bcrypt==3.2.2
+python-jose==3.3.0
+# Chaquopy Android ABI wheels for Python 3.12 (arm64-v8a and x86_64).
+aiohttp==3.9.1
+multidict==6.0.4
+frozenlist==1.4.0
+yarl==1.9.3

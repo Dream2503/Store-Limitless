@@ -28,6 +28,7 @@ class Telegram(DataCenter, metaclass=ConfigMeta):
     TOKEN: str = TELEGRAM_TOKEN
     FILE_DUMP_ID: int = TELEGRAM_FILE_DUMP_ID
     FILE_DUMP: TelegramClient
+    ready: bool = False
 
     @staticmethod
     async def upload(chunk: bytes, filename: str, progress: Progress) -> str:
@@ -92,6 +93,7 @@ class Telegram(DataCenter, metaclass=ConfigMeta):
             if me is None:
                 raise RuntimeError("Telegram returned no account identity after connecting")
 
+            Telegram.ready = True
             write_log("INFO", Telegram, "INIT", me.username or str(me.id), f"Bot is online. Logged in (id={me.id})")
 
         except Exception as error:
@@ -107,6 +109,7 @@ class Telegram(DataCenter, metaclass=ConfigMeta):
 
             if client is not None:
                 await client.disconnect()
+            Telegram.ready = False
 
             # Telethon may already have removed the SQLite session during disconnect.
             # Shutdown should remain idempotent when the session file is absent.

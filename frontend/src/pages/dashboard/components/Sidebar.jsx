@@ -80,7 +80,7 @@ export default function Sidebar({activeTab, onTabSelect, onLogout, onUploadClick
                     className="flex h-8 items-center gap-2.5 rounded-md px-2.5 text-sm text-[#898989] transition-colors hover:bg-white/5 hover:text-[#fafafa]"
                 >
                     <span className="material-symbols-outlined text-[18px]" aria-hidden="true">settings</span>
-                    API settings
+                    Local server settings
                 </button>}
                 <button
                     type="button"

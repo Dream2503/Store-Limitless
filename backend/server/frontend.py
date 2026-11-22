@@ -13,7 +13,9 @@ from fastapi.responses import Response
 
 BASE_DIR: Path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
 
-FRONTEND_DIR: Path = (BASE_DIR / "frontend" / "dist").resolve()
+FRONTEND_DIR: Path = Path(
+    environ.get("STORELIMITLESS_FRONTEND_DIR", str(BASE_DIR / "frontend" / "dist"))
+).expanduser().resolve()
 INDEX_FILE: Path = FRONTEND_DIR / "index.html"
 
 frontend_app: FastAPI = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)

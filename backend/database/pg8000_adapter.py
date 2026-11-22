@@ -13,6 +13,8 @@ from typing import Any, Iterator, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from backend.database.postgres_types import Jsonb
+from backend.database.sql_script import split_sql_statements
+
 
 
 class DictCursor:
@@ -81,6 +83,23 @@ class AndroidPostgresConnection:
         return statement, tuple(values)
 
     def execute(self, statement: str, params: object = None) -> DictCursor:
+        if params is None:
+            statements = split_sql_statements(statement)
+            if len(statements) > 1:
+                last_cursor: DictCursor | None = None
+                try:
+                    for sql_statement in statements:
+                        if last_cursor is not None:
+                            last_cursor.close()
+                        last_cursor = self.execute(sql_statement)
+                except Exception:
+                    if last_cursor is not None:
+                        last_cursor.close()
+                    raise
+                if last_cursor is None:
+                    raise ValueError("PostgreSQL script did not contain an executable statement.")
+                return last_cursor
+
         statement, params = self._prepare(statement, params)
         cursor = self._connection.cursor()
         cursor.execute(statement, params)

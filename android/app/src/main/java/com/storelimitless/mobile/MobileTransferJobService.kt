@@ -49,6 +49,20 @@ class MobileTransferJobService : JobService() {
             )
         }
 
+        Thread({
+            try {
+                EmbeddedPythonRuntime.start(applicationContext)
+            } catch (error: Exception) {
+                Log.e(TAG, "Could not restore the local StoreLimitless servers for a transfer", error)
+                handler.post {
+                    currentParams?.let { activeParams ->
+                        currentParams = null
+                        jobFinished(activeParams, true)
+                    }
+                }
+            }
+        }, "storelimitless-background-runtime").start()
+
         handler.removeCallbacks(completionCheck)
         handler.post(completionCheck)
         return true

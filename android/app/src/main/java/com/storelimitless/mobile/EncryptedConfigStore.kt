@@ -12,8 +12,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Stores backend/provider configuration encrypted with a non-exportable Android Keystore key.
- * The private key material never enters Python, JavaScript, or the APK assets.
+ * Encrypts local PostgreSQL, JWT, and storage-provider settings at rest using
+ * a non-exportable Android Keystore AES-GCM key.
  */
 internal object EncryptedConfigStore {
     private const val PREFS = "storelimitless_secure_config"

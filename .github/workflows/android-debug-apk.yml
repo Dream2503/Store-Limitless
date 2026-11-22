@@ -7,9 +7,8 @@ on:
       - mobile-development
     paths:
       - "android/**"
-      - "backend/database/sqlite_redis.py"
-      - "backend/database/redis_server.py"
-      - "core/config.py"
+      - "backend/**"
+      - "core/**"
       - "frontend/**"
       - ".github/workflows/android-debug-apk.yml"
 
@@ -37,7 +36,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run SQLite Redis adapter tests
+      - name: Validate embedded Python syntax
+        run: python -m compileall -q backend core android/app/src/main/python
+
+      - name: Run SQLite and PostgreSQL adapter tests
         run: python -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Set up Node.js

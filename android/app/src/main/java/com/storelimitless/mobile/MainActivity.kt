@@ -2,6 +2,8 @@ package com.storelimitless.mobile
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -16,7 +18,6 @@ import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -25,24 +26,23 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.webkit.WebViewAssetLoader
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private lateinit var webView: WebView
+    private val startupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     @Volatile private var folderPickerNext = false
     private var folderPickerRequest = false
-    private var apiOrigin = DEFAULT_API_URL
     private var appLoaded = false
     private var showingConfigScreen = false
 
     private val fileChooserRequestCode = 4107
     private val folderChooserRequestCode = 4108
-    // Match the production frontend origin allowed by the stable API proxy's CORS policy.
-    private val appOrigin = "https://storelimitless.vercel.app"
+    private val frontendUrl = "http://127.0.0.1:5173"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,26 +51,28 @@ class MainActivity : Activity() {
         configureWebView()
 
         val savedConfig = EncryptedConfigStore.load(this)
-        val configuredEndpoint = normalizeApiUrl(savedConfig?.optString("API_URL").orEmpty())
-        if (configuredEndpoint == null) {
-            // Clear credentials left by the earlier embedded-server setup.
-            // Android now stores only the public API base URL.
-            if (savedConfig != null) {
-                EncryptedConfigStore.save(this, JSONObject().put("API_URL", DEFAULT_API_URL))
-            }
-            showConfigScreen(JSONObject().put("API_URL", DEFAULT_API_URL))
+        if (!isConfigurationComplete(savedConfig)) {
+            showConfigScreen(savedConfig)
         } else {
-            apiOrigin = configuredEndpoint
-            // Older scaffold builds stored database/provider secrets locally.
-            // Replace those settings with only the public API endpoint.
-            if (savedConfig?.length() != 1 || savedConfig?.optString("API_URL") != configuredEndpoint) {
-                EncryptedConfigStore.save(this, JSONObject().put("API_URL", configuredEndpoint))
-            }
-            launchApp()
+            startLocalBackend()
         }
 
         MobileTransferScheduler.restoreActiveState(this)
         requestNotificationPermission()
+    }
+
+    private fun isConfigurationComplete(config: JSONObject?): Boolean {
+        if (config == null) return false
+        val databaseUrl = config.optString("DATABASE_URL").trim()
+        val secret = config.optString("SECRET_KEY").trim()
+        val hasDiscord = config.optString("DISCORD_TOKEN").isNotBlank() &&
+            config.optString("DISCORD_FILE_DUMP_ID").toLongOrNull()?.let { it > 0L } == true
+        val hasTelegram = config.optString("TELEGRAM_API_ID").toIntOrNull()?.let { it > 0 } == true &&
+            config.optString("TELEGRAM_API_HASH").isNotBlank() &&
+            config.optString("TELEGRAM_TOKEN").isNotBlank() &&
+            config.optString("TELEGRAM_FILE_DUMP_ID").toLongOrNull()?.let { it != 0L } == true
+        return (databaseUrl.startsWith("postgresql://", true) || databaseUrl.startsWith("postgres://", true)) &&
+            secret.length >= 32 && (hasDiscord || hasTelegram)
     }
 
     private fun configureWebView() {
@@ -78,18 +80,12 @@ class MainActivity : Activity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             allowFileAccess = false
-            // SAF content:// grants are required for file uploads. Unrestricted
-            // file:// access remains disabled.
+            // SAF content:// grants are required for the Android document picker.
             allowContentAccess = true
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
         }
-
-        val assetLoader = WebViewAssetLoader.Builder()
-            .setDomain(Uri.parse(appOrigin).host ?: "storelimitless.vercel.app")
-            .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this))
-            .build()
 
         webView.addJavascriptInterface(NativeTransfersBridge(), "AndroidTransfers")
 
@@ -149,35 +145,12 @@ class MainActivity : Activity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(
-                view: WebView,
-                request: WebResourceRequest
-            ): WebResourceResponse? {
-                val uri = request.url
-                if (uri.host == Uri.parse(appOrigin).host && uri.path == "/config.js") {
-                    val config = """
-                        window.STORELIMITLESS_CONFIG = {
-                            API_URL: ${JSONObject.quote(apiOrigin)},
-                            PLATFORM: "android"
-                        };
-                    """.trimIndent()
-                    return WebResourceResponse(
-                        "application/javascript",
-                        "UTF-8",
-                        ByteArrayInputStream(config.toByteArray(Charsets.UTF_8))
-                    )
-                }
-                return assetLoader.shouldInterceptRequest(uri)
-            }
-
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest
             ): Boolean {
                 val uri = request.url
-                if (uri.host == Uri.parse(appOrigin).host ||
-                    uri.host == Uri.parse(apiOrigin).host
-                ) {
+                if (uri.host == "127.0.0.1" || uri.host == "localhost") {
                     return false
                 }
 
@@ -202,86 +175,233 @@ class MainActivity : Activity() {
         }
 
         container.addView(TextView(this).apply {
-            text = "Connect to StoreLimitless"
-            textSize = 24f
+            text = "Configure StoreLimitless Local Server"
+            textSize = 23f
             setTextColor(0xFFF5F5F5.toInt())
         })
 
         container.addView(TextView(this).apply {
-            text = "Enter the HTTPS address of your StoreLimitless API. The default uses the existing stable API proxy. Database and storage-provider credentials remain on the server."
+            text = "This APK runs its own FastAPI server on this phone. Enter the PostgreSQL and storage-provider settings used by your StoreLimitless LOCAL installation. The bundled React interface runs at localhost:5173 and its API runs at localhost:8000."
             textSize = 14f
             setTextColor(0xFFB5B5B5.toInt())
             setPadding(0, dp(10), 0, dp(20))
         })
 
-        val endpoint = EditText(this).apply {
-            setSingleLine(true)
-            textSize = 14f
-            setTextColor(0xFFF5F5F5.toInt())
-            setHintTextColor(0xFF777777.toInt())
-            hint = DEFAULT_API_URL
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setBackgroundColor(0xFF262626.toInt())
-            setText(existing?.optString("API_URL").orEmpty().ifBlank { DEFAULT_API_URL })
+        val fields = linkedMapOf<String, EditText>()
+        fun field(key: String, label: String, hint: String, secret: Boolean = false): EditText {
+            container.addView(TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTextColor(0xFFD0D0D0.toInt())
+                setPadding(0, dp(12), 0, dp(6))
+            })
+
+            val input = EditText(this).apply {
+                setSingleLine(true)
+                textSize = 14f
+                setTextColor(0xFFF5F5F5.toInt())
+                setHintTextColor(0xFF777777.toInt())
+                this.hint = hint
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setBackgroundColor(0xFF262626.toInt())
+                inputType = if (secret) {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                } else {
+                    InputType.TYPE_CLASS_TEXT
+                }
+                val oldValue = existing?.optString(key).orEmpty()
+                if (oldValue.isNotBlank()) setText(oldValue)
+            }
+            container.addView(input)
+            fields[key] = input
+            return input
         }
-        container.addView(endpoint)
+
+        field("DATABASE_URL", "Supabase / PostgreSQL connection URL", "postgresql://postgres:password@host:5432/postgres")
+        field("SECRET_KEY", "JWT signing secret", "Use the SECRET_KEY from your LOCAL server configuration", true)
 
         container.addView(TextView(this).apply {
-            text = "Custom API hosts must implement the StoreLimitless API and allow the app origin https://storelimitless.vercel.app in their CORS policy. Only this API URL is stored encrypted on this device."
+            text = "Discord storage provider"
+            textSize = 18f
+            setTextColor(0xFFF5F5F5.toInt())
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        field("DISCORD_TOKEN", "Discord bot token", "Discord bot token", true)
+        field("DISCORD_FILE_DUMP_ID", "Discord file-dump channel ID", "Numeric Discord channel ID")
+
+        container.addView(TextView(this).apply {
+            text = "Telegram storage provider"
+            textSize = 18f
+            setTextColor(0xFFF5F5F5.toInt())
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        field("TELEGRAM_API_ID", "Telegram API ID", "Numeric Telegram API ID")
+        field("TELEGRAM_API_HASH", "Telegram API hash", "Telegram API hash", true)
+        field("TELEGRAM_TOKEN", "Telegram bot token", "Telegram bot token", true)
+        field("TELEGRAM_FILE_DUMP_ID", "Telegram file-dump chat/channel ID", "Numeric Telegram chat ID")
+
+        container.addView(TextView(this).apply {
+            text = "Optional integrations"
+            textSize = 18f
+            setTextColor(0xFFF5F5F5.toInt())
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        field("GOOGLE_API_KEY", "Google API key", "For Google Drive imports", true)
+        field("TELEGRAM_USER_SESSION_STRING", "Telegram user session string", "Optional: Telegram message-link imports", true)
+        field("STORELIMITLESS_PROXY_TOKEN", "StoreLimitless proxy token", "Optional proxy token", true)
+
+        container.addView(TextView(this).apply {
+            text = "The API server runs inside this APK and connects directly to PostgreSQL and the selected storage provider. At least one complete Discord or Telegram provider is required for uploads."
             textSize = 12f
             setTextColor(0xFF9B9B9B.toInt())
-            setPadding(0, dp(16), 0, dp(18))
+            setPadding(0, dp(18), 0, dp(18))
         })
 
         container.addView(Button(this).apply {
-            text = "Connect"
+            text = if (appLoaded) "Save settings and restart" else "Save configuration and start local server"
             setOnClickListener {
-                val normalized = normalizeApiUrl(endpoint.text.toString())
-                if (normalized == null) {
-                    showMessage("Enter a valid HTTPS API URL without credentials, query parameters or a fragment.")
-                    return@setOnClickListener
-                }
+                val config = JSONObject()
+                fields.forEach { (key, input) -> config.put(key, input.text.toString().trim()) }
 
-                try {
-                    EncryptedConfigStore.save(
-                        this@MainActivity,
-                        JSONObject().put("API_URL", normalized)
-                    )
-                    apiOrigin = normalized
-                    launchApp()
-                } catch (error: Exception) {
-                    Log.e(TAG, "Could not save the API endpoint", error)
-                    showMessage(error.message ?: "Could not save the API endpoint.")
+                val databaseUrl = config.optString("DATABASE_URL")
+                val secret = config.optString("SECRET_KEY")
+                val hasDiscord = config.optString("DISCORD_TOKEN").isNotBlank() &&
+                    config.optString("DISCORD_FILE_DUMP_ID").toLongOrNull()?.let { it > 0L } == true
+                val hasTelegram = config.optString("TELEGRAM_API_ID").toIntOrNull()?.let { it > 0 } == true &&
+                    config.optString("TELEGRAM_API_HASH").isNotBlank() &&
+                    config.optString("TELEGRAM_TOKEN").isNotBlank() &&
+                    config.optString("TELEGRAM_FILE_DUMP_ID").toLongOrNull()?.let { it != 0L } == true
+
+                when {
+                    !(databaseUrl.startsWith("postgresql://", true) || databaseUrl.startsWith("postgres://", true)) ->
+                        showMessage("Enter a valid PostgreSQL connection URL.")
+                    secret.length < 32 ->
+                        showMessage("JWT signing secret must contain at least 32 characters.")
+                    !hasDiscord && !hasTelegram ->
+                        showMessage("Configure Discord or Telegram as a storage provider.")
+                    else -> {
+                        try {
+                            EncryptedConfigStore.save(this@MainActivity, config)
+                            if (appLoaded) {
+                                showMessage("Configuration saved. Restarting the local server.")
+                                restartApplication()
+                            } else {
+                                startLocalBackend()
+                            }
+                        } catch (error: Exception) {
+                            Log.e(TAG, "Could not save local server configuration", error)
+                            showMessage(error.message ?: "Could not save configuration.")
+                        }
+                    }
                 }
             }
         })
+
+        if (appLoaded) {
+            container.addView(Button(this).apply {
+                text = "Cancel"
+                setOnClickListener {
+                    showingConfigScreen = false
+                    setContentView(webView)
+                }
+            })
+        }
 
         scroll.addView(container)
         setContentView(scroll)
     }
 
-    private fun normalizeApiUrl(value: String): String? {
-        val candidate = value.trim()
-        if (candidate.isBlank()) return null
-        val uri = Uri.parse(candidate)
-        if (!uri.scheme.equals("https", ignoreCase = true) ||
-            uri.host.isNullOrBlank() ||
-            !uri.userInfo.isNullOrBlank() ||
-            !uri.query.isNullOrBlank() ||
-            !uri.fragment.isNullOrBlank() ||
-            (!uri.path.isNullOrBlank() && uri.path != "/")
-        ) {
-            return null
+    private fun startLocalBackend() {
+        showStartupMessage("Starting StoreLimitless localhost servers…")
+        startupExecutor.execute {
+            try {
+                val module = EmbeddedPythonRuntime.start(this)
+                val deadline = System.currentTimeMillis() + 120_000
+                while (System.currentTimeMillis() < deadline) {
+                    val status = module.callAttr("status_text").toString()
+                    when {
+                        status.startsWith("running:") -> {
+                            runOnUiThread { launchApp() }
+                            return@execute
+                        }
+                        status.startsWith("failed:") -> {
+                            runOnUiThread { showStartupFailure(status.removePrefix("failed:").trim()) }
+                            return@execute
+                        }
+                    }
+                    Thread.sleep(250)
+                }
+                runOnUiThread { showStartupFailure("The localhost servers did not become ready within 120 seconds.") }
+            } catch (error: Exception) {
+                Log.e(TAG, "Embedded StoreLimitless server could not start", error)
+                runOnUiThread { showStartupFailure(error.message ?: error.toString()) }
+            }
         }
-        return candidate.trimEnd('/')
     }
 
     private fun launchApp() {
         showingConfigScreen = false
         appLoaded = true
         setContentView(webView)
-        webView.loadUrl("$appOrigin/index.html")
+        webView.loadUrl(frontendUrl)
+    }
+
+    private fun restartApplication() {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+            ?: run {
+                showMessage("Close and reopen StoreLimitless to apply the new server settings.")
+                return
+            }
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            4110,
+            launchIntent,
+            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        getSystemService(AlarmManager::class.java)?.set(
+            AlarmManager.RTC,
+            System.currentTimeMillis() + 750L,
+            pendingIntent
+        )
+        finishAffinity()
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+
+    private fun showStartupFailure(detail: String) {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(28), dp(28), dp(28), dp(28))
+            setBackgroundColor(0xFF171717.toInt())
+        }
+        root.addView(TextView(this).apply {
+            text = "Local StoreLimitless server could not start"
+            textSize = 21f
+            setTextColor(0xFFF5F5F5.toInt())
+        })
+        root.addView(TextView(this).apply {
+            text = detail + "\n\nInspect files/mobile-startup.log and logs.log in app-private storage for the full traceback."
+            textSize = 14f
+            setTextColor(0xFFB5B5B5.toInt())
+            setPadding(0, dp(16), 0, dp(20))
+        })
+        root.addView(Button(this).apply {
+            text = "Edit local server configuration"
+            setOnClickListener { showConfigScreen(EncryptedConfigStore.load(this@MainActivity)) }
+        })
+        setContentView(root)
+    }
+
+    private fun showStartupMessage(message: String) {
+        val statusView = TextView(this).apply {
+            text = message
+            textSize = 15f
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(32), dp(32), dp(32), dp(32))
+            setTextColor(0xFF202020.toInt())
+        }
+        setContentView(statusView)
     }
 
     private fun requestNotificationPermission() {
@@ -465,6 +585,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = null
+        startupExecutor.shutdown()
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.removeJavascriptInterface("AndroidTransfers")
@@ -477,7 +598,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val TAG = "StoreLimitlessMobile"
-        private const val DEFAULT_API_URL = "https://cdn-storelimitless.vercel.app"
         private const val MAX_FOLDER_FILES = 5_000
         private const val NOTIFICATION_PERMISSION_REQUEST = 4109
     }

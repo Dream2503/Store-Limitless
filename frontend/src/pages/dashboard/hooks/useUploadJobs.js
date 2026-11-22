@@ -23,6 +23,24 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         let polling = false;
         let pollAgain = false;
         let pollTimer = null;
+        // Android keeps the WebView's selected File handles alive while its user-
+        // initiated transfer job / foreground service is active. begin/finish are
+        // idempotent native state transitions, not per-file reference counts.
+        let nativeTransferActive = false;
+        const syncNativeTransferState = (active) => {
+            const bridge = window.AndroidTransfers;
+            if (!bridge) return;
+            const next = Boolean(active);
+            if (next === nativeTransferActive) return;
+            nativeTransferActive = next;
+            try {
+                if (next) bridge.beginTransfer();
+                else bridge.finishTransfer();
+            } catch (error) {
+                console.warn("Could not update Android transfer lifecycle:", error);
+            }
+        };
+
         // Keep active polling at no more than two requests per second, even when
         // focus/online/optimistic events request an immediate refresh.
         let nextPollAllowedAt = 0;
@@ -52,6 +70,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 ? current
                 : [optimistic, ...current]);
             hasActiveUploads.current = true;
+            syncNativeTransferState(true);
             scheduleNextPoll(true);
         };
 
@@ -127,6 +146,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 const response = await authenticatedFetch(`${API_URL}/auth/upload-batches`);
                 if (!response) {
                     hasActiveUploads.current = false;
+                    syncNativeTransferState(false);
                     if (!cancelled) setUploadJobs([]);
                     return;
                 }
@@ -136,11 +156,13 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     const rejectedToken = getToken();
                     if (rejectedToken) endAuthSession(rejectedToken);
                     hasActiveUploads.current = false;
+                    syncNativeTransferState(false);
                     if (!cancelled) setUploadJobs([]);
                     return;
                 }
                 if (response.status === 403) {
                     hasActiveUploads.current = false;
+                    syncNativeTransferState(false);
                     if (!cancelled) setUploadJobs([]);
                     return;
                 }
@@ -205,7 +227,8 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
 
                 // Active batches stay near-real-time; while idle, the longer interval
                 // still discovers work started by another device without constant empty polls.
-                hasActiveUploads.current = visibleBatches.some((batch) => ["queued", "uploading", "paused"].includes(batch.status));
+                hasActiveUploads.current = visibleBatches.some((batch) => ["queued", "uploading"].includes(batch.status));
+                syncNativeTransferState(hasActiveUploads.current);
 
                 // Mirror pause/resume/cancel requests made from another signed-in device.
                 const batchById = new Map(batches.map((batch) => [batch.jobId, batch]));

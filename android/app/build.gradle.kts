@@ -3,12 +3,10 @@ import org.gradle.api.tasks.Sync
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("com.chaquo.python")
 }
 
 val repositoryRoot = rootProject.projectDir.parentFile
 val frontendDirectory = repositoryRoot.resolve("frontend")
-val generatedPythonDirectory = layout.buildDirectory.dir("generated/chaquopy")
 
 android {
     namespace = "com.storelimitless.mobile"
@@ -19,7 +17,7 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.2.0"
 
         ndk {
             // ARM64 is the first supported device target. x86_64 is retained
@@ -51,18 +49,6 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = false
-        }
-    }
-}
-
-chaquopy {
-    defaultConfig {
-        // Match the Python version used by the current desktop backend.
-        version = "3.12"
-    }
-    sourceSets {
-        getByName("main") {
-            srcDir(generatedPythonDirectory)
         }
     }
 }
@@ -100,16 +86,6 @@ tasks.register<Sync>("syncFrontendAssets") {
     into(layout.projectDirectory.dir("src/main/assets"))
 }
 
-tasks.register<Sync>("preparePythonSources") {
-    from(repositoryRoot) {
-        include("backend/**/*.py")
-        include("core/**/*.py")
-        exclude("**/__pycache__/**")
-        exclude("**/*.pyc")
-    }
-    into(generatedPythonDirectory)
-}
-
 tasks.named("preBuild").configure {
-    dependsOn("syncFrontendAssets", "preparePythonSources")
+    dependsOn("syncFrontendAssets")
 }

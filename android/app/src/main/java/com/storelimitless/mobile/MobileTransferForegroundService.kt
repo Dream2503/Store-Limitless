@@ -14,9 +14,14 @@ class MobileTransferForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            Notification.Builder(this)
+        }
         startForeground(
             NOTIFICATION_ID,
-            Notification.Builder(this, CHANNEL_ID)
+            builder
                 .setSmallIcon(android.R.drawable.stat_sys_upload)
                 .setContentTitle("StoreLimitless transfer in progress")
                 .setContentText("Your upload or download is continuing in the background.")
@@ -32,14 +37,7 @@ class MobileTransferForegroundService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
-            else -> {
-                try {
-                    EmbeddedPythonRuntime.start(applicationContext)
-                } catch (error: Exception) {
-                    Log.e(TAG, "Could not restore the embedded Python API", error)
-                    stopSelf()
-                }
-            }
+            else -> return START_STICKY
         }
         return START_NOT_STICKY
     }

@@ -74,6 +74,14 @@ export default function Sidebar({activeTab, onTabSelect, onLogout, onUploadClick
             </button>
 
             <div className="flex flex-col gap-0.5 border-t border-[#2e2e2e] pt-3">
+                {typeof window !== "undefined" && window.AndroidTransfers && <button
+                    type="button"
+                    onClick={() => window.AndroidTransfers.openSettings()}
+                    className="flex h-8 items-center gap-2.5 rounded-md px-2.5 text-sm text-[#898989] transition-colors hover:bg-white/5 hover:text-[#fafafa]"
+                >
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">settings</span>
+                    API settings
+                </button>}
                 <button
                     type="button"
                     onClick={onLogout}

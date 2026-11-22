@@ -9,6 +9,24 @@ import {API_URL, getDirectUploadApiUrl} from "../../../api.js";
 
 const DATA_CENTERS = ["Discord", "Telegram"];
 
+/** Attach the relative paths collected by the Android Storage Access Framework. */
+const applyNativeFolderPaths = (selectedFiles) => {
+    const mapping = window.__storeLimitlessFolderPaths;
+    if (!Array.isArray(mapping) || !mapping.length) return selectedFiles;
+
+    selectedFiles.forEach((file, index) => {
+        const relativePath = String(mapping[index]?.relativePath || file.webkitRelativePath || file.name);
+        if (relativePath) {
+            Object.defineProperty(file, "storeLimitlessRelativePath", {
+                value: relativePath,
+                configurable: true,
+            });
+        }
+    });
+    delete window.__storeLimitlessFolderPaths;
+    return selectedFiles;
+};
+
 const isTelegramMessageUrl = (value) => {
     try {
         const hostname = new URL(String(value ?? "").trim()).hostname.toLowerCase();
@@ -1311,6 +1329,20 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
     const handleChooseFolder = async () => {
         if (status === "uploading") return;
 
+        // Android WebView delegates folder selection to the Storage Access Framework.
+        // The native bridge marks the next file-input request as a folder request.
+        if (window.AndroidTransfers?.prepareFolderPicker) {
+            try {
+                window.AndroidTransfers.prepareFolderPicker();
+                document.getElementById("folder-input-fallback")?.click();
+                return;
+            } catch (error) {
+                setMessage(error instanceof Error ? error.message : "Could not open the Android folder picker.");
+                setStatus("error");
+                return;
+            }
+        }
+
         if (typeof window.showDirectoryPicker !== "function") {
             document.getElementById("folder-input-fallback")?.click();
             return;
@@ -1582,7 +1614,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                 className="hidden"
                                 disabled={status === "uploading"}
                                 onChange={(event) => {
-                                    const selectedFiles = Array.from(event.target.files || []);
+                                    const selectedFiles = applyNativeFolderPaths(Array.from(event.target.files || []));
                                     if (selectedFiles.length) setFiles((current) => [...current, ...selectedFiles]);
                                     event.target.value = "";
                                 }}

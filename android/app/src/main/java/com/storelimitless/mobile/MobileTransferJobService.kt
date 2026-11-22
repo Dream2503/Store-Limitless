@@ -49,15 +49,6 @@ class MobileTransferJobService : JobService() {
             )
         }
 
-        try {
-            EmbeddedPythonRuntime.start(applicationContext)
-        } catch (error: Exception) {
-            Log.e(TAG, "Could not restore the embedded Python API for a transfer", error)
-            currentParams = null
-            jobFinished(params, true)
-            return false
-        }
-
         handler.removeCallbacks(completionCheck)
         handler.post(completionCheck)
         return true

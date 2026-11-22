@@ -229,6 +229,11 @@ def _decode_bhadoo_response(body: str) -> dict[str, object]:
 
     wrapped = str(body or "").strip()
     if not wrapped.startswith(BHADOO_WRAPPER_PREFIX) or not wrapped.endswith(BHADOO_WRAPPER_SUFFIX):
+        if wrapped.startswith(BHADOO_WRAPPER_PREFIX):
+            raise PermissionError(
+                "The Bhadoo index rejected the listing. The folder may be password-protected "
+                "or require browser authentication."
+            )
         raise ValueError("The Bhadoo index did not return its expected directory-list response")
 
     encoded = wrapped[len(BHADOO_WRAPPER_PREFIX):-len(BHADOO_WRAPPER_SUFFIX)][::-1]
@@ -309,6 +314,9 @@ def _inspect_bhadoo_directory_sync(link: str) -> HttpDirectoryListing:
         raise ValueError("Not a Bhadoo GDIndex drive path")
     if not root_path.endswith("/"):
         raise ValueError("A Bhadoo folder URL must end with a slash")
+    root_segments = root_path.split("/")
+    if any(segment in {".", ".."} or "\\" in segment or "\x00" in segment for segment in root_segments):
+        raise ValueError("The Bhadoo folder URL contains an unsafe path")
 
     root_component = root_path.rstrip("/").rsplit("/", 1)[-1]
     root_name = safe_torrent_component(root_component or (requested_parts.hostname or "Google Drive"))
@@ -327,8 +335,11 @@ def _inspect_bhadoo_directory_sync(link: str) -> HttpDirectoryListing:
             if not _is_same_origin(requested, resolved_root):
                 raise OSError("The Bhadoo folder redirected to another host; refusing to import it")
             resolved_path = unquote(urlsplit(resolved_root).path)
-            if not resolved_path.startswith("/" + requested_parts.path.lstrip("/").split("/", 1)[0]):
+            drive_root = "/" + root_path.lstrip("/").split("/", 1)[0] + "/"
+            if not resolved_path.startswith(drive_root):
                 raise OSError("The Bhadoo folder redirected outside its drive root")
+            if resolved_path.rstrip("/") != root_path.rstrip("/"):
+                raise OSError("The Bhadoo folder redirected outside the submitted directory")
             root_page_url = _bhadoo_url(resolved_root, root_path)
         finally:
             page.close()
@@ -360,8 +371,8 @@ def _inspect_bhadoo_directory_sync(link: str) -> HttpDirectoryListing:
                 pages_scanned += 1
 
                 for item in files:
-                    raw_name = str(item.get("name") or "").strip()
-                    if not raw_name or raw_name in {".", ".."}:
+                    raw_name = str(item.get("name") or "")
+                    if not raw_name.strip() or raw_name in {".", ".."} or "/" in raw_name or "\\" in raw_name:
                         continue
                     name = safe_torrent_component(raw_name)
                     relative_parts = (*parent_parts, name)

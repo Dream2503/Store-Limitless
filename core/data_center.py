@@ -19,6 +19,7 @@ class DataCenter:
     """Factory base for storage providers and owner of the shared chunk cache."""
 
     NAME: str
+    USES_CDN: bool = False
     TOKEN: str
     FILE_DUMP_ID: int
     MAX_SIZE: int = 10 * 1024 * 1024
@@ -137,14 +138,18 @@ class DataCenter:
             cdn_url: str | None,
             expected_size: int | None = None,
     ) -> tuple[bytes, str | None]:
-        """Download one chunk and return any refreshed direct-CDN URL."""
+        """Download from the provider message and never retain a CDN URL by default.
+
+        Providers must explicitly opt in and implement their own CDN-first fallback.
+        This keeps message-only providers such as Telegram independent of CDN links.
+        """
 
         data = await cls.download(message_reference)
         if expected_size is not None and len(data) != expected_size:
             raise OSError(
                 f"{cls.NAME} returned {len(data)} bytes; expected {expected_size}"
             )
-        return data, cdn_url
+        return data, None
 
 
 class ConfigMeta(type):

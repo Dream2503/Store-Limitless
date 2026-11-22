@@ -212,8 +212,10 @@ async def _read_clipboard_document(file: File) -> list[dict[str, str]]:
         raise RuntimeError("The clipboard file uses an unavailable storage provider")
 
     parts: list[bytes] = []
-    for link in file.links:
-        parts.append(await provider.download(str(link)))
+    chunk_size = int(provider.MAX_SIZE)
+    for part_index in range(len(file.links)):
+        expected_size = min(chunk_size, max(0, int(file.size or 0) - part_index * chunk_size))
+        parts.append(await file.download_part(part_index, provider, expected_size))
     raw = b"".join(parts)
 
     if len(raw) != int(file.size or 0):

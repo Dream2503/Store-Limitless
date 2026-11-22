@@ -1067,7 +1067,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                         # Ingestion jobs publish authoritative file-level outcomes from the
                         # server. Preserve those successes/failures instead of overwriting them
                         # with a generic parent-level cancellation/error snapshot.
-                        if ingestion_type == "google_drive_folder":
+                        if ingestion_type in {"google_drive_folder", "http_directory"}:
                             for item in items:
                                 if child_status == "cancelled" and item.get("status") not in {"completed", "error", "failed"}:
                                     item["status"] = "cancelled"
@@ -1103,7 +1103,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                 # Rebuild the tray items from Redis on every batch poll so a frontend reload
                 # or hot-module replacement cannot strand the tray at its last browser PATCH.
                 child_items = getattr(child_progress, "torrent_items", []) or []
-                if ingestion_type == "google_drive_folder":
+                if ingestion_type in {"google_drive_folder", "http_directory"}:
                     folder_items = [
                         {key: value for key, value in child_item.items() if not key.startswith("_")}
                         for child_item in child_items if isinstance(child_item, dict)
@@ -1122,7 +1122,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                     # This import creates real files under the folder tree, not a file for the URL itself.
                     if current_name and 0 <= current_index < len(items):
                         current_name = str(child_progress.name or current_name)
-                if child_items and str(metadata.get("kind") or "") == "link" and ingestion_type != "google_drive_folder":
+                if child_items and str(metadata.get("kind") or "") == "link" and ingestion_type not in {"google_drive_folder", "http_directory"}:
                     child_by_index = {
                         int(child_item["file_index"]): child_item
                         for child_item in child_items
@@ -1192,7 +1192,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
 
         if (
                 str(metadata.get("kind") or "") == "link"
-                and ingestion_type != "google_drive_folder"
+                and ingestion_type not in {"google_drive_folder", "http_directory"}
                 and current_name
                 and 0 <= current_index < len(items)
         ):
@@ -1244,7 +1244,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
         current_fraction = min(1.0, current_transfer / current_total) if current_total else 0.0
         status = str(metadata.get("status") or "queued")
 
-        if ingestion_type in {"google_drive_folder", "torrent"} and items:
+        if ingestion_type in {"google_drive_folder", "http_directory", "torrent"} and items:
             sizes_known = all(max(0, int(item.get("size") or item.get("total") or 0)) > 0 for item in items)
             item_count = len(items)
             if sizes_known:

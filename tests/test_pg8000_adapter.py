@@ -4,7 +4,48 @@ from __future__ import annotations
 
 import unittest
 
+from backend.database.pg8000_adapter import AndroidPostgresConnection
+from backend.database.postgres_types import Jsonb
 from backend.database.sql_script import split_sql_statements
+
+
+class AndroidPostgresParameterPreparationTests(unittest.TestCase):
+    def test_casts_jsonb_at_its_own_positional_placeholder(self) -> None:
+        statement = (
+            "INSERT INTO files (directory_id, name, links, username) "
+            "VALUES (%s, %s, %s, %s)"
+        )
+        prepared_statement, prepared_params = AndroidPostgresConnection._prepare(
+            statement,
+            (42, "example.txt", Jsonb([["discord-message", None]]), "alice"),
+        )
+
+        self.assertEqual(
+            prepared_statement,
+            "INSERT INTO files (directory_id, name, links, username) "
+            "VALUES (%s, %s, CAST(%s AS jsonb), %s)",
+        )
+        self.assertEqual(
+            prepared_params,
+            (42, "example.txt", '[["discord-message", null]]', "alice"),
+        )
+
+    def test_casts_multiple_jsonb_values_without_shifting_parameters(self) -> None:
+        statement = "UPDATE files SET links = %s WHERE id = %s AND metadata = %s"
+        prepared_statement, prepared_params = AndroidPostgresConnection._prepare(
+            statement,
+            (Jsonb([]), 27, Jsonb({"source": "android"})),
+        )
+
+        self.assertEqual(
+            prepared_statement,
+            "UPDATE files SET links = CAST(%s AS jsonb) WHERE id = %s "
+            "AND metadata = CAST(%s AS jsonb)",
+        )
+        self.assertEqual(
+            prepared_params,
+            ("[]", 27, '{"source": "android"}'),
+        )
 
 
 class PostgreSQLScriptSplitTests(unittest.TestCase):

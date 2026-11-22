@@ -215,7 +215,7 @@ export default function ClipboardPage() {
         if (!pastedText) return;
 
         event.preventDefault();
-        setDraft(pastedText.slice(0, MAX_CLIPBOARD_LENGTH));
+        setDraft(pastedText);
         setImageDraft(null);
         setError("");
         setNotice("");
@@ -234,11 +234,6 @@ export default function ClipboardPage() {
             textareaRef.current?.focus();
             return;
         }
-        if (!imageDraft && draft.length > MAX_CLIPBOARD_LENGTH) {
-            setError("Clipboard text cannot exceed 1 MB.");
-            return;
-        }
-
         setSaving(true);
         setError("");
         setNotice("");

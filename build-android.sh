@@ -291,6 +291,16 @@ PY
 
 log "Building StoreLimitless Android release"
 cd "$ROOT"
+
+# Remove outputs created by older versions of this script. The active Gradle
+# build directory is now ROOT/build, so these legacy locations are obsolete.
+for legacy_build_dir in "$ROOT/android/build" "$ROOT/android/app/build"; do
+    if [[ -d "$legacy_build_dir" ]]; then
+        log "Removing obsolete Android build directory: $legacy_build_dir"
+        rm -rf -- "$legacy_build_dir"
+    fi
+done
+
 "$PYTHON_BIN" android/build_android.py
 
 APK="$ROOT/releases/android/StoreLimitless.apk"

@@ -1,0 +1,115 @@
+import org.gradle.api.tasks.Sync
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("com.chaquo.python")
+}
+
+val repositoryRoot = rootProject.projectDir.parentFile
+val frontendDirectory = repositoryRoot.resolve("frontend")
+val generatedPythonDirectory = layout.buildDirectory.dir("generated/chaquopy")
+
+android {
+    namespace = "com.storelimitless.mobile"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.storelimitless.mobile"
+        minSdk = 24
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+
+        ndk {
+            // ARM64 is the first supported device target. x86_64 is retained
+            // for Android Studio emulators.
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
+        release {
+            isMinifyEnabled = false
+            isShrinkResources = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        // Match the Python version used by the current desktop backend.
+        version = "3.12"
+    }
+    sourceSets {
+        getByName("main") {
+            srcDir(generatedPythonDirectory)
+        }
+    }
+}
+
+dependencies {
+    implementation("androidx.webkit:webkit:1.18.0")
+}
+
+// Compile the existing React app and put the production output at the root of
+// the WebView asset domain. The frontend uses root-relative /assets and
+// /config.js URLs, so preserving that layout is important.
+tasks.register<Exec>("installFrontendDependencies") {
+    workingDir(frontendDirectory)
+    commandLine("npm", "ci")
+}
+
+tasks.register<Exec>("buildFrontend") {
+    dependsOn("installFrontendDependencies")
+    workingDir(frontendDirectory)
+    commandLine("npm", "run", "build")
+    inputs.files(
+        frontendDirectory.resolve("package.json"),
+        frontendDirectory.resolve("package-lock.json"),
+        fileTree(frontendDirectory.resolve("src")),
+        fileTree(frontendDirectory.resolve("public")),
+        frontendDirectory.resolve("index.html"),
+        frontendDirectory.resolve("vite.config.js"),
+    )
+    outputs.dir(frontendDirectory.resolve("dist"))
+}
+
+tasks.register<Sync>("syncFrontendAssets") {
+    dependsOn("buildFrontend")
+    from(frontendDirectory.resolve("dist"))
+    into(layout.projectDirectory.dir("src/main/assets"))
+}
+
+tasks.register<Sync>("preparePythonSources") {
+    from(repositoryRoot) {
+        include("backend/**/*.py")
+        include("core/**/*.py")
+        exclude("**/__pycache__/**")
+        exclude("**/*.pyc")
+    }
+    into(generatedPythonDirectory)
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("syncFrontendAssets", "preparePythonSources")
+}

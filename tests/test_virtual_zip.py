@@ -43,11 +43,35 @@ class VirtualZip64ArchiveTests(unittest.IsolatedAsyncioTestCase):
     async def test_full_stream_is_a_valid_zip64_archive(self) -> None:
         entries = self.make_entries()
         archive_bytes = await self.collect(stream_zip64(entries))
+        virtual_archive = VirtualZip64Archive(entries)
 
+        self.assertEqual(len(archive_bytes), virtual_archive.length)
         with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as archive:
             self.assertEqual(set(archive.namelist()), set(self.payloads))
             for name, expected in self.payloads.items():
                 self.assertEqual(archive.read(name), expected)
+
+    async def test_full_stream_rejects_source_chunks_larger_than_declared_file_size(self) -> None:
+        emitted: list[bytes] = []
+
+        async def oversized_source():
+            yield b"valid"
+            yield b"extra"
+
+        entries = [
+            ZipStreamEntry(
+                name="limited.bin",
+                source=oversized_source(),
+                size=5,
+            ),
+        ]
+
+        with self.assertRaisesRegex(OSError, "more than its declared size"):
+            async for chunk in stream_zip64(entries):
+                emitted.append(chunk)
+
+        self.assertNotIn(b"extra", emitted)
+        self.assertNotIn(b"validextra", emitted)
 
     async def test_range_maps_directly_to_third_file(self) -> None:
         entries = self.make_entries()

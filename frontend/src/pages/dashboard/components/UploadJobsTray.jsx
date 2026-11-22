@@ -76,7 +76,7 @@ const LINK_STAGES = {
     "finalizing upload": "Finalizing upload",
 };
 const STAGES_WITH_PERCENT = new Set(["Downloading video", "Downloading audio", "Uploading"]);
-const TORRENT_STATUS_POLL_MS = 500;
+const TORRENT_STATUS_POLL_MS = 250;
 
 function formatLinkStage(message) {
     const stage = String(message ?? "").trim().toLowerCase();

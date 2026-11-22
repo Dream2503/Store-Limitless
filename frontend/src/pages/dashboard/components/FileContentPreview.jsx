@@ -1,10 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from "react";
-import * as pdfjsLib from "pdfjs-dist/build/pdf.mjs";
-import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.mjs?url";
 import {API_URL} from "../../../api.js";
 import {endAuthSession} from "../utils.js";
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 /** @param {{message: string}} props */
 function PreviewMessage({message}) {
@@ -471,35 +467,44 @@ function PDFDocumentViewer({streamUrl, fileName}) {
         setPageNumber(1);
         setPageInput("1");
 
-        try {
-            loadingTask = pdfjsLib.getDocument({
-                url: streamUrl,
-                rangeChunkSize: 256 * 1024,
-                disableAutoFetch: false,
-                disableStream: false,
-            });
+        (async () => {
+            try {
+                // PDF.js is intentionally loaded only when a PDF is opened. Browsing
+                // folders and opening other file types no longer downloads its parser.
+                const [pdfjsLib, workerModule] = await Promise.all([
+                    import("pdfjs-dist/build/pdf.mjs"),
+                    import("pdfjs-dist/build/pdf.worker.mjs?url"),
+                ]);
 
-            loadingTask.promise.then((loadedDocument) => {
+                if (cancelled) return;
+
+                pdfjsLib.GlobalWorkerOptions.workerSrc = workerModule.default;
+                loadingTask = pdfjsLib.getDocument({
+                    url: streamUrl,
+                    rangeChunkSize: 256 * 1024,
+                    disableAutoFetch: false,
+                    disableStream: false,
+                });
+
+                const loadedDocument = await loadingTask.promise;
                 if (cancelled) {
-                    void loadedDocument.destroy();
+                    await loadedDocument.destroy();
                     return;
                 }
+
                 documentRef.current = loadedDocument;
                 setPageCount(loadedDocument.numPages);
                 setDocumentProxy(loadedDocument);
                 setLoading(false);
-            }).catch((error) => {
+            } catch (error) {
                 if (cancelled) return;
                 const message = error && error.name === "PasswordException"
                     ? "This PDF is password-protected and cannot be opened without its password."
                     : (error && error.message) || "The PDF may be damaged or use an unsupported feature.";
                 setLoadError(message);
                 setLoading(false);
-            });
-        } catch (error) {
-            setLoadError(error instanceof Error ? error.message : "Could not start the PDF viewer.");
-            setLoading(false);
-        }
+            }
+        })();
 
         return () => {
             cancelled = true;

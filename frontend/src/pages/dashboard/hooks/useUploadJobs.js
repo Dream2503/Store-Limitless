@@ -244,7 +244,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     } catch (error) {
                         console.warn("Could not update Android transfer notification:", error);
                     }
-                } else if (bridge && nativeTransferActive) {
+                } else if (bridge && nativeTransferActive && !batches.some((batch) => batch.status === "paused")) {
                     const completed = batches.filter((batch) => batch.status === "completed").length;
                     const failed = batches.filter((batch) => batch.status === "error").length;
                     const cancelledCount = batches.filter((batch) => batch.status === "cancelled").length;

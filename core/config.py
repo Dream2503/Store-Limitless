@@ -9,7 +9,7 @@ from logging import INFO, WARNING, basicConfig, getLogger
 from pathlib import Path
 from typing import Literal, TextIO
 
-from filelock import FileLock
+from filelock import FileLock, SoftFileLock
 
 HOST: Literal["LOCAL", "CLOUD"] = "LOCAL"
 IS_ANDROID: bool = os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android"
@@ -62,7 +62,9 @@ TELEGRAM_SESSION: Path = BASE_DIR / "telegram_bot"
 AVAILABLE_DATACENTERS: frozenset[str] = frozenset({"Discord", "Telegram"})
 
 LOG_HANDLER: TextIO = open(LOG_PATH, "a", encoding="utf-8")
-LOCK: FileLock = FileLock(LOG_LOCK_PATH)
+# Android's shared-media filesystem may not implement POSIX flock().
+# SoftFileLock uses atomic lock-file creation instead, which works on Android.
+LOCK = SoftFileLock(LOG_LOCK_PATH) if IS_ANDROID else FileLock(LOG_LOCK_PATH)
 
 basicConfig(level=INFO, filename=LOG_PATH, filemode="a", format="[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s")
 getLogger("httpx").setLevel(WARNING)

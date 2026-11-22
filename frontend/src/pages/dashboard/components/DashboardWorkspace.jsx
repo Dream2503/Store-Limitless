@@ -274,20 +274,17 @@ export default function DashboardWorkspace(props) {
                             Files
                         </h3>
 
-                        <div className="overflow-hidden rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
-                            <div
-                                className="grid grid-cols-12 gap-2 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5 sm:grid-cols-[minmax(0,2.7fr)_minmax(64px,0.35fr)_minmax(72px,0.45fr)_28px]">
-                                <div className="col-span-8 text-xs font-medium text-[#898989] sm:col-auto">
-                                    Name
+                        <div className="overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
+                            <div className="min-w-[1040px]">
+                                <div className="grid grid-cols-[64px_minmax(360px,3fr)_110px_120px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                    <div className="text-xs font-medium text-[#898989]">ID</div>
+                                    <div className="text-xs font-medium text-[#898989]">Name</div>
+                                    <div className="text-xs font-medium text-[#898989]">Size</div>
+                                    <div className="text-xs font-medium text-[#898989]">Data Center</div>
+                                    <div className="text-xs font-medium text-[#898989]">Last Modified</div>
+                                    <div className="text-xs font-medium text-[#898989]">Total Parts</div>
+                                    <div aria-hidden="true"/>
                                 </div>
-                                <div className="col-span-1 hidden text-xs font-medium text-[#898989] sm:col-auto sm:block">
-                                    Size
-                                </div>
-                                <div className="col-span-3 text-xs font-medium text-[#898989] sm:col-auto">
-                                    Data Center
-                                </div>
-                                <div className="col-span-1 sm:col-auto" aria-hidden="true"/>
-                            </div>
 
                             {filteredFiles.map((file, index) => {
                                 const {icon, color} = getFileIcon(file.name);
@@ -323,49 +320,64 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openSelectedItem(selectionItem);
                                     }}
-                                    className={`group grid select-none cursor-default grid-cols-12 items-center gap-2 px-4 py-2.5 transition-all duration-200 ease-out motion-reduce:transition-none sm:grid-cols-[minmax(0,2.7fr)_minmax(64px,0.35fr)_minmax(72px,0.45fr)_28px] ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
+                                    className={`group grid min-w-[1040px] grid-cols-[64px_minmax(360px,3fr)_110px_120px_150px_100px_36px] select-none cursor-default items-center gap-3 px-4 py-2.5 transition-all duration-200 ease-out motion-reduce:transition-none ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
                                     style={draggingKeys.has(itemKey) ? {
                                         opacity: 0, transform: "scale(0.995)", pointerEvents: "none",
                                     } : undefined}
                                 >
-                                    {/* File Name & Mobile Metadata */}
-                                    <div className="col-span-8 flex min-w-0 items-center gap-3 sm:col-auto">
-                                                    <span className={`material-symbols-outlined text-[18px] ${color}`} aria-hidden="true">
-                                                        {icon}
-                                                    </span>
+                                    {/* Sequential database ID, displayed without zero padding. */}
+                                    <div className="font-mono text-xs tabular-nums text-[#898989]">
+                                        {file.id ?? "—"}
+                                    </div>
+
+                                    {/* File name and type */}
+                                    <div className="flex min-w-0 items-center gap-3">
+                                        <span className={`material-symbols-outlined shrink-0 text-[18px] ${color}`} aria-hidden="true">
+                                            {icon}
+                                        </span>
                                         <div className="min-w-0">
-                                            {isTrash ? (<p className="truncate text-sm text-[#fafafa]">{file.name}</p>) : (<button
+                                            {isTrash ? (<p className="truncate text-sm text-[#fafafa]" title={file.name}>{file.name}</p>) : (<button
                                                 type="button"
                                                 draggable={false}
+                                                title={file.name}
                                                 className="block max-w-full select-none truncate text-left text-sm text-[#fafafa] transition-colors hover:text-white"
                                             >
                                                 {file.name}
                                             </button>)}
-                                            <p className="mt-0.5 text-xs text-[#707070] sm:hidden">
-                                                {formatFileSize(file.size)} • {formatDate(file.modified_at)}
+                                            <p className="mt-0.5 text-xs uppercase text-[#707070]">
+                                                {file.name?.split(".").pop() || "File"} · {file.type?.split("/").pop() || "File"}
                                             </p>
                                         </div>
                                     </div>
 
-                                    {/* Desktop File Size */}
-                                    <div className="col-span-1 hidden font-mono text-xs text-[#898989] sm:col-auto sm:block">
+                                    {/* File size */}
+                                    <div className="font-mono text-xs tabular-nums text-[#898989]">
                                         {formatFileSize(file.size)}
                                     </div>
 
-                                    {/* Data Center */}
-                                    <div className="col-span-3 sm:col-auto min-w-0">
-                                                    <span
-                                                        className="inline-block max-w-full truncate rounded border border-[#363636] bg-[#242424] px-2 py-0.5 text-xs text-[#b4b4b4]">
-                                                        {file.data_center || "—"}
-                                                    </span>
+                                    {/* Data center */}
+                                    <div className="min-w-0">
+                                        <span className="inline-block max-w-full truncate rounded border border-[#363636] bg-[#242424] px-2 py-0.5 text-xs text-[#b4b4b4]">
+                                            {file.data_center || "—"}
+                                        </span>
                                     </div>
 
-                                    {/* Per-file options live in a compact overflow menu, not a separate Actions column. */}
+                                    {/* Last modified */}
+                                    <div className="text-xs tabular-nums text-[#898989]">
+                                        {formatDate(file.modified_at)}
+                                    </div>
+
+                                    {/* Number of provider chunks */}
+                                    <div className="font-mono text-xs tabular-nums text-[#898989]">
+                                        {Number.isFinite(Number(file.total_parts)) ? Number(file.total_parts) : "—"}
+                                    </div>
+
+                                    {/* Per-file options */}
                                     <div
                                         data-selection-ignore
                                         onClick={(event) => event.stopPropagation()}
                                         onDoubleClick={(event) => event.stopPropagation()}
-                                        className="col-span-1 flex justify-end sm:col-auto">
+                                        className="flex justify-end">
                                         <button
                                             type="button"
                                             onClick={(event) => handleItemMenuButton(event, selectionItem)}
@@ -382,6 +394,7 @@ export default function DashboardWorkspace(props) {
                                     </div>
                                 </div>);
                             })}
+                            </div>
                         </div>
                     </div>))}
                 </>)}

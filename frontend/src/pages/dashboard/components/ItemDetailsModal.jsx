@@ -23,6 +23,7 @@ export default function ItemDetailsModal({item, onClose}) {
     const object = item?.object || {};
     const isFolder = item?.type === "folder";
     const iconInfo = isFolder ? {icon: "folder", color: "text-[#a3a3a3]"} : getFileIcon(item?.name);
+    const fullFolderPath = item?.path || object.path;
     const locationPath = isFolder ? (fullFolderPath ? fullFolderPath.split("/").slice(0, -1).join("/") : "") : (item?.directory || object.directory || "");
     const size = object.size ?? object.file_size;
     const extension = item?.name?.includes(".") ? item.name.split(".").pop().toUpperCase() : "";

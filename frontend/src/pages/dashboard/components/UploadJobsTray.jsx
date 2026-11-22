@@ -194,32 +194,54 @@ function ItemRow({
     const {size, percent, transfer} = getItemProgress(item, status);
     const name = getFileName(item);
     const downloading = status === "downloading";
-    const speed = downloading
-        ? item.download_speed == null ? num(defaultDownloadSpeed) : num(item.download_speed)
-        : status === "uploading"
-            ? item.upload_speed == null ? num(defaultUploadSpeed) : num(item.upload_speed)
-            : 0;
-    const eta = downloading
-        ? nullableMetric(item.download_eta == null ? defaultDownloadEta : item.download_eta, MAX_REASONABLE_ETA_SECONDS)
-        : status === "uploading"
-            ? nullableMetric(item.upload_eta == null ? defaultUploadEta : item.upload_eta, MAX_REASONABLE_ETA_SECONDS)
-            : null;
+    const uploading = status === "uploading";
+    const concurrentTransfer = uploading && item.download_complete === false;
+    const downloadTransfer = item.download_complete
+        ? size
+        : Math.min(size || Number.MAX_SAFE_INTEGER, num(item.download_transfer ?? (downloading ? item.transfer : 0)));
+    const uploadTransfer = status === "completed"
+        ? size
+        : Math.min(size || Number.MAX_SAFE_INTEGER, num(item.upload_transfer ?? (uploading ? item.transfer : 0)));
+    const downloadPercent = size > 0 ? Math.min(100, downloadTransfer * 100 / size) : 0;
+    const uploadPercent = size > 0 ? Math.min(100, uploadTransfer * 100 / size) : 0;
+    const downloadSpeed = item.download_speed == null ? num(defaultDownloadSpeed) : num(item.download_speed);
+    const uploadSpeed = item.upload_speed == null ? num(defaultUploadSpeed) : num(item.upload_speed);
+    const downloadEta = nullableMetric(item.download_eta == null ? defaultDownloadEta : item.download_eta, MAX_REASONABLE_ETA_SECONDS);
+    const uploadEta = nullableMetric(item.upload_eta == null ? defaultUploadEta : item.upload_eta, MAX_REASONABLE_ETA_SECONDS);
     const showPercent = Boolean(meta.transferring);
+    const statusLabel = concurrentTransfer ? "Downloading + uploading" : meta.label;
 
     return <div className="min-w-0 rounded-md px-2 py-2 transition-colors hover:bg-white/[0.03]">
         <div className="flex min-w-0 items-center gap-2">
-            <Icon name={meta.icon}
+            <Icon name={concurrentTransfer ? "sync" : meta.icon}
                   className={`text-[17px] ${meta.tone === "muted" ? "text-[#5f7567]" : meta.tone === "danger" ? TEXT.danger : TEXT.success}`}/>
             <span className="min-w-0 flex-1 truncate text-[13px] text-[#d5e0d9]" title={name}>{name}</span>
-            <span className={`shrink-0 text-[12px] tabular-nums ${TEXT[meta.tone]}`}>{meta.label}</span>
+            <span className={`shrink-0 text-[12px] tabular-nums ${TEXT[meta.tone]}`}>{statusLabel}</span>
         </div>
-        {showPercent && <div className="ml-[23px] mt-1.5 min-w-0 space-y-1">
+        {concurrentTransfer ? <div className="ml-[23px] mt-1.5 min-w-0 space-y-2">
+            <div className="min-w-0 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">
+                    <span>Download</span><span className="font-mono tabular-nums">{size > 0 ? `${downloadPercent.toFixed(0)}%` : "…"}</span>
+                </div>
+                <ProgressBar percent={downloadPercent} muted indeterminate={size <= 0}/>
+                <TransferDetails transfer={downloadTransfer} total={size} status="downloading" inline speed={downloadSpeed} eta={downloadEta}/>
+            </div>
+            <div className="min-w-0 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">
+                    <span>Upload</span><span className="font-mono tabular-nums">{size > 0 ? `${uploadPercent.toFixed(0)}%` : "…"}</span>
+                </div>
+                <ProgressBar percent={uploadPercent} indeterminate={size <= 0}/>
+                <TransferDetails transfer={uploadTransfer} total={size} status="uploading" inline speed={uploadSpeed} eta={uploadEta}/>
+            </div>
+        </div> : showPercent && <div className="ml-[23px] mt-1.5 min-w-0 space-y-1">
             <ProgressBar percent={percent} indeterminate={size <= 0}/>
             <div className="flex min-w-0 items-center justify-between gap-2">
                 {size > 0
-                    ? <TransferDetails transfer={transfer} total={size} status={status} inline speed={speed} eta={eta}/>
+                    ? <TransferDetails transfer={transfer} total={size} status={status} inline
+                        speed={downloading ? downloadSpeed : uploading ? uploadSpeed : 0}
+                        eta={downloading ? downloadEta : uploading ? uploadEta : null}/>
                     : <span className="min-w-0 truncate font-mono text-[11px] text-[#789083]">
-                        {formatFileSize(transfer)} transferred · {formatRate(speed)}
+                        {formatFileSize(transfer)} transferred · {formatRate(downloading ? downloadSpeed : uploading ? uploadSpeed : 0)}
                     </span>}
                 <span className="shrink-0 text-[11px] font-mono tabular-nums text-[#8ca296]">
                     {size > 0 ? `${percent.toFixed(0)}%` : "…"}
@@ -240,16 +262,43 @@ function TorrentLinkPanel({torrent, items, parentStatus, index}) {
     const files = torrentItems.length ? torrentItems : previewFiles;
     const selectedCount = torrentItems.length;
     const has = (status) => torrentItems.some((item) => item.status === status);
-    const downloadedCount = torrentItems.filter((item) => ["downloaded", "uploading", "completed"].includes(item.status)).length;
+    const isDownloaded = (item) => item.download_complete === true
+        || item.download_complete == null && ["downloaded", "waiting_upload", "uploading", "completed"].includes(item.status);
+    const downloadedCount = torrentItems.filter(isDownloaded).length;
     const allComplete = selectedCount > 0 && torrentItems.every((item) => item.status === "completed");
     const hasError = has("error");
+    const hasDownloading = torrentItems.some((item) =>
+        ["downloading", "uploading"].includes(item.status) && !isDownloaded(item)
+    );
+    const hasUploading = has("uploading");
 
     const totalBytes = torrentItems.reduce((sum, item) => sum + getItemSize(item), 0);
-    const transferredBytes = torrentItems.reduce((sum, item) => sum + (item.status === "completed" ? getItemSize(item) : num(item.transfer)), 0);
-    const percent = allComplete ? 100 : totalBytes > 0 ? Math.min(100, transferredBytes * 100 / totalBytes) : 0;
+    const downloadedBytes = torrentItems.reduce((sum, item) => {
+        const size = getItemSize(item);
+        return sum + (isDownloaded(item)
+            ? size
+            : Math.min(size || Number.MAX_SAFE_INTEGER, num(item.download_transfer ?? (item.status === "downloading" ? item.transfer : 0))));
+    }, 0);
+    const uploadedBytes = torrentItems.reduce((sum, item) => {
+        const size = getItemSize(item);
+        return sum + (item.status === "completed"
+            ? size
+            : Math.min(size || Number.MAX_SAFE_INTEGER, num(item.upload_transfer ?? (item.status === "uploading" ? item.transfer : 0))));
+    }, 0);
+    const downloadPercent = totalBytes > 0 ? Math.min(100, downloadedBytes * 100 / totalBytes) : 0;
+    const uploadPercent = totalBytes > 0 ? Math.min(100, uploadedBytes * 100 / totalBytes) : 0;
 
     let status;
-    if (hasError) status = "Some files failed"; else if (allComplete) status = "Completed"; else if (has("uploading")) status = "Uploading"; else if (has("downloading")) status = "Downloading"; else if (has("downloaded")) status = "Downloaded, waiting to upload"; else if (parentStatus === "cancelled") status = "Cancelled"; else if (selectedCount) status = "Queued"; else if (parentStatus === "queued") status = `${previewFiles.length} files available`; else status = "Awaiting selection";
+    if (hasError) status = "Some files failed";
+    else if (allComplete) status = "Completed";
+    else if (hasDownloading && hasUploading) status = "Downloading + uploading";
+    else if (hasUploading) status = "Uploading";
+    else if (hasDownloading) status = "Downloading";
+    else if (has("downloaded")) status = "Downloaded, waiting to upload";
+    else if (parentStatus === "cancelled") status = "Cancelled";
+    else if (selectedCount) status = "Queued";
+    else if (parentStatus === "queued") status = `${previewFiles.length} files available`;
+    else status = "Awaiting selection";
 
     const statusTone = hasError ? TEXT.danger : allComplete ? TEXT.success : TEXT.muted;
     const title = String(torrent?.name || `Torrent ${index + 1}`);
@@ -263,9 +312,21 @@ function TorrentLinkPanel({torrent, items, parentStatus, index}) {
                     {status}{selectedCount ? `, ${downloadedCount} of ${selectedCount} files downloaded` : ""}
                 </p>
             </div>
-            {selectedCount > 0 && <span className="shrink-0 font-mono text-[13px] tabular-nums text-[#8ca296]">{percent.toFixed(0)}%</span>}
         </header>
-        {selectedCount > 0 && <ProgressBar percent={percent} className="rounded-none"/>}
+        {selectedCount > 0 && <div className="space-y-2 border-b border-[#293b30] px-3 py-2.5">
+            <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[10px] text-[#9ab5a5]">
+                    <span>Downloaded</span><span className="font-mono tabular-nums">{formatFileSize(downloadedBytes)} / {formatFileSize(totalBytes)} · {downloadPercent.toFixed(0)}%</span>
+                </div>
+                <ProgressBar percent={downloadPercent} muted/>
+            </div>
+            <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[10px] text-[#9ab5a5]">
+                    <span>Uploaded</span><span className="font-mono tabular-nums">{formatFileSize(uploadedBytes)} / {formatFileSize(totalBytes)} · {uploadPercent.toFixed(0)}%</span>
+                </div>
+                <ProgressBar percent={uploadPercent}/>
+            </div>
+        </div>}
         <div className="space-y-0.5 p-1.5">
             {files.length ? files.map((file, i) => <ItemRow key={`${file.file_index ?? file.index ?? getFileName(file)}-${i}`}
                                                             item={file}

@@ -6,9 +6,8 @@ from datetime import datetime
 from time import monotonic, time
 from json import dumps, loads
 from pathlib import Path
-from typing import Literal, cast, TYPE_CHECKING
-
-import redis.asyncio
+from os import environ
+from typing import Any, Literal, cast, TYPE_CHECKING
 
 from backend.database.connection import POOL, DirectoryDict, FileDict
 from core.utils import JsonObject, write_log
@@ -101,13 +100,35 @@ class Redis:
         raise TypeError("Redis cannot be instantiated")
 
     ValueTypes = Literal["Progress", "Directory", "File", "User"]
-    redis: redis.asyncio.Redis
+    redis: Any
 
     @classmethod
     async def initialize(cls) -> None:
         """Create the asynchronous Redis client and verify connectivity with PING. Existing Redis data is intentionally preserved."""
 
         from core.data_center import Database
+
+        if environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android":
+            from backend.database.sqlite_redis import SQLiteRedisClient
+            from core.config import BASE_DIR
+
+            cls.redis = SQLiteRedisClient(BASE_DIR / "redis.sqlite3")
+            try:
+                await cls.redis.initialize()
+            except Exception as error:
+                write_log(
+                    "ERROR",
+                    Database,
+                    "REDIS",
+                    "server",
+                    f"SQLite state-store initialization failed error={type(error).__name__}: {str(error)[:250]}",
+                )
+                raise
+
+            write_log("INFO", Database, "REDIS", "server", "SQLite state store initialized for Android")
+            return
+
+        import redis.asyncio
 
         cls.redis = redis.asyncio.Redis.from_url("redis://localhost:6379", decode_responses=True)
         try:

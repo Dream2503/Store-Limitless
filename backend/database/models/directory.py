@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import cast
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
+from .base import StoreLimitlessModel
 
 from backend.database.connection import POOL
 from backend.database.redis_server import Redis
@@ -15,10 +16,9 @@ from core.data_center import Database
 from core.utils import write_log
 
 
-class Directory(BaseModel):
+class Directory(StoreLimitlessModel):
     """Represent a user-owned directory, including its path, modification time, and optional trash timestamp."""
 
-    model_config = ConfigDict(from_attributes=True)
     id: int | None = None
     path: Path
     modified_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

@@ -28,6 +28,7 @@ from core.data_center import Database
 from core.stream import Stream
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.discord_ import Discord
+from core.utils.telegram_ import Telegram
 from core.utils.progress import Progress
 from .upload_state import get_upload_job_metadata
 
@@ -36,9 +37,9 @@ router: APIRouter = APIRouter()
 
 @router.get("/ready")
 async def ready() -> JSONResponse:
-    """Report whether the Discord-backed data center is ready."""
+    """Report whether at least one configured storage provider is connected."""
 
-    return JSONResponse({"ready": Discord.ready})
+    return JSONResponse({"ready": Discord.ready or Telegram.ready})
 
 
 @router.get("/upload/{job_id}/status")

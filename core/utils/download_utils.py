@@ -23,7 +23,12 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 import gdown
-import libtorrent
+try:
+    import libtorrent
+except ImportError:
+    # Android uses the embedded local API without the desktop Python extension.
+    # Torrent routes fail explicitly until an Android-native engine is installed.
+    libtorrent = None  # type: ignore[assignment]
 from requests import Response, get
 from requests.exceptions import RequestException
 from yt_dlp import YoutubeDL
@@ -672,6 +677,9 @@ async def ensure_torrent_directory(username: str, base_directory: Directory, rel
 
 async def preview_torrent_files(link: str, timeout_seconds: int = 120) -> JsonObject:
     """Read magnet metadata without downloading the torrent payload."""
+    if libtorrent is None:
+        raise RuntimeError("Torrent preview is unavailable in this Android build; use a server with the torrent engine enabled.")
+
     session: TorrentSession | None = None
     handle: TorrentHandle | None = None
     preview_dir: Path = TRANSFER_PATH / "torrent-preview" / uuid4().hex
@@ -1392,6 +1400,8 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
 
 async def download_torrent(file: File, link: str, selected_indices: set[int] | None = None) -> AsyncGenerator[Progress]:
     """Upload each selected torrent file in the background as soon as it finishes downloading."""
+    if libtorrent is None:
+        raise RuntimeError("Torrent downloading is unavailable in this Android build; use a server with the torrent engine enabled.")
 
     from core.transfer import file_upload
 

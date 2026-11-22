@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import cast
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
+from .base import StoreLimitlessModel
 
 from backend.database.connection import POOL, UserDict
 from backend.database.redis_server import Redis
@@ -19,10 +20,9 @@ from core.utils import write_log
 from .directory import Directory
 
 
-class User(BaseModel):
+class User(StoreLimitlessModel):
     """Represent an account and provide validation and persistence operations for it."""
 
-    model_config = ConfigDict(from_attributes=True)
     username: str
     password: str
     first_name: str

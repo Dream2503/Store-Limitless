@@ -12,9 +12,17 @@ from typing import Literal, TextIO
 from filelock import FileLock
 
 HOST: Literal["LOCAL", "CLOUD"] = "LOCAL"
+IS_ANDROID: bool = os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android"
 FROZEN: bool = bool(getattr(sys, "frozen", False))
 
-if FROZEN:
+if IS_ANDROID:
+    configured_data_dir = os.environ.get("STORELIMITLESS_DATA_DIR", "").strip()
+    if not configured_data_dir:
+        raise RuntimeError("STORELIMITLESS_DATA_DIR must be set by the Android application.")
+    BASE_DIR: Path = Path(configured_data_dir).expanduser().resolve()
+    BASE_DIR.mkdir(parents=True, exist_ok=True)
+
+elif FROZEN:
     if platform.system() == "Windows":
         BASE_DIR: Path = Path(os.getenv("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "StoreLimitless"
 
@@ -26,7 +34,11 @@ if FROZEN:
 else:
     BASE_DIR = Path(__file__).resolve().parent.parent / "data"
 
-BACKUP_DIR: Path = BASE_DIR.parent / "backend" / "database" / "backup"
+BACKUP_DIR: Path = (
+    BASE_DIR / "backup"
+    if IS_ANDROID
+    else BASE_DIR.parent / "backend" / "database" / "backup"
+)
 BACKUP_DIR.mkdir(parents=True, exist_ok=True)
 
 RESOURCE_DIR: Path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))

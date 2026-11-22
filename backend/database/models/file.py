@@ -7,8 +7,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
 
-from pydantic import BaseModel, ConfigDict, Field
-from psycopg.types.json import Jsonb
+from pydantic import Field
+from .base import StoreLimitlessModel
+from backend.database.postgres_types import Jsonb
 
 from backend.database.connection import POOL
 from backend.database.redis_server import Redis
@@ -20,9 +21,8 @@ SYSTEM_CLIPBOARD_FILE_NAME = ".clipboard.json"
 _FILE_LINK_UPDATE_LOCKS: dict[tuple[str, int], Lock] = {}
 
 
-class File(BaseModel):
+class File(StoreLimitlessModel):
     """Represent a stored file, including its parent directory, content metadata, data-center links, owner, and trash state."""
-    model_config = ConfigDict(from_attributes=True)
 
     id: int | None = None
     directory_id: int

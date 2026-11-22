@@ -1,31 +1,33 @@
-"""
-Database connection setup and PostgreSQL schema initialization. This module defines the shared connection pool and row type aliases, then creates
-the users, directories, and files tables when imported.
-"""
+"""Database connection setup shared by desktop psycopg and Android pg8000."""
+
+from __future__ import annotations
 
 from datetime import datetime
-from typing import TypeAlias, cast
+from typing import TypeAlias
 
-from psycopg import Connection
-from psycopg.rows import dict_row
-from psycopg_pool import ConnectionPool
-
+from core.config import IS_ANDROID
 from core.utils.env import DATABASE_URL
 
-try:
-    UserDict: TypeAlias = dict[str, str | datetime]
-    DirectoryDict: TypeAlias = dict[str, int | str | datetime | None]
-    FileLinkDict: TypeAlias = list[list[str | None]]
-    FileDict: TypeAlias = dict[str, int | str | datetime | FileLinkDict | None]
+UserDict: TypeAlias = dict[str, str | datetime]
+DirectoryDict: TypeAlias = dict[str, int | str | datetime | None]
+FileLinkDict: TypeAlias = list[list[str | None]]
+FileDict: TypeAlias = dict[str, int | str | datetime | FileLinkDict | None]
 
-    POOL: ConnectionPool[Connection[dict[str, int | str | datetime | FileLinkDict | None]]] = cast(
-        "ConnectionPool[Connection[dict[str, int | str | datetime | FileLinkDict | None]]]",
-        cast("object", ConnectionPool(
-            DATABASE_URL,
-            kwargs={"row_factory": dict_row},
-        ))
+if IS_ANDROID:
+    from backend.database.pg8000_adapter import AndroidPostgresPool
+
+    POOL = AndroidPostgresPool(DATABASE_URL)
+else:
+    from psycopg import Connection
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+
+    POOL: ConnectionPool[Connection[dict[str, int | str | datetime | FileLinkDict | None]]] = ConnectionPool(
+        DATABASE_URL,
+        kwargs={"row_factory": dict_row},
     )
 
+try:
     with POOL.connection() as connection:
         connection.execute(
             """
@@ -189,6 +191,7 @@ try:
         )
         connection.commit()
 
+
 except Exception as e:
     from core.data_center import Database
     from core.utils import sanitize_sensitive_urls, write_log
@@ -202,3 +205,4 @@ except Exception as e:
         f"{sanitize_sensitive_urls(str(e))[:300]}",
     )
     raise
+

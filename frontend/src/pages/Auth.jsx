@@ -1,7 +1,7 @@
 import {useEffect, useState} from "react";
 import {Link, useNavigate} from "react-router-dom";
 import {API_URL} from "../api.js";
-import {AUTH_SESSION_START_EVENT} from "./dashboard/utils.js";
+import {AUTH_SESSION_START_EVENT, setAuthToken} from "./dashboard/utils.js";
 import {ThemeToggle} from "../ThemeContext.jsx";
 
 /**
@@ -71,7 +71,7 @@ export default function Auth({initialMode = "login"}) {
 
             if (isLogin) {
                 const [loginData] = data;
-                localStorage.setItem("token", loginData.access_token);
+                setAuthToken(loginData.access_token);
                 window.dispatchEvent(new Event(AUTH_SESSION_START_EVENT));
                 navigate("/home");
             } else {

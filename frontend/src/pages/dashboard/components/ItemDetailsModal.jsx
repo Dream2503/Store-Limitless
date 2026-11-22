@@ -23,7 +23,6 @@ export default function ItemDetailsModal({item, onClose}) {
     const object = item?.object || {};
     const isFolder = item?.type === "folder";
     const iconInfo = isFolder ? {icon: "folder", color: "text-[#a3a3a3]"} : getFileIcon(item?.name);
-    const fullFolderPath = item?.path || object.path;
     const locationPath = isFolder ? (fullFolderPath ? fullFolderPath.split("/").slice(0, -1).join("/") : "") : (item?.directory || object.directory || "");
     const size = object.size ?? object.file_size;
     const extension = item?.name?.includes(".") ? item.name.split(".").pop().toUpperCase() : "";
@@ -35,15 +34,11 @@ export default function ItemDetailsModal({item, onClose}) {
         label: "Total size", value: formatFileSize(Number(object.total_size_bytes ?? 0))
     }] : Number.isFinite(Number(size)) && size !== undefined && size !== null ? [{
         label: "Size", value: formatFileSize(Number(size))
-    }] : []), {label: "Location", value: displayPath(locationPath)}, ...(isFolder && fullFolderPath ? [{
-        label: "Folder path", value: displayPath(fullFolderPath)
-    }] : []), ...(!isFolder && detailValue(object.data_center) ? [{
+    }] : []), {label: "Location", value: displayPath(locationPath)}, ...(!isFolder && detailValue(object.data_center) ? [{
         label: "Data center", value: detailValue(object.data_center)
     }] : []), ...(created ? [{label: "Created", value: created}] : []), ...(modified ? [{
         label: "Last modified", value: modified
-    }] : []), {
-        label: "Status", value: item?.is_deleted || object.is_deleted ? "In Trash" : "Available"
-    }, ...(detailValue(item?.id ?? object.id) ? [{label: "ID", value: detailValue(item?.id ?? object.id)}] : []),];
+    }] : []), ...(detailValue(item?.id ?? object.id) ? [{label: "ID", value: detailValue(item?.id ?? object.id)}] : []),];
 
     useEffect(() => {
         const handleKeyDown = (event) => {

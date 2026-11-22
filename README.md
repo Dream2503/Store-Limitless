@@ -489,8 +489,9 @@ multi-file and nested-folder uploads remain batch operations. Public HTTP direct
 
 Torrent metadata inspection is tracked in the upload tray. Before payload downloading starts, `GET /auth/torrent-preview` resolves one magnet and
 returns its file list. When metadata is ready, the tray exposes **Select files and start**. Every file is selected by default; deselect unwanted files.
-The picker shows names relative to the torrent root, without repeating the root directory name. Selected torrent files download into temporary staging,
-then are uploaded sequentially to the chosen storage provider. The upload tray shows per-file download/upload state and progress.
+The picker shows names relative to the torrent root, without repeating the root directory name. Selected torrent files are written into temporary staging.
+As each contiguous provider-sized range (10 MiB by default) becomes fully piece-verified, the shared growing-file uploader sends that range to the
+chosen storage provider while libtorrent continues downloading the rest of the file. The upload tray reports download and upload bytes independently.
 
 The server chooses the downloader from the URL host or URI scheme:
 
@@ -499,7 +500,7 @@ The server chooses the downloader from the URL host or URI scheme:
   `Range` requests. Resume is safe only when the origin confirms the exact requested byte offset and supports byte-range responses.
 - **Google Drive file links** (`drive.google.com`) use the Google Drive downloader. Single-file imports write into a growing, unbuffered destination so the upload worker can consume chunks while the file is still downloading. The current single-file metadata path requests information through the Google Drive API, so the configured Google API key and access to the file are required.
 - **Google Drive folder links** preserve relative folder paths. File downloads run through a bounded worker pool and each completed file is queued for upload as soon as it is ready, rather than waiting for the entire folder to finish downloading. Per-file source-download and storage-upload progress is published to the Upload tray; public-link access and Google Drive compatibility still apply.
-- **HTTP directory indexes** are detected on trailing-slash HTTP(S) URLs. Standard HTML indexes are crawled through same-origin file and subdirectory links. Bhadoo GDIndex folders are opened in a headless Chromium browser so the site's own JavaScript can render its real file rows and signed `download.aspx` links; StoreLimitless then extracts filenames and displayed sizes from the rendered DOM. The resulting list is shown in the same file-selection picker as torrent imports, and selected files are imported through the shared upload queue. Bhadoo and standard-index imports preserve nested directories and are limited to 200 listing pages and 1,000 files. Bhadoo imports require system Chromium/Chrome or a Playwright-managed Chromium installation (`python -m playwright install chromium`).
+- **HTTP directory indexes** are detected on trailing-slash HTTP(S) URLs. Standard HTML indexes are crawled through same-origin file and subdirectory links. Bhadoo GDIndex folders are opened in a headless Chromium browser so the site's own JavaScript can render its real file rows and signed `download.aspx` links; StoreLimitless then extracts filenames and displayed sizes from the rendered DOM. The resulting list is shown in the same file-selection picker as torrent imports. Each selected file uses the growing-file HTTP downloader: storage upload starts as each provider-sized part (10 MiB by default) is written to staging, while the HTTP response is still downloading. Directory workers remain bounded, and the tray tracks both transfer stages independently. Bhadoo and standard-index imports preserve nested directories and are limited to 200 listing pages and 1,000 files. Bhadoo imports require system Chromium/Chrome or a Playwright-managed Chromium installation (`python -m playwright install chromium`).
 - **YouTube links** (`youtube.com`, its subdomains, and `youtu.be`) use `yt-dlp` and FFmpeg to download/process media. The downloader resolves a
   stable media filename from metadata/output paths and publishes separate progress phases for video download, audio download, audio/video merging, and
   storage upload. Merging does not necessarily have a meaningful percentage.
@@ -549,13 +550,15 @@ and the helpers used for direct HTTP (S), Google Drive, and YouTube downloads.
    to unselected files, focusing payload transfer on the requested files.
 4. Progress reports the selected payload's byte total, connected peers, and seed count. The resolved torrent name is propagated into the active job
    state.
-5. Selected files are downloaded completely to a temporary directory under `TRANSFER_PATH` before being uploaded sequentially. Unselected files are
-   not added to the StoreLimitless directory.
-6. After completion, the torrent session is stopped and the downloader validates each selected torrent-relative path before accessing local files.
-7. The torrent's root folder and nested directories are recreated beneath the selected StoreLimitless destination. Existing trashed directories with
-   matching paths are restored when needed.
-8. Files are uploaded sequentially through `core.transfer.file_upload()`. The first uploaded file uses the import's initial database record; remaining
-   files receive their own records.
+5. Libtorrent writes selected payloads into a temporary directory under `TRANSFER_PATH`. For each file, the downloader waits until every torrent
+   piece covering the next contiguous provider-sized range is fully verified and written to disk. It then exposes that safe prefix to
+   `core.transfer.file_upload()`, whose growing-file uploader sends each 10 MiB part while libtorrent continues downloading. Files smaller than one
+   provider part are uploaded when complete; the final partial part is sent after the producer finishes. Unselected files are not imported.
+6. The torrent session remains active while verified chunks are being uploaded, then is stopped after all selected file uploads finish.
+7. The downloader validates each selected torrent-relative path and recreates the torrent root and nested directories beneath the selected StoreLimitless
+   destination. Existing trashed directories with matching paths are restored when needed.
+8. The first uploaded file uses the import's initial database record; remaining files receive their own records. The shared Redis upload FIFO still
+   coordinates storage uploads, and each provider uploads parts with its configured `MAX_PARALLEL_UPLOADS` limit.
 9. The temporary torrent directory is removed after success or failure.
 
 The torrent module excludes libtorrent padding files, rejects unsafe paths, and checks that resolved files stay inside the temporary download

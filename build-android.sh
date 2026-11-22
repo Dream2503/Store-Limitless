@@ -311,12 +311,25 @@ import zipfile
 apk = sys.argv[1]
 with zipfile.ZipFile(apk) as archive:
     names = set(archive.namelist())
-    missing = {"AndroidManifest.xml", "assets/mobile-env.json"} - names
+    required = {
+        "AndroidManifest.xml",
+        "assets/runtime/mobile-env.json",
+        "assets/runtime/postgres-ca.crt",
+    }
+    missing = required - names
     if missing:
         raise SystemExit(f"APK is missing: {', '.join(sorted(missing))}")
+
+    certificate = archive.read("assets/runtime/postgres-ca.crt")
+    if (
+        not certificate.startswith(b"-----BEGIN CERTIFICATE-----")
+        or b"-----END CERTIFICATE-----" not in certificate
+    ):
+        raise SystemExit("APK contains an invalid bundled Supabase root CA PEM.")
+
     if not any(name.startswith("lib/arm64-v8a/") for name in names):
         raise SystemExit("APK does not contain the ARM64 Android runtime.")
-print("APK archive, ARM64 runtime, and environment asset verified.")
+print("APK archive, ARM64 runtime, private environment asset, and Supabase CA verified.")
 PY
 
 APK_SIZE="$(du -h "$APK" | awk '{print $1}')"

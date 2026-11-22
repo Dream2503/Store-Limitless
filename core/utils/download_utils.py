@@ -1703,11 +1703,12 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             raw_file_progress = handle.file_progress()
             file_progress = [max(0, int(value)) for value in raw_file_progress]
 
-            # Keep each file's download progress current without overwriting the
-            # upload progress reported by its background task.
+            # Keep each file's raw download count current while the growing-file
+            # uploader reports storage progress independently.
             for item in tray_items:
                 index = int(item["file_index"])
                 size = file_sizes[index]
+                downloaded = min(size, file_progress[index]) if index < len(file_progress) else 0
 
                 if index in processed_indices:
                     if item.get("status") != "error":
@@ -1723,28 +1724,42 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         })
                     continue
 
-                if index in active_uploads or index in pending_uploads:
+                item["download_transfer"] = max(
+                    downloaded,
+                    min(size, int(item.get("download_transfer") or 0)),
+                )
+                item["download_total"] = size
+
+                if index in active_uploads:
+                    # Leave upload_transfer/status to the uploader task.
                     continue
 
-                downloaded = min(size, file_progress[index]) if index < len(file_progress) else 0
+                if index in pending_uploads:
+                    item["status"] = "waiting_upload"
+                    item["message"] = "Downloading · waiting for upload slot"
+                    continue
+
+                if index in stream_contexts:
+                    item["status"] = "downloading"
+                    item["message"] = (
+                        "Downloading · first 10 MB ready"
+                        if stream_safe_bytes.get(index, 0) > 0
+                        else "Downloading"
+                    )
+                    continue
+
                 item.update({
-                    "transfer": downloaded,
+                    "transfer": item["download_transfer"],
                     "total": size,
                     "status": "downloading" if downloaded > 0 else "queued",
                     "message": "Downloading" if downloaded > 0 else "Waiting for download",
                 })
 
-            # Start uploads as soon as individual files are complete and visible.
-            # These bounded background tasks run alongside libtorrent and remove each
-            # local file immediately after its upload succeeds, rather than waiting for
-            # the whole torrent to finish downloading.
+            # Resolve each selected torrent path as soon as libtorrent creates it.
+            # A separate producer then exposes only contiguous 10 MB ranges for which
+            # every underlying torrent piece has passed verification.
             for index in selected_order:
-                if index in processed_indices or index in active_uploads or index in pending_uploads:
-                    continue
-
-                size = file_sizes[index]
-                downloaded = file_progress[index] if index < len(file_progress) else 0
-                if downloaded < size:
+                if index in processed_indices or index in stream_contexts:
                     continue
 
                 try:
@@ -1762,34 +1777,23 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     continue
 
                 candidate_index, candidate_path, target_parts = resolved[0]
-                if candidate_index != index or not candidate_path.is_file() or candidate_path.stat().st_size < size:
+                if candidate_index != index or not candidate_path.is_file():
                     continue
 
-                # The file is complete, so mark it as unwanted by libtorrent before
-                # upload/delete. This helps prevent the torrent engine from retaining
-                # or recreating the local payload after it has been transferred.
-                file_priority = getattr(handle, "file_priority", None)
-                if callable(file_priority):
-                    try:
-                        file_priority(index, 0)
-                    except Exception:
-                        pass
-
-                # Directory creation stays in this single loop, preventing multiple
-                # completed files from racing to create the same nested directory.
-                target_directory: Directory = await ensure_torrent_directory(
+                target_directory = await ensure_torrent_directory(
                     file.username, base_directory, target_parts[:-1]
                 )
-                target_name: str = target_parts[-1]
-                relative_display_path: str = "/".join(target_parts)
-                local_size: int = candidate_path.stat().st_size
+                target_name = target_parts[-1]
+                relative_display_path = "/".join(target_parts)
+                local_size = file_sizes[index]
 
-                if first_saved_id is None and saved_count == 0 and not active_uploads and not pending_uploads:
-                    torrent_file: File = file
+                if not first_model_claimed:
+                    torrent_file = file
+                    first_model_claimed = True
                     torrent_file.directory_id = cast("int", target_directory.id)
                     torrent_file.name = target_name
                     torrent_file.type = get_file_mime_type(target_name)
-                    torrent_file.size = local_size
+                    torrent_file.size = 0
                     torrent_file.modified_at = datetime.now(timezone.utc)
                     torrent_file.links = []
                 else:
@@ -1797,35 +1801,83 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         directory_id=cast("int", target_directory.id),
                         name=target_name,
                         type=get_file_mime_type(target_name),
-                        size=local_size,
+                        size=0,
                         modified_at=datetime.now(timezone.utc),
                         links=[],
                         data_center=file.data_center,
                         username=file.username,
                     )
 
-                scheduled_count += 1
                 item = next(item for item in tray_items if int(item["file_index"]) == index)
                 item.update({
                     "name": relative_display_path,
-                    "transfer": local_size,
+                    "path": relative_display_path,
+                    "transfer": 0,
                     "total": local_size,
-                    "download_transfer": local_size,
+                    "download_transfer": min(
+                        local_size,
+                        file_progress[index] if index < len(file_progress) else 0,
+                    ),
                     "download_total": local_size,
                     "upload_transfer": 0,
                     "upload_total": local_size,
+                    "status": "downloading",
+                    "message": "Downloading",
+                })
+
+                producer = create_task(
+                    publish_torrent_file_chunks(index, torrent_file, local_size),
+                    name=f"torrent-file-ready-{index}",
+                )
+                stream_producers[index] = producer
+                stream_contexts[index] = (
+                    torrent_file,
+                    candidate_path,
+                    item,
+                    relative_display_path,
+                    local_size,
+                    producer,
+                )
+
+            # Enqueue the storage upload as soon as the first provider-sized range
+            # (or the complete smaller file) is verified and safe to read.
+            for index in selected_order:
+                if index in processed_indices or index in active_uploads or index in pending_uploads:
+                    continue
+
+                context = stream_contexts.get(index)
+                if context is None:
+                    continue
+
+                (
+                    torrent_file,
+                    candidate_path,
+                    item,
+                    relative_display_path,
+                    local_size,
+                    producer,
+                ) = context
+                first_upload_size = min(max(1, int(data_center.MAX_SIZE)), local_size)
+                if stream_safe_bytes.get(index, 0) < first_upload_size:
+                    continue
+
+                scheduled_count += 1
+                item.update({
+                    "name": relative_display_path,
+                    "path": relative_display_path,
+                    "total": local_size,
+                    "upload_transfer": 0,
+                    "upload_total": local_size,
                     "status": "waiting_upload",
-                    "message": "Downloaded · waiting for upload",
+                    "message": "First 10 MB downloaded · waiting for upload slot",
                 })
                 write_log(
                     "INFO",
                     data_center,
                     "TORRENT",
                     file.username,
-                    f"Uploading completed torrent file {scheduled_count}/{len(selected_order)}: {relative_display_path}",
+                    f"Starting streamed upload {scheduled_count}/{len(selected_order)}: {relative_display_path}",
                 )
-                # Enter the global FIFO immediately after the on-disk file is verified.
-                # Only a bounded number of local coroutines wait for/acquire upload slots.
                 ticket = await enqueue_ingestion_upload(relative_display_path, file.username)
                 pending_uploads[index] = (
                     torrent_file,
@@ -1834,8 +1886,38 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     relative_display_path,
                     local_size,
                     scheduled_count,
+                    producer,
                     ticket,
                 )
+
+            # A producer can fail before its first upload chunk is ready. Surface that
+            # as a per-file error instead of waiting forever for a threshold that cannot arrive.
+            for index, producer in list(stream_producers.items()):
+                if (
+                    index in processed_indices
+                    or index in active_uploads
+                    or index in pending_uploads
+                    or not producer.done()
+                ):
+                    continue
+                try:
+                    producer.result()
+                except CancelledError:
+                    raise
+                except Exception as error:
+                    item = next(item for item in tray_items if int(item["file_index"]) == index)
+                    item.update({
+                        "status": "error",
+                        "message": f"Download failed: {sanitize_sensitive_urls(str(error))[:160]}",
+                    })
+                    processed_indices.add(index)
+                    write_log(
+                        "ERROR",
+                        data_center,
+                        "TORRENT",
+                        file.username,
+                        f"Failed to stream torrent file {item.get('name')!r}: {sanitize_sensitive_urls(str(error))}",
+                    )
 
             start_pending_uploads()
 
@@ -1849,10 +1931,14 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 size = file_sizes[index]
                 item_status = str(item.get("status") or "queued")
 
-                if item_status in {"downloaded", "waiting_upload", "uploading", "completed"}:
+                if item_status == "completed":
                     downloaded = size
                 else:
-                    downloaded = min(size, file_progress[index]) if index < len(file_progress) else 0
+                    live_downloaded = file_progress[index] if index < len(file_progress) else 0
+                    downloaded = min(
+                        size,
+                        max(live_downloaded, int(item.get("download_transfer") or 0)),
+                    )
                 if item_status == "completed":
                     uploaded = size
                 elif item_status == "uploading":
@@ -2026,11 +2112,15 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
 
     finally:
         active_tasks: list[Task[File]] = list(active_uploads.values())
+        producer_tasks: list[Task[None]] = list(stream_producers.values())
         for task in active_tasks:
             task.cancel()
+        for task in producer_tasks:
+            if not task.done():
+                task.cancel()
 
-        if active_tasks:
-            await gather(*active_tasks, return_exceptions=True)
+        if active_tasks or producer_tasks:
+            await gather(*active_tasks, *producer_tasks, return_exceptions=True)
 
         await gather(
             *(cancel_ingestion_upload(work[-1]) for work in pending_uploads.values()),

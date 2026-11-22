@@ -79,7 +79,7 @@ export const AUTH_SESSION_END_EVENT = "storelimitless:session-ended";
 
 /** Revoke server-issued private links, clear the browser session, and cancel private work. */
 export function endAuthSession(expectedToken) {
-    const currentToken = localStorage.getItem("token");
+    const currentToken = getToken();
 
     // An old request can finish after a new login. It must never revoke or clear
     // the newer session just because the previous token received a 401 response.
@@ -101,15 +101,48 @@ export function endAuthSession(expectedToken) {
     }
 
     localStorage.removeItem("token");
+    try {
+        window.AndroidAuth?.clearToken?.();
+    } catch (error) {
+        console.warn("Could not clear the native Android session copy:", error);
+    }
     if (typeof window !== "undefined") {
         window.dispatchEvent(new Event(AUTH_SESSION_END_EVENT));
     }
     return true;
 }
 
-/** Read the current bearer token from browser storage. */
+/**
+ * Save the bearer token to browser storage and, in the Android app, native
+ * app-private storage. The native write is synchronous so it is durable before
+ * the login flow navigates away from the form.
+ */
+export function setAuthToken(token) {
+    const value = String(token || "");
+    if (!value) throw new Error("Cannot save an empty login token.");
+    localStorage.setItem("token", value);
+    try {
+        window.AndroidAuth?.saveToken?.(value);
+    } catch (error) {
+        console.warn("Could not save the native Android session copy:", error);
+    }
+}
+
+/** Read the current bearer token, restoring it from native storage when needed. */
 export function getToken() {
-    return localStorage.getItem("token");
+    const browserToken = localStorage.getItem("token");
+    if (browserToken) return browserToken;
+
+    try {
+        const nativeToken = window.AndroidAuth?.getSavedToken?.();
+        if (nativeToken) {
+            localStorage.setItem("token", nativeToken);
+            return nativeToken;
+        }
+    } catch (error) {
+        console.warn("Could not restore the native Android session copy:", error);
+    }
+    return null;
 }
 
 /** Convert a stored folder path into its dashboard route. */

@@ -126,9 +126,25 @@ class DataCenter:
 
     @staticmethod
     async def download(flink: str) -> bytes:
-        """Download one chunk; concrete storage providers must implement this operation."""
+        """Download one chunk by its provider-specific message reference."""
 
         raise NotImplementedError("DataCenter subclasses must implement download().")
+
+    @classmethod
+    async def download_with_cdn(
+            cls,
+            message_reference: str,
+            cdn_url: str | None,
+            expected_size: int | None = None,
+    ) -> tuple[bytes, str | None]:
+        """Download one chunk and return any refreshed direct-CDN URL."""
+
+        data = await cls.download(message_reference)
+        if expected_size is not None and len(data) != expected_size:
+            raise OSError(
+                f"{cls.NAME} returned {len(data)} bytes; expected {expected_size}"
+            )
+        return data, cdn_url
 
 
 class ConfigMeta(type):

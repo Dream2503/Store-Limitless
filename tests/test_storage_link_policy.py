@@ -35,7 +35,7 @@ class StorageLinkPolicyTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with (
-            patch.object(file, "clear_cdn_links", new=AsyncMock()) as clear_cdn_links,
+            patch.object(File, "clear_cdn_links", new=AsyncMock()) as clear_cdn_links,
             patch.object(Telegram, "download", new=AsyncMock(return_value=b"telegram")) as download,
             patch.object(Telegram, "download_with_cdn", new=AsyncMock()) as download_with_cdn,
         ):

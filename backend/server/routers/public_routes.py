@@ -291,6 +291,9 @@ async def _owned_public_file(token: str, request: Request) -> File:
 def _public_folder_snapshot_sync(share_id: str) -> dict[str, object] | None:
     """Read one active shared folder and its complete active descendant tree from PostgreSQL."""
 
+    if not re.fullmatch(r"[0-9a-f]{32}", share_id):
+        return None
+
     link = resolve_public_directory_share_id(share_id)
     if link is None:
         return None
@@ -321,6 +324,17 @@ def _public_folder_snapshot_sync(share_id: str) -> dict[str, object] | None:
             """,
             (username,),
         ).fetchall()
+
+        # A folder inside a trashed ancestor must not remain publicly reachable
+        # through an old link. Every parent up to the virtual /home root must exist.
+        active_paths = {str(Path(str(row["path"]))) for row in directory_rows}
+        ancestor = root_path.parent
+        while ancestor != Path("/") and ancestor != ancestor.parent:
+            if str(ancestor) not in active_paths:
+                return None
+            if ancestor == Path("/home"):
+                break
+            ancestor = ancestor.parent
 
         # Keep only directories whose entire ancestor chain from the shared root
         # is active. A trashed parent must hide its otherwise-active descendants.
@@ -420,7 +434,10 @@ async def public_folder(share_id: str, request: Request) -> JSONResponse:
             detail="Public folder not found",
             headers=_public_cors_headers(request),
         )
-    return JSONResponse(snapshot, headers=_public_cors_headers(request))
+    return JSONResponse(
+        snapshot,
+        headers={**_public_cors_headers(request), "Cache-Control": "private, no-store"},
+    )
 
 
 @router.get("/metadata/{token}")

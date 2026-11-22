@@ -11,6 +11,7 @@ from uuid import uuid4
 import aiofiles
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+import pydantic
 from pydantic import BaseModel, Field
 
 from backend.database.models import Directory, File, User
@@ -43,11 +44,20 @@ def _file_record(file: File) -> dict[str, object]:
     return record
 
 
+# Pydantic v1 uses max_items for sequence fields; Pydantic v2 uses max_length.
+# Keep the same 500-item per-list limit on Android and desktop.
+_ZIP_LIST_LIMIT = (
+    {"max_length": 500}
+    if int(pydantic.VERSION.split(".", 1)[0]) >= 2
+    else {"max_items": 500}
+)
+
+
 class ZipDownloadRequest(BaseModel):
     """Active file and folder IDs to combine in a streamed ZIP archive."""
 
-    file_ids: list[int] = Field(default_factory=list, max_length=500)
-    folder_ids: list[int] = Field(default_factory=list, max_length=500)
+    file_ids: list[int] = Field(default_factory=list, **_ZIP_LIST_LIMIT)
+    folder_ids: list[int] = Field(default_factory=list, **_ZIP_LIST_LIMIT)
 
 
 @router.post("/files/zip-link")

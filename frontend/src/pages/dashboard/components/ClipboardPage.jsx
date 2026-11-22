@@ -383,12 +383,12 @@ export default function ClipboardPage() {
                     <p className="clipboard-eyebrow mb-2">PERSONAL WORKSPACE</p>
                     <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">Your clipboard</h2>
                     <p className="clipboard-muted mt-2 max-w-xl text-sm leading-6">
-                        Save text here and pick it up from another device using the same account.
+                        Save text and screenshots here, then pick them up from another device using the same account.
                     </p>
                 </div>
                 <button type="button" onClick={openComposer} className="clipboard-primary-button">
                     <span className="material-symbols-outlined text-[19px]" aria-hidden="true">add</span>
-                    New text
+                    New clip
                 </button>
             </div>
 
@@ -397,7 +397,7 @@ export default function ClipboardPage() {
                 <div>
                     <p className="text-xs font-semibold">Synced to your account</p>
                     <p className="clipboard-muted mt-1 text-xs leading-5">
-                        Press Ctrl+V anywhere on this page to paste text into a new entry, or choose New text. Refresh this page on your phone to see the latest clips.
+                        Press Ctrl+V anywhere on this page to save copied text or a screenshot as a new entry. Refresh this page on another device to see the latest clips.
                     </p>
                 </div>
             </div>
@@ -408,13 +408,22 @@ export default function ClipboardPage() {
             {composerOpen && <form onSubmit={saveClip} className="clipboard-composer mb-6 overflow-hidden rounded-xl border">
                 <div className="clipboard-card-heading flex items-center justify-between gap-3 border-b px-4 py-3">
                     <div className="flex min-w-0 items-center gap-2">
-                        <span className="material-symbols-outlined clipboard-accent" aria-hidden="true">edit_note</span>
-                        <h3 className="text-sm font-semibold">New clipboard text</h3>
+                        <span className="material-symbols-outlined clipboard-accent" aria-hidden="true">{imageDraft ? "image" : "edit_note"}</span>
+                        <h3 className="text-sm font-semibold">{imageDraft ? "New clipboard image" : "New clipboard text"}</h3>
                     </div>
                     <span className="clipboard-muted text-[10px] tabular-nums">{draft.length.toLocaleString()} / 1,000,000</span>
                 </div>
                 <div className="p-4">
-                    <textarea
+                    {imageDraft && <div className="clipboard-image-draft mb-4 flex flex-wrap items-start gap-3 rounded-lg border p-3">
+                        <img src={imageDraft.dataUrl} alt={imageDraft.name} className="clipboard-image-draft-preview"/>
+                        <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-semibold">{imageDraft.name}</p>
+                            <p className="clipboard-muted mt-1 text-[11px]">{(imageDraft.size / 1024).toFixed(0)} KB · {imageDraft.mimeType}</p>
+                            <button type="button" onClick={() => setImageDraft(null)} disabled={saving}
+                                className="clipboard-secondary-button mt-2">Remove image</button>
+                        </div>
+                    </div>}
+                    {!imageDraft && <textarea
                         ref={textareaRef}
                         autoFocus
                         value={draft}
@@ -430,15 +439,17 @@ export default function ClipboardPage() {
                         placeholder="Paste or type your text here…"
                         aria-label="Clipboard text"
                         className="clipboard-textarea w-full resize-y rounded-lg border px-3 py-3 text-sm leading-6 outline-none"
-                    />
+                    />}
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                        <p className="clipboard-muted text-[11px]">Ctrl+Enter to save · Text up to 1 MB</p>
+                        <p className="clipboard-muted text-[11px]">
+                            {preparingImage ? "Preparing screenshot…" : imageDraft ? "Image up to 2 MB · Ctrl+Enter to save" : "Ctrl+Enter to save · Text up to 1 MB"}
+                        </p>
                         <div className="flex items-center gap-2">
-                            <button type="button" onClick={() => {setComposerOpen(false); setDraft(""); setError("");}}
-                                    disabled={saving} className="clipboard-secondary-button">Cancel</button>
-                            <button type="submit" disabled={saving || !draft.trim()} className="clipboard-primary-button">
+                            <button type="button" onClick={() => {setComposerOpen(false); setDraft(""); setImageDraft(null); setError("");}}
+                                    disabled={saving || preparingImage} className="clipboard-secondary-button">Cancel</button>
+                            <button type="submit" disabled={saving || preparingImage || (!imageDraft && !draft.trim())} className="clipboard-primary-button">
                                 <span className="material-symbols-outlined text-[17px]" aria-hidden="true">{saving ? "progress_activity" : "save"}</span>
-                                {saving ? "Saving…" : "Save text"}
+                                {saving ? "Saving…" : imageDraft ? "Save image" : "Save text"}
                             </button>
                         </div>
                     </div>
@@ -466,7 +477,7 @@ export default function ClipboardPage() {
                     </p>
                     <button type="button" onClick={openComposer} className="clipboard-secondary-button mt-5">
                         <span className="material-symbols-outlined text-[17px]" aria-hidden="true">add</span>
-                        Add your first text
+                        Add your first clip
                     </button>
                 </div>
             ) : (
@@ -474,14 +485,16 @@ export default function ClipboardPage() {
                     {items.map((item) => <article key={item.id} className="clipboard-entry overflow-hidden rounded-xl border">
                         <div className="clipboard-card-heading flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5">
                             <div className="flex min-w-0 items-center gap-2">
-                                <span className="material-symbols-outlined clipboard-accent text-[18px]" aria-hidden="true">description</span>
+                                <span className="material-symbols-outlined clipboard-accent text-[18px]" aria-hidden="true">{item.type === "image" ? "image" : "description"}</span>
                                 <span className="clipboard-muted text-[11px]">{formatCreatedAt(item.created_at)}</span>
                             </div>
                             <div className="flex items-center gap-2">
                                 <button type="button" onClick={() => void copyClip(item)}
-                                        className="clipboard-entry-copy" aria-label="Copy entire text" title="Copy entire text">
+                                        className="clipboard-entry-copy"
+                                        aria-label={item.type === "image" ? "Copy image to device clipboard" : "Copy entire text"}
+                                        title={item.type === "image" ? "Copy image" : "Copy entire text"}>
                                     <span className="material-symbols-outlined text-[16px]" aria-hidden="true">{copiedId === item.id ? "check" : "content_copy"}</span>
-                                    <span>{copiedId === item.id ? "Copied" : "Copy"}</span>
+                                    <span>{copiedId === item.id ? "Copied" : item.type === "image" ? "Copy image" : "Copy"}</span>
                                 </button>
                                 <button type="button" onClick={() => void deleteClip(item)}
                                         disabled={deletingId === item.id}
@@ -491,7 +504,12 @@ export default function ClipboardPage() {
                                 </button>
                             </div>
                         </div>
-                        <pre className="clipboard-entry-content whitespace-pre-wrap break-words px-4 py-4 text-sm leading-6">{item.content}</pre>
+                        {item.type === "image" && item.image_data
+                            ? <div className="clipboard-image-preview px-4 py-3">
+                                <img src={item.image_data} alt={item.name || "Saved clipboard image"} loading="lazy"/>
+                                <p className="clipboard-muted mt-2 text-[10px]">{item.name || "Clipboard image"}</p>
+                            </div>
+                            : <pre className="clipboard-entry-content whitespace-pre-wrap break-words px-4 py-4 text-sm leading-6">{item.content}</pre>}
                     </article>)}
                 </div>
             )}

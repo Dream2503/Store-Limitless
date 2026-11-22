@@ -176,8 +176,6 @@ export default function DashboardPage({active = true} = {}) {
     const [pendingUploadFiles, setPendingUploadFiles] = useState([]);
     /** @type {[SelectableItem[] | null, import("react").Dispatch<import("react").SetStateAction<SelectableItem[] | null>>]} */
     const [moveDialogItems, setMoveDialogItems] = useState(null);
-    const [deletingId, setDeletingId] = useState(null);
-    const [openMenuFileId, setOpenMenuFileId] = useState(null);
     const [clipboard, setClipboard] = useState(() => {
         try { return JSON.parse(sessionStorage.getItem("storelimitless:file-clipboard") || "null"); }
         catch { return null; }
@@ -187,7 +185,6 @@ export default function DashboardPage({active = true} = {}) {
     const [pasteMetadataLoading, setPasteMetadataLoading] = useState(false);
     const [pasteLoading, setPasteLoading] = useState(false);
     const [pasteError, setPasteError] = useState("");
-    const [menuPosition, setMenuPosition] = useState(null);
     /** @type {[ContextMenuState | null, import("react").Dispatch<import("react").SetStateAction<ContextMenuState | null>>]} */
     const [contextMenu, setContextMenu] = useState(null);
     /** @type {[Set<string>, import("react").Dispatch<import("react").SetStateAction<Set<string>>>]} */
@@ -540,52 +537,6 @@ export default function DashboardPage({active = true} = {}) {
     /* ------------------------------ delete/restore ----------------------- */
 
     /**
-     * Confirm and delete or trash a file.
-     * @param {string | number} fileId
-     * @param {string} filename
-     * @param {boolean} permanent
-     * @returns {Promise<void>}
-     */
-    const deleteFile = async (fileId, filename, permanent = false) => {
-        const token = getToken();
-        if (!token) {
-            navigate("/");
-            return;
-        }
-
-        const confirmMsg = permanent ? `Permanently delete "${filename}"? This action cannot be undone.` : `Move "${filename}" to Trash?`;
-        if (!window.confirm(confirmMsg)) return;
-
-        const previousFiles = files;
-        const modifiedAt = new Date().toISOString();
-        setDeletingId(null);
-        setFiles((current) => permanent ? current.filter((file) => String(file.id) !== String(fileId)) : current.map((file) => String(file.id) === String(fileId) ? {
-            ...file, is_deleted: true, modified_at: modifiedAt
-        } : file));
-
-        // Fire the database mutation after the local view has already updated.
-        void (async () => {
-            try {
-                const endpoint = permanent ? `${API_URL}/auth/trash/file/${fileId}` : `${API_URL}/auth/file/${fileId}`;
-                const response = await fetch(endpoint, {method: "DELETE", headers: {Authorization: `Bearer ${token}`}});
-                if (!response.ok) {
-                    let message = "Failed to delete file.";
-                    try {
-                        const data = await response.json();
-                        message = data.detail || message;
-                    } catch {
-                    }
-                    throw new Error(message);
-                }
-            } catch (error) {
-                console.error("Delete failed:", error);
-                await fetchFiles();
-                setPageError(`${filename}: ${error.message || "Delete failed"}. The view has been refreshed.`);
-            }
-        })();
-    };
-
-    /**
      * Restore a trashed file.
      * @param {string | number} itemId
      * @returns {Promise<void>}
@@ -683,59 +634,6 @@ export default function DashboardPage({active = true} = {}) {
 
         await refreshDirectory(directory);
         setShowFolderModal(false);
-    };
-
-
-    /**
-     * Confirm and delete or permanently remove a folder.
-     * @param {string | number} folderId
-     * @param {string} folderPath
-     * @param {boolean} permanent
-     * @returns {Promise<void>}
-     */
-    const deleteFolder = async (folderId, folderPath, permanent = false) => {
-        const token = getToken();
-        if (!token) {
-            navigate("/");
-            return;
-        }
-
-        const folderName = folderPath.split("/").pop();
-        const confirmMsg = permanent ? `Permanently delete folder "${folderName}"?` : `Move folder "${folderName}" to Trash?`;
-        if (!window.confirm(confirmMsg)) return;
-
-        const modifiedAt = new Date().toISOString();
-        setDeletingId(null);
-        if (permanent) {
-            setFolders((current) => current.filter((folder) => !isPathWithinFolder(folder.path, folderPath)));
-            setFiles((current) => current.filter((file) => !isPathWithinFolder(file.directory, folderPath)));
-        } else {
-            setFolders((current) => current.map((folder) => isPathWithinFolder(folder.path, folderPath) ? {
-                ...folder, is_deleted: true, modified_at: modifiedAt
-            } : folder));
-            setFiles((current) => current.map((file) => isPathWithinFolder(file.directory, folderPath) ? {
-                ...file, is_deleted: true, modified_at: modifiedAt
-            } : file));
-        }
-
-        void (async () => {
-            try {
-                const endpoint = permanent ? `${API_URL}/auth/trash/directory/${folderId}` : `${API_URL}/auth/directory/${folderId}`;
-                const response = await fetch(endpoint, {method: "DELETE", headers: {Authorization: `Bearer ${token}`}});
-                if (!response.ok) {
-                    let data = {};
-                    try {
-                        data = await response.json();
-                    } catch {
-                    }
-                    throw new Error(data.detail || "Failed to delete folder.");
-                }
-            } catch (error) {
-                console.error("Folder deletion failed:", error);
-                await fetchFiles();
-                setPageError(`${folderName}: ${error.message || "Folder deletion failed"}. The view has been refreshed.`);
-            }
-        })();
     };
 
 

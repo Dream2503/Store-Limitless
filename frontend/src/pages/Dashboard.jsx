@@ -131,6 +131,9 @@ export default function DashboardPage({active = true} = {}) {
     const [sidebarOpen, setSidebarOpen] = useState(false);
     const [showStorageAnalyzer, setShowStorageAnalyzer] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
+    // null represents the default Name ascending view. Other columns cycle
+    // ascending -> descending -> default Name ascending.
+    const [fileSort, setFileSort] = useState(null);
 
     const {
         files, setFiles, folders, setFolders, storageUsed, loadingFiles, loadedFolder, pageError, setPageError, fetchFiles, refreshDirectory,
@@ -1160,10 +1163,54 @@ export default function DashboardPage({active = true} = {}) {
 
     const isSearching = Boolean(searchQuery.trim());
 
-    const filteredFiles = useMemo(() => {
+    const matchingFiles = useMemo(() => {
         if (isSearching) return searchResults;
         return visibleFiles;
     }, [visibleFiles, searchResults, isSearching]);
+
+    const filteredFiles = useMemo(() => {
+        const sortKey = fileSort?.key || "name";
+        const direction = fileSort?.direction || "asc";
+        const getParts = (file) => {
+            const raw = file.total_parts
+                ?? file.totalParts
+                ?? file.part_count
+                ?? file.parts_count
+                ?? (Array.isArray(file.links) ? file.links.length : undefined)
+                ?? (Array.isArray(file.flinks) ? file.flinks.length : undefined);
+            const count = raw == null ? Number.NaN : Number(raw);
+            return Number.isFinite(count) ? count : -1;
+        };
+        const getDate = (file) => {
+            const raw = file.modified_at ?? file.modifiedAt ?? file.updated_at ?? file.updatedAt;
+            const timestamp = raw ? Date.parse(raw) : Number.NaN;
+            return Number.isFinite(timestamp) ? timestamp : 0;
+        };
+        const getSize = (file) => {
+            const size = Number(file.size ?? file.size_bytes ?? file.file_size ?? 0);
+            return Number.isFinite(size) ? size : 0;
+        };
+
+        return [...matchingFiles].sort((left, right) => {
+            let comparison = 0;
+            if (sortKey === "size") comparison = getSize(left) - getSize(right);
+            else if (sortKey === "modified") comparison = getDate(left) - getDate(right);
+            else if (sortKey === "total_parts") comparison = getParts(left) - getParts(right);
+            else comparison = compareCaseInsensitive(left.name, right.name);
+
+            if (comparison !== 0) return direction === "desc" ? -comparison : comparison;
+            // Keep ties predictable and readable regardless of primary sort direction.
+            return compareCaseInsensitive(left.name, right.name);
+        });
+    }, [matchingFiles, fileSort]);
+
+    const handleFileSort = (key) => {
+        setFileSort((current) => {
+            if (!current || current.key !== key) return {key, direction: "asc"};
+            if (current.direction === "asc") return {key, direction: "desc"};
+            return null;
+        });
+    };
 
     const filteredFolders = useMemo(() => {
         if (isSearching) return folderSearchResults;
@@ -2550,6 +2597,8 @@ export default function DashboardPage({active = true} = {}) {
             searchLoading={searchLoading}
             filteredFolders={filteredFolders}
             filteredFiles={filteredFiles}
+            fileSort={fileSort}
+            onSortFiles={handleFileSort}
             isEmpty={isEmpty}
             marquee={marquee}
             selectedItems={selectedItems}

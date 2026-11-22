@@ -1656,14 +1656,16 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
         if not selected_order:
             raise OSError("Torrent selection did not contain any uploadable files")
 
-        # Download only one selected torrent file at a time. Keep that file's
-        # priority active while it downloads and streams to storage; the next
-        # file is enabled only after the current file is fully uploaded and saved.
-        active_download_index: int | None = selected_order[0]
+        # Let libtorrent download every selected file concurrently. The shared
+        # ingestion queue still limits storage uploads to one whole file at a time;
+        # each file's verified chunks stream to that uploader as soon as they are ready.
         handle.prioritize_files([
-            4 if index == active_download_index else 0
+            4 if index in selected else 0
             for index in range(file_count)
         ])
+        set_sequential_download = getattr(handle, "set_sequential_download", None)
+        if callable(set_sequential_download):
+            set_sequential_download(False)
 
         file_sizes: dict[int, int] = {index: int(torrent_files.file_size(index)) for index in selected_order}
         total_upload_bytes: int = sum(file_sizes.values())
@@ -1702,34 +1704,6 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
         scheduled_count: int = 0
         first_saved_id: int | None = None
 
-        def advance_torrent_download() -> None:
-            """Enable only the next file after the current download+upload lifecycle ends."""
-
-            nonlocal active_download_index
-            next_index = next(
-                (index for index in selected_order if index not in processed_indices),
-                None,
-            )
-            if next_index == active_download_index:
-                return
-
-            active_download_index = next_index
-            current_handle = handle
-            if current_handle is None:
-                return
-            current_handle.prioritize_files([
-                4 if index == active_download_index else 0
-                for index in range(file_count)
-            ])
-            if active_download_index is not None:
-                write_log(
-                    "INFO",
-                    data_center,
-                    "TORRENT",
-                    file.username,
-                    f"Advanced sequential torrent download to file index {active_download_index}",
-                )
-
         while len(processed_indices) < len(selected_order):
             # Collect finished uploads while libtorrent continues downloading.
             for index, task in list(active_uploads.items()):
@@ -1743,11 +1717,9 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     # One file's provider failure must not cancel downloads/uploads for
                     # other selected torrent files. The worker already recorded its error.
                     processed_indices.add(index)
-                    advance_torrent_download()
                     continue
 
                 processed_indices.add(index)
-                advance_torrent_download()
                 saved_count += 1
 
                 if first_saved_id is None:

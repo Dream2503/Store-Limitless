@@ -185,13 +185,7 @@ internal object MobileFileDownloader {
     }
 
     private fun safeZipFilename(value: String): String {
-        val normalized = Normalizer.normalize(value.trim(), Normalizer.Form.NFC)
-            .substringAfterLast('/')
-            .substringAfterLast('\\\\')
-            .replace(Regex("[\\\\u0000-\\\\u001f\\\\u007f<>:\\\"|?*]"), "_")
-            .trim(' ', '.')
-            .take(170)
-            .ifBlank { "StoreLimitless-files" }
+        val normalized = safeFilename(value, 0L)
         return if (normalized.endsWith(".zip", ignoreCase = true)) normalized else "$normalized.zip"
     }
 

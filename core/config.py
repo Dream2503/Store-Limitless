@@ -42,7 +42,8 @@ BACKUP_DIR: Path = (
     if IS_ANDROID
     else BASE_DIR.parent / "backend" / "database" / "backup"
 )
-BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+if not IS_ANDROID:
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
 
 RESOURCE_DIR: Path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 FRONTEND_DIST: Path = RESOURCE_DIR / "frontend" / "dist"

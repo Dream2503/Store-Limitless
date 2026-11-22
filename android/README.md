@@ -135,3 +135,9 @@ The app writes the Python bootstrap traceback to
 `files/mobile-startup.log` in its application-private storage. Runtime logs
 are written to `files/logs.log`. Use Android Studio's Logcat and Device File
 Explorer to inspect them when the local servers fail to start.
+
+## Automated build validation
+
+The standalone Android build workflow runs on pushes, pull requests targeting
+`mobile-development`, and manual workflow dispatches. It compiles the Python
+backend, tests the SQLite and PostgreSQL adapters, and assembles the APK.

@@ -386,7 +386,7 @@ export default function ClipboardPage() {
                     </div>
                     <div className="min-w-0">
                         <h1 className="truncate text-sm font-semibold">Cross-device clipboard</h1>
-                        <p className="clipboard-muted hidden text-[11px] sm:block">Your saved text, wherever you sign in</p>
+                        <p className="clipboard-muted hidden text-[11px] sm:block">Your saved text and images, wherever you sign in</p>
                     </div>
                 </div>
             </div>

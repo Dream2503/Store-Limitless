@@ -19,12 +19,14 @@ fail() {
 }
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+VERSION="${VERSION:-0.1.0}"
+[[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || fail "Invalid VERSION '$VERSION'."
+GITHUB_RELEASE_TAG="${GITHUB_RELEASE_TAG:-v$VERSION}"
 
 DEPLOY_MODE="all"
 REPO_PATH=""
-
 case "${1:-}" in
-    frontend|all)
+    frontend|backend|all)
         DEPLOY_MODE="$1"
         REPO_PATH="${2:-}"
         ;;
@@ -32,10 +34,10 @@ case "${1:-}" in
         ;;
     *)
         REPO_PATH="$1"
-        if [[ "${2:-}" == "frontend" || "${2:-}" == "all" ]]; then
+        if [[ "${2:-}" == "frontend" || "${2:-}" == "backend" || "${2:-}" == "all" ]]; then
             DEPLOY_MODE="$2"
         elif [[ -n "${2:-}" ]]; then
-            fail "Usage: ./build-vercel.sh [frontend|all] [repository-path] or ./build-vercel.sh [repository-path] [frontend|all]"
+            fail "Usage: ./build-vercel.sh [frontend|backend|all] [repository-path] or ./build-vercel.sh [repository-path] [frontend|backend|all]"
         fi
         ;;
 esac
@@ -155,10 +157,11 @@ trap restore_vercelignore EXIT
 
 release_asset_paths() {
     printf '%s\n' \
-        "$LINUX_RELEASE_DIR/StoreLimitlessServer.LOCAL._0.1.0" \
-        "$LINUX_RELEASE_DIR/StoreLimitlessServer.CLOUD._0.1.0" \
-        "$WINDOWS_RELEASE_DIR/StoreLimitlessServer.LOCAL_0.1.0.exe" \
-        "$WINDOWS_RELEASE_DIR/StoreLimitlessServer.CLOUD._0.1.0.exe"
+        "$LINUX_RELEASE_DIR/StoreLimitlessServer.LOCAL._$VERSION" \
+        "$LINUX_RELEASE_DIR/StoreLimitlessServer.CLOUD._$VERSION" \
+        "$WINDOWS_RELEASE_DIR/StoreLimitlessServer.LOCAL_$VERSION.exe" \
+        "$WINDOWS_RELEASE_DIR/StoreLimitlessServer.CLOUD._$VERSION.exe"
+}
 }
 
 validate_release_assets() {
@@ -196,15 +199,17 @@ upload_release_assets() {
 
 
 
-[[ -f "$FRONTEND_DIR/package.json" ]] || fail "frontend/package.json was not found under $REPO_ROOT"
-[[ -f "$FRONTEND_DIR/package-lock.json" ]] || fail "frontend/package-lock.json is required for a reproducible frontend install"
-[[ -f "$FRONTEND_DIR/vercel.json" ]] || fail "frontend/vercel.json was not found; expected the StoreLimitless Vite frontend"
+if [[ "$DEPLOY_MODE" != "backend" ]]; then
+    [[ -f "$FRONTEND_DIR/package.json" ]] || fail "frontend/package.json was not found under $REPO_ROOT"
+    [[ -f "$FRONTEND_DIR/package-lock.json" ]] || fail "frontend/package-lock.json is required for a reproducible frontend install"
+    [[ -f "$FRONTEND_DIR/vercel.json" ]] || fail "frontend/vercel.json was not found; expected the StoreLimitless Vite frontend"
+fi
 if [[ "$DEPLOY_MODE" != "frontend" ]]; then
     [[ -f "$BACKEND_DIR/package.json" ]] || fail "backend/storelimitlessbackend/package.json was not found"
     [[ -f "$BACKEND_DIR/package-lock.json" ]] || fail "backend/storelimitlessbackend/package-lock.json is required for a reproducible API proxy install"
     [[ -f "$BACKEND_DIR/vercel.json" ]] || fail "backend/storelimitlessbackend/vercel.json was not found"
-
-    # Full deployments also publish the four release binaries.
+fi
+if [[ "$DEPLOY_MODE" == "all" ]]; then
     validate_release_assets
 fi
 
@@ -467,65 +472,51 @@ fi
 if [[ "$DEPLOY_MODE" != "frontend" ]]; then
     ensure_project_link "$BACKEND_DIR" "$BACKEND_PROJECT_JSON" "$BACKEND_PROJECT" "API proxy"
 fi
-ensure_project_link "$FRONTEND_DIR" "$FRONTEND_PROJECT_JSON" "$FRONTEND_PROJECT" "frontend"
+if [[ "$DEPLOY_MODE" != "backend" ]]; then
+    ensure_project_link "$FRONTEND_DIR" "$FRONTEND_PROJECT_JSON" "$FRONTEND_PROJECT" "frontend"
+fi
+
 
 # Remove the invalid npm setting from linked Vercel environments as well as
 # the local shell; otherwise remote builds can keep printing the same warning.
 if [[ "$DEPLOY_MODE" != "frontend" ]]; then
     remove_invalid_npm_cache_env "$BACKEND_DIR" "API proxy"
 fi
-remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
-
-log "Installing locked frontend dependencies"
-(cd "$FRONTEND_DIR" && npm ci)
-
+if [[ "$DEPLOY_MODE" != "backend" ]]; then
+    remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
+    log "Installing locked frontend dependencies"
+    (cd "$FRONTEND_DIR" && npm ci)
+    pull_production_environment "$FRONTEND_DIR" "$FRONTEND_ENV_FILE" "frontend"
+    log "Building the Vite frontend locally"
+    (cd "$FRONTEND_DIR" && VITE_API_URL="$BACKEND_API_URL" npm run build)
+fi
 if [[ "$DEPLOY_MODE" != "frontend" ]]; then
     pull_production_environment "$BACKEND_DIR" "$BACKEND_ENV_FILE" "API proxy"
-
     require_backend_env_value() {
         local variable_name="$1"
-        if ! grep -Eq "^${variable_name}=.+$" "$BACKEND_ENV_FILE"; then
-            fail "The API proxy production environment is missing ${variable_name}. Add it to the '$BACKEND_PROJECT' Vercel project's Production environment, then rerun this script."
+        if ! grep -Eq "^\${variable_name}=.+$" "$BACKEND_ENV_FILE"; then
+            fail "The API proxy production environment is missing $variable_name. Add it to the '$BACKEND_PROJECT' Vercel project's Production environment, then rerun this script."
         fi
     }
-
     require_backend_env_value "UPSTASH_REDIS_REST_URL"
     require_backend_env_value "UPSTASH_REDIS_REST_TOKEN"
     require_backend_env_value "STORELIMITLESS_PROXY_TOKEN"
 fi
-pull_production_environment "$FRONTEND_DIR" "$FRONTEND_ENV_FILE" "frontend"
-
-# The API proxy is built remotely by Vercel during its source deployment.
-# This avoids local placeholders for encrypted production secrets.
-
-log "Building the Vite frontend locally"
-# The browser continues using the stable proxy for metadata/control requests.
-# Only file chunk PUT bodies discover and use the current Quick Tunnel directly.
-(cd "$FRONTEND_DIR" && VITE_API_URL="$BACKEND_API_URL" npm run build)
-
-# The local Vite build above is a preflight check. The production frontend is
-# built from source by Vercel so its configured Root Directory remains present.
 
 
-
-# Build and deploy through the monorepo root. Each project Root Directory is
-# repository-relative, so the CLI must not start inside the configured app path.
-# In a full deployment, publish the API proxy first so the frontend can use
-# the newly deployed /api/current-upstream endpoint. Frontend-only mode skips
-# every API proxy operation and deploys only the frontend project.
+# Deploy only the Vercel project selected by the caller.
 if [[ "$DEPLOY_MODE" != "frontend" ]]; then
     write_api_vercelignore
     log "API upload excludes local data, releases, dependency trees, and build caches"
     deploy_project "$BACKEND_DIR" "$BACKEND_PROJECT" "API proxy" "source"
     BACKEND_DEPLOYMENT_URL="$DEPLOYMENT_URL_RESULT"
-    # cdn-storelimitless.vercel.app is attached to the API proxy project.
 fi
-
-write_frontend_vercelignore
-log "Frontend source upload excludes local data, releases, dependency trees, and build caches"
-deploy_project "$FRONTEND_DIR" "$FRONTEND_PROJECT" "frontend" "source"
-FRONTEND_DEPLOYMENT_URL="$DEPLOYMENT_URL_RESULT"
-# storelimitless.vercel.app is attached to the frontend project.
+if [[ "$DEPLOY_MODE" != "backend" ]]; then
+    write_frontend_vercelignore
+    log "Frontend source upload excludes local data, releases, dependency trees, and build caches"
+    deploy_project "$FRONTEND_DIR" "$FRONTEND_PROJECT" "frontend" "source"
+    FRONTEND_DEPLOYMENT_URL="$DEPLOYMENT_URL_RESULT"
+fi
 
 # Restore the user/repository .vercelignore before leaving the deployment flow.
 restore_vercelignore
@@ -541,6 +532,15 @@ StoreLimitless frontend deployment completed:
 The API proxy was not deployed and no GitHub release assets were uploaded.
 No git commit or git push was performed.
 MESSAGE
+elif [[ "$DEPLOY_MODE" == "backend" ]]; then
+    cat <<MESSAGE
+
+StoreLimitless API proxy deployment completed:
+  API proxy: https://${BACKEND_DOMAIN} ($BACKEND_PROJECT)
+
+The frontend was not deployed and no GitHub release assets were uploaded.
+No git commit or git push was performed.
+MESSAGE
 else
     upload_release_assets
 
@@ -551,7 +551,6 @@ Both StoreLimitless Vercel deployments completed:
   API proxy: https://${BACKEND_DOMAIN}  ($BACKEND_PROJECT)
 
 The API proxy was deployed first, followed by the frontend.
-The Cloudflare Quick Tunnel registration flow and its runtime URL remain unchanged.
 GitHub release: https://github.com/Dream2503/Store-Limitless/releases/tag/$GITHUB_RELEASE_TAG
 Uploaded: four Linux/Windows LOCAL/CLOUD executables.
 No git commit or git push was performed.

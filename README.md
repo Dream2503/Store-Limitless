@@ -466,6 +466,20 @@ temporary files and reports a restart-required failure rather than silently trea
 Temporary browser upload files are stored beneath `TRANSFER_PATH` in a per-user/job layout. In source mode this is under `data/transfer/`, the runtime
 scratch space whose staging folders are isolated and cleaned asynchronously when the application shuts down.
 
+### Provider message and CDN references
+
+Each stored chunk is represented by one ordered `File.links` pair: the provider message reference plus an optional CDN attachment URL.
+
+- **Discord:** each successful upload returns the Discord message ID and the attachment's current `url` from the same message response. The upload pipeline
+  keeps the pair together by chunk index and saves the complete ordered link list with the file metadata. Downloads try the saved CDN URL first; when it has
+  expired, StoreLimitless fetches the Discord message by ID, downloads from the newly returned attachment URL, and persists that refreshed URL beside the
+  original message reference.
+- **Telegram:** uploads store the Telegram message ID with a JSON `null` CDN field. Telegram downloads continue to resolve the message ID directly and do
+  not use Discord-style CDN URLs.
+
+This means a newly uploaded Discord file already has both references before its first download. Refreshing an expired CDN URL remains a later recovery path,
+not the way the first CDN URL is populated.
+
 ### Remote-link imports
 
 `POST /auth/upload-link` starts a background import job for **one remote source URL**. It also accepts StoreLimitless `/s/{id}` share links and legacy signed `/view/{token}` links from the same database: these create a new `files` row for the importing account with the same name, type, size, provider, and complete `links` array, reusing the original stored parts without downloading or uploading bytes. A share link from another StoreLimitless database cannot use this metadata-copy path. Link mode intentionally accepts one HTTP(S) URL or one valid

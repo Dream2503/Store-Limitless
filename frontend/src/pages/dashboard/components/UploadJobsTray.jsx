@@ -1028,7 +1028,11 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
     const canPause = job.kind === "file"
         && (job.status === "uploading" || job.status === "paused")
         && (!job.isBatchItem || job.isBatchItemCurrent);
-    const canCancel = isActive && (!job.isBatchItem || job.isBatchItemCurrent);
+    const canCancel = isActive && (
+        !job.isBatchItem
+        || job.isBatchItemCurrent
+        || job.isBatchItem && job.status === "queued"
+    );
     const hasPicker = torrents.length === 1 && job.status === "queued" && ["torrent", "http-directory"].includes(String(torrents[0]?.sourceType || "torrent"));
 
     return <article

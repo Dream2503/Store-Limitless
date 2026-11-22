@@ -38,6 +38,7 @@ class HttpDirectoryEntry:
     relative_parts: tuple[str, ...]
     size: int = 0
     mime_type: str | None = None
+    referer: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -367,7 +368,7 @@ def _inspect_bhadoo_directory_sync(link: str) -> HttpDirectoryListing:
                     mime_type = str(item.get("mimeType") or "")
 
                     if mime_type == BHADOO_FOLDER_MIME:
-                        child_path = unquote(urlsplit(directory_url).path).rstrip("/") + "/" + name + "/"
+                        child_path = unquote(urlsplit(directory_url).path).rstrip("/") + "/" + raw_name + "/"
                         child_url = _bhadoo_url(directory_url, child_path)
                         pending_directories.append((child_url, relative_parts))
                         continue
@@ -376,11 +377,11 @@ def _inspect_bhadoo_directory_sync(link: str) -> HttpDirectoryListing:
                         size = max(0, int(item.get("size") or 0))
                     except (TypeError, ValueError):
                         size = 0
-                    file_path = unquote(urlsplit(directory_url).path).rstrip("/") + "/" + name
+                    file_path = unquote(urlsplit(directory_url).path).rstrip("/") + "/" + raw_name
                     file_url = _bhadoo_url(directory_url, file_path)
                     entries.setdefault(
                         relative_parts,
-                        HttpDirectoryEntry(file_url, relative_parts, size, mime_type or None),
+                        HttpDirectoryEntry(file_url, relative_parts, size, mime_type or None, directory_url),
                     )
                     if len(entries) > MAX_DIRECTORY_FILES:
                         raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_FILES} files")
@@ -748,7 +749,7 @@ async def download_http_directory(file: File, listing: HttpDirectoryListing) -> 
             item["status"] = "downloading"
             item["message"] = "Downloading file"
             try:
-                async with aclosing(download_unprocessed_link(remote_file, entry.url)) as download_stream:
+                async with aclosing(download_unprocessed_link(remote_file, entry.url, referer=entry.referer)) as download_stream:
                     async for child_progress in download_stream:
                         declared_download_size = max(0, int(child_progress.download_total or 0))
                         download_size = max(

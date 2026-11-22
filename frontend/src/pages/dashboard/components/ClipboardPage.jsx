@@ -5,6 +5,94 @@ import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {endAuthSession, getToken} from "../utils.js";
 
 const MAX_CLIPBOARD_LENGTH = 1_000_000;
+const MAX_CLIPBOARD_IMAGE_SIZE = 2_000_000;
+const CLIPBOARD_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+function readBlobAsDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => typeof reader.result === "string"
+            ? resolve(reader.result)
+            : reject(new Error("Could not read the clipboard image."));
+        reader.onerror = () => reject(new Error("Could not read the clipboard image."));
+        reader.readAsDataURL(blob);
+    });
+}
+
+function canvasToWebp(canvas, quality) {
+    return new Promise((resolve) => canvas.toBlob(resolve, "image/webp", quality));
+}
+
+async function prepareClipboardImage(source) {
+    if (!source || !CLIPBOARD_IMAGE_TYPES.has(source.type)) {
+        throw new Error("Paste a PNG, JPEG, or WebP image.");
+    }
+
+    let image = source;
+    if (image.size > MAX_CLIPBOARD_IMAGE_SIZE) {
+        if (typeof createImageBitmap !== "function") {
+            throw new Error("This screenshot is larger than 2 MB and cannot be compressed by this browser.");
+        }
+
+        const bitmap = await createImageBitmap(source);
+        try {
+            const attempts = [
+                {maxDimension: 2560, quality: 0.9},
+                {maxDimension: 2048, quality: 0.86},
+                {maxDimension: 1600, quality: 0.82},
+            ];
+            for (const attempt of attempts) {
+                const scale = Math.min(1, attempt.maxDimension / Math.max(bitmap.width, bitmap.height));
+                const canvas = document.createElement("canvas");
+                canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+                canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+                const context = canvas.getContext("2d");
+                if (!context) continue;
+                context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+                const converted = await canvasToWebp(canvas, attempt.quality);
+                if (converted && converted.size <= MAX_CLIPBOARD_IMAGE_SIZE) {
+                    image = converted;
+                    break;
+                }
+            }
+        } finally {
+            bitmap.close?.();
+        }
+    }
+
+    if (image.size > MAX_CLIPBOARD_IMAGE_SIZE) {
+        throw new Error("This screenshot is still larger than 2 MB after compression.");
+    }
+    if (!CLIPBOARD_IMAGE_TYPES.has(image.type)) {
+        throw new Error("This browser could not prepare the clipboard image as PNG, JPEG, or WebP.");
+    }
+
+    const dataUrl = await readBlobAsDataUrl(image);
+    const extension = image.type === "image/jpeg" ? "jpg" : image.type.split("/")[1];
+    return {
+        dataUrl,
+        mimeType: image.type,
+        name: source.name || `Clipboard image.${extension}`,
+        size: image.size,
+    };
+}
+
+async function copyImageToClipboard(item) {
+    if (!window.isSecureContext || !navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+        throw new Error("Your browser does not support copying images to the system clipboard here.");
+    }
+
+    const [header, encoded] = String(item.image_data || "").split(",", 2);
+    const mimeType = item.mime_type || header?.slice(5).replace(";base64", "");
+    if (!encoded || !CLIPBOARD_IMAGE_TYPES.has(mimeType)) {
+        throw new Error("This saved clipboard image is invalid.");
+    }
+    const binary = atob(encoded);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    await navigator.clipboard.write([new ClipboardItem({[mimeType]: new Blob([bytes], {type: mimeType})})]);
+}
+
 
 function formatCreatedAt(value) {
     if (!value) return "Saved";
@@ -40,7 +128,7 @@ async function copyTextToClipboard(value) {
 }
 
 /**
- * Account-synchronised plain-text clipboard. Entries are stored by the API,
+ * Account-synchronised text and image clipboard. Entries are stored by the API,
  * not in browser storage, so the same signed-in account can access them
  * from another device.
  */
@@ -51,6 +139,8 @@ export default function ClipboardPage() {
     const [refreshing, setRefreshing] = useState(false);
     const [composerOpen, setComposerOpen] = useState(false);
     const [draft, setDraft] = useState("");
+    const [imageDraft, setImageDraft] = useState(null);
+    const [preparingImage, setPreparingImage] = useState(false);
     const [saving, setSaving] = useState(false);
     const [deletingId, setDeletingId] = useState(null);
     const [copiedId, setCopiedId] = useState(null);
@@ -106,12 +196,38 @@ export default function ClipboardPage() {
 
     const openComposer = useCallback(() => {
         setDraft("");
+        setImageDraft(null);
+        setPreparingImage(false);
         setError("");
         setNotice("");
         setComposerOpen(true);
     }, []);
 
-    const handlePagePaste = useCallback((event) => {
+    const handlePagePaste = useCallback(async (event) => {
+        const imageItem = Array.from(event.clipboardData?.items || [])
+            .find((item) => item.kind === "file" && item.type.startsWith("image/"));
+        const imageFile = imageItem?.getAsFile?.();
+
+        if (imageFile) {
+            event.preventDefault();
+            if (preparingImage) return;
+            setPreparingImage(true);
+            setError("");
+            setNotice("");
+            try {
+                const prepared = await prepareClipboardImage(imageFile);
+                setDraft("");
+                setImageDraft(prepared);
+                setComposerOpen(true);
+                setNotice("Image pasted. Save it to sync it with your other devices.");
+            } catch (pasteError) {
+                setError(pasteError instanceof Error ? pasteError.message : "Could not paste this image.");
+            } finally {
+                setPreparingImage(false);
+            }
+            return;
+        }
+
         if (composerOpen) return;
         const target = event.target;
         if (target instanceof Element && target.closest("input, textarea, select, [contenteditable='true']")) return;
@@ -121,10 +237,11 @@ export default function ClipboardPage() {
 
         event.preventDefault();
         setDraft(pastedText.slice(0, MAX_CLIPBOARD_LENGTH));
+        setImageDraft(null);
         setError("");
         setNotice("");
         setComposerOpen(true);
-    }, [composerOpen]);
+    }, [composerOpen, preparingImage]);
 
     const saveClip = useCallback(async (event) => {
         event.preventDefault();
@@ -133,12 +250,12 @@ export default function ClipboardPage() {
             navigate("/login", {replace: true});
             return;
         }
-        if (!draft.trim()) {
-            setError("Paste or type some text before saving.");
+        if (!imageDraft && !draft.trim()) {
+            setError("Paste or type text, or paste an image, before saving.");
             textareaRef.current?.focus();
             return;
         }
-        if (draft.length > MAX_CLIPBOARD_LENGTH) {
+        if (!imageDraft && draft.length > MAX_CLIPBOARD_LENGTH) {
             setError("Clipboard text cannot exceed 1 MB.");
             return;
         }
@@ -155,7 +272,9 @@ export default function ClipboardPage() {
                     "Content-Type": "application/json",
                     Accept: "application/json",
                 },
-                body: JSON.stringify({content: draft}),
+                body: JSON.stringify(imageDraft
+                    ? {image_data: imageDraft.dataUrl, name: imageDraft.name}
+                    : {content: draft}),
             });
             const payload = await response.json().catch(() => null);
 
@@ -171,23 +290,28 @@ export default function ClipboardPage() {
             setItems((current) => [payload, ...current]);
             setComposerOpen(false);
             setDraft("");
-            setNotice("Saved. This text is now available anywhere you sign in.");
+            setImageDraft(null);
+            setNotice(imageDraft
+                ? "Image saved. It is now available anywhere you sign in."
+                : "Saved. This text is now available anywhere you sign in.");
         } catch (saveError) {
             setError(saveError instanceof Error ? saveError.message : "Could not save this clipboard entry.");
         } finally {
             setSaving(false);
         }
-    }, [draft, navigate]);
+    }, [draft, imageDraft, navigate]);
 
     const copyClip = useCallback(async (item) => {
         try {
-            await copyTextToClipboard(item.content);
+            const isImage = item.type === "image" && item.image_data;
+            if (isImage) await copyImageToClipboard(item);
+            else await copyTextToClipboard(item.content);
             setCopiedId(item.id);
-            setNotice("Text copied to this device's clipboard.");
+            setNotice(isImage ? "Image copied to this device's clipboard." : "Text copied to this device's clipboard.");
             if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
             feedbackTimerRef.current = window.setTimeout(() => setCopiedId(null), 1800);
         } catch (copyError) {
-            setError(copyError instanceof Error ? copyError.message : "Could not copy this text.");
+            setError(copyError instanceof Error ? copyError.message : "Could not copy this clipboard entry.");
         }
     }, []);
 

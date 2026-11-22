@@ -23,7 +23,7 @@ ANDROID_DIR = ROOT / "android"
 ENV_FILE = ROOT / "core" / "utils" / "env.py"
 GENERATED_ASSETS = ANDROID_DIR / "app" / "build" / "generated" / "mobile-assets"
 GENERATED_CONFIG = GENERATED_ASSETS / "mobile-env.json"
-APK_OUTPUT_DIR = ROOT / "release" / "android"
+APK_OUTPUT_DIR = ROOT / "releases" / "android"
 APK_OUTPUT = APK_OUTPUT_DIR / "StoreLimitless.apk"
 
 STRING_KEYS = (

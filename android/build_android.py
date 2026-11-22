@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Build an installable StoreLimitless Android APK from the local env.py.
+
+The environment file is parsed as Python source. Only literal assignments are
+accepted, so expressions and imported values are never executed on the host.
+The generated JSON is kept under android/app/build and packaged into the APK.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+ANDROID_DIR = ROOT / "android"
+ENV_FILE = ROOT / "core" / "utils" / "env.py"
+GENERATED_ASSETS = ANDROID_DIR / "app" / "build" / "generated" / "mobile-assets"
+GENERATED_CONFIG = GENERATED_ASSETS / "mobile-env.json"
+APK_OUTPUT_DIR = ROOT / "release" / "android"
+APK_OUTPUT = APK_OUTPUT_DIR / "StoreLimitless.apk"
+
+STRING_KEYS = (
+    "DATABASE_URL",
+    "SECRET_KEY",
+    "GOOGLE_API_KEY",
+    "DISCORD_TOKEN",
+    "TELEGRAM_API_HASH",
+    "TELEGRAM_TOKEN",
+    "TELEGRAM_USER_SESSION_STRING",
+    "STORELIMITLESS_PROXY_TOKEN",
+)
+INTEGER_KEYS = (
+    "DISCORD_FILE_DUMP_ID",
+    "TELEGRAM_API_ID",
+    "TELEGRAM_FILE_DUMP_ID",
+)
+ALL_KEYS = STRING_KEYS + INTEGER_KEYS
+
+
+class EnvLiteralVisitor(ast.NodeVisitor):
+    """Collect supported module constants without executing env.py."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, Any] = {}
+
+    def _record(self, target: ast.expr, value_node: ast.expr | None) -> None:
+        if not isinstance(target, ast.Name) or target.id not in ALL_KEYS or value_node is None:
+            return
+        try:
+            value = ast.literal_eval(value_node)
+        except (ValueError, TypeError, SyntaxError):
+            return
+        if isinstance(value, (str, int)) and not isinstance(value, bool):
+            self.values[target.id] = value
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self._record(node.target, node.value)
+        self.generic_visit(node)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        for target in node.targets:
+            self._record(target, node.value)
+        self.generic_visit(node)
+
+
+def load_environment() -> dict[str, str | int]:
+    if not ENV_FILE.is_file():
+        raise SystemExit(f"Environment file not found: {ENV_FILE}")
+
+    try:
+        source = ENV_FILE.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(ENV_FILE))
+    except (OSError, SyntaxError) as error:
+        raise SystemExit(f"Could not parse {ENV_FILE}: {error}") from error
+
+    visitor = EnvLiteralVisitor()
+    visitor.visit(tree)
+    found = visitor.values
+
+    # Optional environment values are included with safe empty defaults.
+    config: dict[str, str | int] = {
+        "GOOGLE_API_KEY": "",
+        "DISCORD_TOKEN": "",
+        "DISCORD_FILE_DUMP_ID": 0,
+        "TELEGRAM_API_ID": 0,
+        "TELEGRAM_API_HASH": "",
+        "TELEGRAM_TOKEN": "",
+        "TELEGRAM_FILE_DUMP_ID": 0,
+        "TELEGRAM_USER_SESSION_STRING": "",
+        "STORELIMITLESS_PROXY_TOKEN": "",
+    }
+
+    missing = [key for key in ("DATABASE_URL", "SECRET_KEY") if key not in found]
+    if missing:
+        names = ", ".join(missing)
+        raise SystemExit(
+            f"Missing literal assignment(s) in {ENV_FILE}: {names}. "
+            "Use assignments such as DATABASE_URL: str = \"postgresql://...\" "
+            "and SECRET_KEY: str = \"...\". Dynamic os.environ.get(...) "
+            "expressions are not extracted."
+        )
+
+    for key in STRING_KEYS:
+        if key in found:
+            if not isinstance(found[key], str):
+                raise SystemExit(f"{key} must be assigned a quoted string in {ENV_FILE}.")
+            config[key] = found[key].strip()
+
+    for key in INTEGER_KEYS:
+        if key in found:
+            try:
+                config[key] = int(found[key])
+            except (TypeError, ValueError) as error:
+                raise SystemExit(f"{key} must be an integer in {ENV_FILE}.") from error
+
+    database_url = str(config["DATABASE_URL"])
+    secret_key = str(config["SECRET_KEY"])
+    has_discord = bool(config["DISCORD_TOKEN"]) and int(config["DISCORD_FILE_DUMP_ID"]) > 0
+    has_telegram = (
+        int(config["TELEGRAM_API_ID"]) > 0
+        and bool(config["TELEGRAM_API_HASH"])
+        and bool(config["TELEGRAM_TOKEN"])
+        and int(config["TELEGRAM_FILE_DUMP_ID"]) != 0
+    )
+
+    if not database_url.startswith(("postgresql://", "postgres://")):
+        raise SystemExit("DATABASE_URL must be a PostgreSQL connection URL.")
+    if len(secret_key) < 32:
+        raise SystemExit("SECRET_KEY must contain at least 32 characters.")
+    if not (has_discord or has_telegram):
+        raise SystemExit(
+            "Configure either Discord (DISCORD_TOKEN + DISCORD_FILE_DUMP_ID) "
+            "or Telegram (TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_TOKEN, "
+            "and TELEGRAM_FILE_DUMP_ID) in core/utils/env.py."
+        )
+
+    return config
+
+
+def main() -> int:
+    if sys.version_info < (3, 10):
+        raise SystemExit("Python 3.10 or newer is required.")
+
+    gradle = os.environ.get("GRADLE_CMD") or shutil.which("gradle")
+    if not gradle:
+        raise SystemExit(
+            "Gradle was not found on PATH. Install Gradle 8.13 and ensure "
+            "'gradle --version' works in this terminal."
+        )
+
+    config = load_environment()
+    GENERATED_ASSETS.mkdir(parents=True, exist_ok=True)
+    GENERATED_CONFIG.write_text(
+        json.dumps(config, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    try:
+        GENERATED_CONFIG.chmod(0o600)
+    except OSError:
+        pass
+
+    print("==> Read Android configuration from core/utils/env.py")
+    print("==> Bundling keys: " + ", ".join(sorted(config.keys())))
+    print("==> Building the installable Android release APK")
+
+    subprocess.run(
+        [gradle, "--no-daemon", "--stacktrace", "assembleRelease"],
+        cwd=ANDROID_DIR,
+        check=True,
+    )
+
+    apk_candidates = (
+        ANDROID_DIR / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk",
+        ANDROID_DIR / "app" / "build" / "outputs" / "apk" / "release" / "app-release-unsigned.apk",
+    )
+    apk = next((candidate for candidate in apk_candidates if candidate.is_file()), None)
+    if apk is None:
+        raise SystemExit(
+            "Gradle completed, but the release APK was not found under "
+            "android/app/build/outputs/apk/release/."
+        )
+
+    with zipfile.ZipFile(apk) as archive:
+        if "assets/mobile-env.json" not in archive.namelist():
+            raise SystemExit(
+                "The APK is missing assets/mobile-env.json. Check the generated "
+                "asset source directory in android/app/build.gradle.kts."
+            )
+
+    APK_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(apk, APK_OUTPUT)
+    print()
+    print("Build complete.")
+    print(f"APK: {APK_OUTPUT}")
+    print(f"Size: {APK_OUTPUT.stat().st_size / (1024 * 1024):.1f} MiB")
+    print()
+    print(
+        "WARNING: this testing APK contains the credentials from core/utils/env.py. "
+        "Anyone who obtains the APK can extract them. Do not publish or share it."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(error.returncode or 1)

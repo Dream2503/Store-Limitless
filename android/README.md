@@ -128,14 +128,14 @@ database and storage-provider settings, generates the private build-only
 `assembleRelease` task, and copies the installable APK to:
 
 ```text
-release/android/StoreLimitless.apk
+releases/android/StoreLimitless.apk
 ```
 
 Install it on a connected Android device with:
 
 ```bash
 adb devices
-adb install -r release/android/StoreLimitless.apk
+adb install -r releases/android/StoreLimitless.apk
 ```
 
 To rebuild after changing any values in `core/utils/env.py`, run
@@ -145,7 +145,7 @@ keystore before distributing it to anyone else.
 
 Do not build by invoking `gradle assembleRelease` directly: use the Python
 script so the configuration asset is generated first and the APK is copied
-into `release/android/`.
+into `releases/android/`.
 
 ## Startup diagnostics
 

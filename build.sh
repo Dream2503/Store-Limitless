@@ -4,7 +4,8 @@
 # Public entry point:
 #   ./build.sh           Full desktop + Vercel frontend + Android release
 #   ./build.sh frontend  Vercel frontend + Android only; preserve desktop assets
-#   ./build.sh backend   Vercel API proxy + all desktop variants + Android
+#   ./build.sh backend   All desktop variants + Android; leave Vercel unchanged
+#   ./build.sh android    Android APK only; preserve all other release assets
 #
 # All builders are kept under scripts/internal. Release publishing is performed
 # here so the selected mode controls exactly which GitHub assets are replaced.
@@ -50,8 +51,12 @@ Usage:
       four Linux/Windows assets exactly as they are.
 
   ./build.sh backend
-      Build all four Linux/Windows executables, deploy the Vercel API proxy,
+      Build all four Linux/Windows executables, leave Vercel unchanged,
       build Android, and publish all five release assets.
+
+  ./build.sh android
+      Build Android only and replace StoreLimitless.apk on the GitHub release.
+      Preserve the four Linux/Windows assets and every other release asset.
 
 Environment overrides:
   VERSION=0.1.0
@@ -86,13 +91,18 @@ case "$MODE" in
         VERCEL_MODE=""
         PUBLISH_ALL=1
         ;;
+    android)
+        BUILD_DESKTOP=0
+        VERCEL_MODE=""
+        PUBLISH_ALL=0
+        ;;
     -h|--help|help)
         usage
         exit 0
         ;;
     *)
         usage
-        die "Unknown build mode '$MODE'. Use no argument, 'frontend', or 'backend'."
+        die "Unknown build mode '$MODE'. Use no argument, 'frontend', 'backend', or 'android'."
         ;;
 esac
 
@@ -306,7 +316,11 @@ if [[ "$BUILD_DESKTOP" == "1" ]]; then
     bash "$DESKTOP_BUILDER" 1 1
     validate_desktop_outputs
 else
-    log "Frontend-only mode: leaving Linux and Windows artifacts untouched"
+    if [[ "$MODE" == "frontend" ]]; then
+        log "Frontend-only mode: leaving Linux and Windows artifacts untouched"
+    elif [[ "$MODE" == "android" ]]; then
+        log "Android-only mode: skipping desktop builds and both Vercel projects"
+    fi
 fi
 
 if [[ -n "$VERCEL_MODE" ]]; then
@@ -336,9 +350,13 @@ if [[ "$PUBLISH_ALL" == "1" ]]; then
     gh release upload "$GITHUB_RELEASE_TAG" "${RELEASE_ASSETS[@]}" \
         --repo "$GITHUB_REPO" --clobber
 else
-    # --clobber replaces only this exact asset name. The four desktop assets
-    # are neither deleted nor re-uploaded in frontend-only mode.
-    log "Replacing only StoreLimitless.apk; preserving all four desktop assets"
+    # --clobber replaces only this exact asset name. No other release asset is
+    # deleted or re-uploaded in frontend-only or android-only mode.
+    if [[ "$MODE" == "android" ]]; then
+        log "Replacing only StoreLimitless.apk; preserving every other release asset"
+    else
+        log "Replacing only StoreLimitless.apk; preserving all four desktop assets"
+    fi
     gh release upload "$GITHUB_RELEASE_TAG" "$APK_ASSET" \
         --repo "$GITHUB_REPO" --clobber
 fi
@@ -353,6 +371,6 @@ printf 'Android APK:    %s\n' "$APK_ASSET"
 if [[ "$PUBLISH_ALL" == "1" ]]; then
     printf 'Desktop assets: 2 Linux + 2 Windows\n'
 else
-    printf 'Desktop assets: unchanged (2 Linux + 2 Windows)\n'
+    printf 'Desktop assets: unchanged\n'
 fi
 printf 'Log:            %s\n' "$LOG_FILE"

@@ -1963,6 +1963,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 item.update({
                     "download_transfer": downloaded,
                     "download_total": size,
+                    "download_complete": downloaded >= size,
                     "upload_transfer": uploaded,
                     "upload_total": size,
                 })

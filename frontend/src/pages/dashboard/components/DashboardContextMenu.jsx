@@ -28,6 +28,7 @@ export default function DashboardContextMenu({menu, onClose, onAction, multipleS
         ];
     } else if (menu.item?.type === "folder") {
         items = [
+            ...(!multipleSelected ? [{id: "share", label: "Share", icon: "share"}] : []),
             {id: "move", label: "Move to folder", icon: "drive_file_move"},
             ...(!multipleSelected ? [{id: "rename", label: "Rename", icon: "drive_file_rename_outline"}] : []),
             {id: "details", label: "Details", icon: "info"},

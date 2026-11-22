@@ -150,8 +150,7 @@ class SQLiteRedisClient:
     def _ensure_type(self, connection: sqlite3.Connection, key: str, key_type: str) -> None:
         current_type = self._key_type(connection, key)
         if current_type is not None and current_type != key_type:
-            connection.execute("DELETE FROM redis_keys WHERE key = ?", (str(key),))
-            current_type = None
+            raise TypeError("WRONGTYPE Operation against a key holding the wrong kind of value")
         if current_type is None:
             connection.execute(
                 "INSERT INTO redis_keys(key, key_type, expires_at) VALUES (?, ?, NULL)",
@@ -187,9 +186,10 @@ class SQLiteRedisClient:
 
     def _get(self, name: str) -> str | None:
         with self._guard:
-            if self._key_type(self._connection, name) is None:
+            key_type = self._key_type(self._connection, name)
+            if key_type is None:
                 return None
-            if self._key_type(self._connection, name) != "string":
+            if key_type != "string":
                 raise TypeError("WRONGTYPE Operation against a key holding the wrong kind of value")
             row = self._connection.execute(
                 "SELECT value FROM redis_values WHERE key = ?",
@@ -276,6 +276,11 @@ class SQLiteRedisClient:
             current_type = self._key_type(connection, name)
             if current_type not in (None, "string"):
                 raise TypeError("WRONGTYPE Operation against a key holding the wrong kind of value")
+            existing = connection.execute(
+                "SELECT expires_at FROM redis_keys WHERE key = ?",
+                (str(name),),
+            ).fetchone()
+            expires_at = existing["expires_at"] if existing else None
             row = connection.execute(
                 "SELECT value FROM redis_values WHERE key = ?",
                 (str(name),),
@@ -284,8 +289,8 @@ class SQLiteRedisClient:
             updated = current + int(amount)
             connection.execute("DELETE FROM redis_keys WHERE key = ?", (str(name),))
             connection.execute(
-                "INSERT INTO redis_keys(key, key_type, expires_at) VALUES (?, 'string', NULL)",
-                (str(name),),
+                "INSERT INTO redis_keys(key, key_type, expires_at) VALUES (?, 'string', ?)",
+                (str(name), expires_at),
             )
             connection.execute(
                 "INSERT INTO redis_values(key, value) VALUES (?, ?)",

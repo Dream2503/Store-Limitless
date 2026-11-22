@@ -2,6 +2,16 @@ name: Build StoreLimitless Android APK
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches:
+      - mobile-development
+    paths:
+      - "android/**"
+      - "backend/**"
+      - "core/**"
+      - "frontend/**"
+      - "tests/**"
+      - ".github/workflows/android-debug-apk.yml"
   push:
     branches:
       - mobile-development
@@ -10,6 +20,7 @@ on:
       - "backend/**"
       - "core/**"
       - "frontend/**"
+      - "tests/**"
       - ".github/workflows/android-debug-apk.yml"
 
 permissions:

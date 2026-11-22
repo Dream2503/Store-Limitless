@@ -355,6 +355,7 @@ function PDFPageCanvas({documentProxy, pageNumber, containerWidth, fitToWidth, z
 
         let cancelled = false;
         let renderTask = null;
+        const canvas = canvasRef.current;
 
         (async () => {
             try {
@@ -367,7 +368,6 @@ function PDFPageCanvas({documentProxy, pageNumber, containerWidth, fitToWidth, z
                     : 1;
                 const scale = fitToWidth ? fittedScale : zoom;
                 const viewport = page.getViewport({scale});
-                const canvas = canvasRef.current;
                 const context = canvas?.getContext("2d", {alpha: false});
 
                 if (!canvas || !context) {
@@ -406,7 +406,6 @@ function PDFPageCanvas({documentProxy, pageNumber, containerWidth, fitToWidth, z
                 }
             }
             // Release the backing bitmap when a page leaves the preload window.
-            const canvas = canvasRef.current;
             if (canvas) {
                 canvas.width = 0;
                 canvas.height = 0;
@@ -558,7 +557,6 @@ function PDFDocumentViewer({streamUrl, fileName}) {
 
             if (rect.top <= marker && rect.bottom >= marker) {
                 selectedPage = pageNumberValue;
-                bestDistance = 0;
                 break;
             }
 

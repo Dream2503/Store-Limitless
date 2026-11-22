@@ -35,6 +35,14 @@ EDITABLE_TEXT_EXTENSIONS = {
 }
 
 
+def _file_record(file: File) -> dict[str, object]:
+    """Serialize file metadata without provider URLs, exposing only the link count."""
+
+    record: dict[str, object] = file.model_dump(mode="json", exclude={"links"})
+    record["total_parts"] = len(file.links or [])
+    return record
+
+
 class ZipDownloadRequest(BaseModel):
     """Active file and folder IDs to combine in a streamed ZIP archive."""
 
@@ -126,7 +134,7 @@ async def search(
 
     for file in matching_files:
         directory: Directory | None = await Directory.get(user.username, did=file.directory_id, trash=trash)
-        item: dict[str, object] = file.model_dump(mode="json")
+        item = _file_record(file)
         item["directory"] = str(directory.path) if directory is not None else ""
         files.append(item)
 
@@ -135,7 +143,7 @@ async def search(
 
 
 @router.get("/directory")
-async def get_directory(directory: str, user: User = Depends(get_current_user)) -> tuple[list[Directory], list[File]]:
+async def get_directory(directory: str, user: User = Depends(get_current_user)) -> JSONResponse:
     """Return the child directories and files at a requested path."""
 
     directory_obj: Directory | None = await Directory.get(user.username, path=Path(directory))
@@ -143,15 +151,25 @@ async def get_directory(directory: str, user: User = Depends(get_current_user)) 
     if directory_obj is None:
         raise HTTPException(status_code=404, detail="Directory not found")
 
-    return await Directory.get_all(user.username, directory=Path(directory)), await File.get_all(user.username, directory_id=directory_obj.id)
+    directories = await Directory.get_all(user.username, directory=Path(directory))
+    files = await File.get_all(user.username, directory_id=directory_obj.id)
+    return JSONResponse([
+        [item.model_dump(mode="json") for item in directories],
+        [_file_record(file) for file in files],
+    ])
 
 
 @router.get("/trash")
-async def get_trash(user: User = Depends(get_current_user)) -> tuple[list[Directory], list[File]]:
+async def get_trash(user: User = Depends(get_current_user)) -> JSONResponse:
     """Return trashed directories and files after purging expired entries."""
 
     await File.purge_expired(user.username)
-    return await Directory.get_all(user.username, trash=True), await File.get_all(user.username, trash=True)
+    directories = await Directory.get_all(user.username, trash=True)
+    files = await File.get_all(user.username, trash=True)
+    return JSONResponse([
+        [item.model_dump(mode="json") for item in directories],
+        [_file_record(file) for file in files],
+    ])
 
 
 @router.get("/tree")
@@ -178,12 +196,9 @@ async def get_file_tree(user: User = Depends(get_current_user)) -> JSONResponse:
     file_records: list[dict[str, object]] = []
 
     for file in all_files:
-        links = file.links or []
-        record = file.model_dump(mode="json", exclude={"links"})
+        record = _file_record(file)
         record["directory"] = directory_path_by_id.get(file.directory_id, "")
         record["is_deleted"] = file.deleted_at is not None
-        # Do not expose provider URLs to the frontend; return their exact count.
-        record["total_parts"] = len(links)
         file_records.append(record)
 
     storage_used_bytes: int = sum(max(0, int(file.size or 0)) for file in all_files)

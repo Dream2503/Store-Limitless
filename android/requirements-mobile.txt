@@ -9,6 +9,7 @@ python-multipart==0.0.12
 pg8000==1.31.2
 filelock==3.16.1
 requests==2.32.3
+certifi==2026.11.20
 gdown==6.0.0
 yt-dlp
 discord.py==2.3.2

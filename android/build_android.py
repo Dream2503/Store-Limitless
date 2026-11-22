@@ -24,6 +24,8 @@ ENV_FILE = ROOT / "core" / "utils" / "env.py"
 BUILD_DIR = ROOT / "build"
 GENERATED_ASSETS = BUILD_DIR / "generated" / "mobile-assets"
 GENERATED_CONFIG = GENERATED_ASSETS / "mobile-env.json"
+CA_CERT_SOURCE = ANDROID_DIR / "app" / "src" / "main" / "res" / "raw" / "prod_ca_2021.crt"
+GENERATED_CA_CERT = GENERATED_ASSETS / "postgres-ca.crt"
 APK_OUTPUT_DIR = ROOT / "releases" / "android"
 APK_OUTPUT = APK_OUTPUT_DIR / "StoreLimitless.apk"
 
@@ -158,10 +160,21 @@ def main() -> int:
 
     config = load_environment()
     GENERATED_ASSETS.mkdir(parents=True, exist_ok=True)
+    if not CA_CERT_SOURCE.is_file():
+        raise SystemExit(f"Supabase root CA source file is missing: {CA_CERT_SOURCE}")
+    try:
+        certificate_bytes = CA_CERT_SOURCE.read_bytes()
+        certificate_text = certificate_bytes.decode("ascii").strip() + "\n"
+        if not certificate_text.startswith("-----BEGIN CERTIFICATE-----") or not certificate_text.endswith("-----END CERTIFICATE-----\n"):
+            raise ValueError("The file does not contain a PEM certificate.")
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        raise SystemExit(f"Invalid Supabase root CA certificate at {CA_CERT_SOURCE}: {error}") from error
+
     GENERATED_CONFIG.write_text(
         json.dumps(config, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
+    GENERATED_CA_CERT.write_text(certificate_text, encoding="ascii")
     try:
         GENERATED_CONFIG.chmod(0o600)
     except OSError:
@@ -195,10 +208,15 @@ def main() -> int:
                 "The APK is missing assets/mobile-env.json. Check the generated "
                 "asset source directory in android/app/build.gradle.kts."
             )
-        if "res/raw/prod_ca_2021.crt" not in names:
+        certificate_asset = "assets/postgres-ca.crt"
+        if certificate_asset not in names:
             raise SystemExit(
-                "The APK is missing the bundled Supabase root CA at "
-                "res/raw/prod_ca_2021.crt. Check android/app/src/main/res/raw/."
+                f"The APK is missing {certificate_asset}. Check the generated "
+                "asset source directory in android/app/build.gradle.kts."
+            )
+        if archive.read(certificate_asset) != GENERATED_CA_CERT.read_bytes():
+            raise SystemExit(
+                "The Supabase root CA in the APK does not match the source certificate."
             )
 
     APK_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)

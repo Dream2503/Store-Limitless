@@ -12,7 +12,7 @@ requests==2.32.3
 gdown==6.0.0
 yt-dlp
 discord.py==2.3.2
-telethon==1.36.0
+telethon==1.38.0
 passlib==1.7.4
 bcrypt==3.2.2
 python-jose==3.3.0

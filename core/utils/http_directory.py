@@ -1006,23 +1006,23 @@ async def download_http_directory(
                         # Only use a stable source-size declaration here. child_progress.total
                         # can be the current growing-file size when Content-Length is absent;
                         # treating it as the final size marks a still-running download complete.
-                        download_size = max(entry.size, declared_download_size)
                         downloaded = max(0, int(child_progress.download_transfer or 0))
                         uploaded = max(0, int(child_progress.transfer or 0))
                         waiting_for_slot = str(child_progress.message or "").casefold().startswith(
                             "waiting for an available transfer slot"
                         )
                         download_active = bool(child_progress.download_active)
-                        # Unknown-size files must not be marked complete from the
-                        # initial queued snapshot, and queued bytes must not be counted
-                        # as a source transfer before the transfer slot is acquired.
-                        download_complete = (
-                            not waiting_for_slot
-                            and not download_active
-                            and (download_size <= 0 or downloaded >= download_size)
-                        )
-                        if download_complete and download_size <= 0:
-                            download_size = downloaded
+                        source_finished = not waiting_for_slot and not download_active
+
+                        # While the source is running, use its declared size or the
+                        # directory listing size. Once the producer stops, its final
+                        # download_total is authoritative even when the listing size
+                        # was stale or the server omitted Content-Length.
+                        download_size = max(entry.size, declared_download_size)
+                        if source_finished:
+                            download_size = declared_download_size or downloaded
+
+                        download_complete = source_finished
                         if download_size > 0:
                             downloaded = min(downloaded, download_size)
                             uploaded = min(uploaded, download_size)
@@ -1049,13 +1049,18 @@ async def download_http_directory(
                             stage = "downloading"
                             message = str(child_progress.message or "Downloading file")[:300]
 
+                        item_size = (
+                            download_size
+                            if source_finished
+                            else max(int(item.get("size") or 0), download_size)
+                        )
                         item.update({
                             "name": target_path,
                             "path": target_path,
-                            # Keep denominators tied to a declared/final file size. Do not
-                            # turn the currently-written byte count into a moving total.
-                            "size": max(int(item.get("size") or 0), download_size),
-                            "total": max(int(item.get("total") or 0), download_size),
+                            # While active, keep the stable advertised denominator. Once
+                            # finished, replace it with the final size observed by the producer.
+                            "size": item_size,
+                            "total": item_size,
                             "transfer": uploaded,
                             "download_transfer": downloaded,
                             "download_total": download_size,

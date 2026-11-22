@@ -698,6 +698,343 @@ async def _virtual_zip_response(
     )
 
 
+
+
+async def _stream_zip_file(file: File) -> AsyncGenerator[bytes]:
+    """Read a complete file sequentially for the initial forward-only ZIP response."""
+
+    try:
+        source = await Stream.prepare(file)
+    except (OSError, ValueError) as error:
+        write_log(
+            "ERROR",
+            Database,
+            "ZIP DOWNLOAD",
+            file.username,
+            f"Entry preparation failed file_id={file.id} name={file.name!r} "
+            f"error={type(error).__name__}: {sanitize_sensitive_urls(str(error))[:250]}",
+        )
+        raise OSError(f'Cannot read "{file.name}": {error}') from error
+
+    try:
+        async for chunk in source.stream():
+            yield chunk
+    except (OSError, ValueError) as error:
+        raise OSError(f'Cannot read "{file.name}": {error}') from error
+
+
+async def _stream_zip_file_range(file: File, start: int, end: int) -> AsyncGenerator[bytes]:
+    """Read only one inclusive byte range from the original stored file."""
+
+    try:
+        source = await Stream.prepare(file, f"bytes={start}-{end}")
+    except (OSError, ValueError) as error:
+        raise OSError(f'Cannot prepare byte range for "{file.name}": {error}') from error
+
+    try:
+        async for chunk in source.stream():
+            yield chunk
+    except (OSError, ValueError) as error:
+        raise OSError(f'Cannot read byte range for "{file.name}": {error}') from error
+
+
+def _append_zip_file_entry(
+        entries: list[ZipStreamEntry],
+        entry_files: dict[int, File],
+        name: str,
+        file: File,
+) -> None:
+    """Add one reusable file entry and retain its source record for checksum calculation."""
+
+    size = max(0, int(file.size or 0))
+    entry = ZipStreamEntry(
+        name=name,
+        source=None if size == 0 and not file.links else _stream_zip_file(file),
+        size=size,
+        range_source=(
+            (lambda start, end, source_file=file: _stream_zip_file_range(source_file, start, end))
+            if size > 0 else None
+        ),
+    )
+    entry_index = len(entries)
+    entries.append(entry)
+    if size > 0:
+        entry_files[entry_index] = file
+
+
+def _record_zip_file_identity(archive_identity: list[dict[str, object]], entry_name: str, file: File) -> None:
+    """Track file metadata that must stay stable across byte-range resume requests."""
+
+    archive_identity.append({
+        "kind": "file",
+        "name": entry_name,
+        "id": file.id,
+        "size": max(0, int(file.size or 0)),
+        "modified_at": file.modified_at.isoformat(),
+        "data_center": file.data_center,
+        "links": file.links,
+    })
+
+
+async def _serve_virtual_zip(
+        entries: list[ZipStreamEntry],
+        entry_files: dict[int, File],
+        archive_identity: list[dict[str, object]],
+        expires_at: int,
+        request: Request,
+        filename: str,
+        username: str,
+) -> Response:
+    """Create a virtual ZIP layout and serve it without staging the archive."""
+
+    if not entries:
+        raise HTTPException(
+            status_code=422,
+            detail="The selected items do not contain any active files or folders",
+            headers=_public_cors_headers(request),
+        )
+    if len(entries) > 10000:
+        raise HTTPException(
+            status_code=413,
+            detail="This selection contains too many ZIP entries (maximum 10,000)",
+            headers=_public_cors_headers(request),
+        )
+
+    try:
+        archive = VirtualZip64Archive(entries)
+    except (TypeError, ValueError, AssertionError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Could not prepare the ZIP layout: {error}",
+            headers=_public_cors_headers(request),
+        ) from error
+
+    archive_etag = '"' + sha256(
+        json.dumps(archive_identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest() + '"'
+    archive_key = sha256(archive_etag.encode("utf-8")).hexdigest()
+
+    write_log(
+        "INFO",
+        Database,
+        "ZIP DOWNLOAD",
+        username,
+        f"Serving virtual ZIP entries={len(entries)} bytes={archive.length} "
+        f"source_files={len(entry_files)} disk_staging=false",
+    )
+    return await _virtual_zip_response(
+        entries,
+        archive,
+        entry_files,
+        archive_key,
+        archive_etag,
+        expires_at,
+        request,
+        filename,
+    )
+
+
+def _public_folder_zip_records_sync(
+        share_id: str,
+) -> tuple[Directory, list[Directory], list[File]] | None:
+    """Load an active public folder tree and its file metadata directly from PostgreSQL."""
+
+    if not re.fullmatch(r"[0-9a-f]{32}", share_id):
+        return None
+
+    link = resolve_public_directory_share_id(share_id)
+    if link is None:
+        return None
+
+    username = str(link["username"])
+    directory_id = int(link["directory_id"])
+    with POOL.connection() as connection:
+        root_row = connection.execute(
+            """
+            SELECT id, path, modified_at, deleted_at, public_slug, username
+            FROM directories
+            WHERE id = %s AND username = %s AND deleted_at IS NULL
+            LIMIT 1;
+            """,
+            (directory_id, username),
+        ).fetchone()
+        if root_row is None:
+            return None
+
+        root_path = Path(str(root_row["path"]))
+        directory_rows = connection.execute(
+            """
+            SELECT id, path, modified_at, deleted_at, public_slug, username
+            FROM directories
+            WHERE username = %s AND deleted_at IS NULL;
+            """,
+            (username,),
+        ).fetchall()
+
+        active_paths = {str(Path(str(row["path"]))) for row in directory_rows}
+        ancestor = root_path.parent
+        while ancestor != Path("/") and ancestor != ancestor.parent:
+            if str(ancestor) not in active_paths:
+                return None
+            if ancestor == Path("/home"):
+                break
+            ancestor = ancestor.parent
+
+        valid_rows: dict[str, dict[str, object]] = {str(root_path): root_row}
+        for row in sorted(directory_rows, key=lambda item: len(Path(str(item["path"])).parts)):
+            candidate_path = Path(str(row["path"]))
+            if int(row["id"]) == directory_id:
+                continue
+            try:
+                relative = candidate_path.relative_to(root_path)
+            except ValueError:
+                continue
+            if relative == Path(".") or str(candidate_path.parent) not in valid_rows:
+                continue
+            valid_rows[str(candidate_path)] = row
+
+        directory_ids = [int(row["id"]) for row in valid_rows.values()]
+        file_rows = connection.execute(
+            """
+            SELECT id, directory_id, name, type, size, modified_at, data_center,
+                   links, deleted_at, username, public_slug
+            FROM files
+            WHERE username = %s
+              AND directory_id = ANY(%s)
+              AND deleted_at IS NULL
+              AND name NOT IN (%s, %s)
+            ORDER BY lower(name), id;
+            """,
+            (username, directory_ids, SYSTEM_CLIPBOARD_FILE_NAME, ".__folder__"),
+        ).fetchall()
+
+    root = Directory(
+        id=int(root_row["id"]),
+        path=root_path,
+        modified_at=root_row["modified_at"],
+        deleted_at=None,
+        public_slug=str(root_row["public_slug"]),
+        username=username,
+    )
+    descendants = [
+        Directory(
+            id=int(row["id"]),
+            path=Path(str(row["path"])),
+            modified_at=row["modified_at"],
+            deleted_at=None,
+            public_slug=str(row["public_slug"]),
+            username=username,
+        )
+        for path_key, row in valid_rows.items()
+        if path_key != str(root_path)
+    ]
+
+    files: list[File] = []
+    for row in file_rows:
+        raw_links = row["links"] or []
+        links = [
+            (str(pair[0]), str(pair[1]) if len(pair) > 1 and pair[1] is not None else None)
+            for pair in raw_links
+            if isinstance(pair, (list, tuple)) and pair
+        ]
+        files.append(File(
+            id=int(row["id"]),
+            directory_id=int(row["directory_id"]),
+            name=str(row["name"]),
+            type=str(row["type"] or "application/octet-stream"),
+            size=max(0, int(row["size"] or 0)),
+            modified_at=row["modified_at"],
+            deleted_at=None,
+            data_center=str(row["data_center"]),
+            links=links,
+            username=username,
+            public_slug=str(row["public_slug"]),
+        ))
+
+    return root, descendants, files
+
+
+@router.head("/download-zip/folder/{share_id}")
+@router.get("/download-zip/folder/{share_id}")
+async def public_folder_zip_download(
+        share_id: str,
+        request: Request,
+        filename: str | None = Query(default=None, max_length=180),
+) -> Response:
+    """Download a shared folder as a virtual ZIP without authentication or archive staging."""
+
+    records = await asyncio.to_thread(_public_folder_zip_records_sync, share_id)
+    if records is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Public folder not found",
+            headers=_public_cors_headers(request),
+        )
+
+    root, descendants, files = records
+    root_path = Path(root.path)
+    root_name = root_path.name or "shared-folder"
+    entries: list[ZipStreamEntry] = [
+        ZipStreamEntry(name=f"{root_name}/", source=None, size=0)
+    ]
+    entry_files: dict[int, File] = {}
+    archive_identity: list[dict[str, object]] = [{
+        "kind": "directory",
+        "id": root.id,
+        "path": str(root_path),
+        "modified_at": root.modified_at.isoformat(),
+        "entry_name": f"{root_name}/",
+    }]
+
+    directories_by_id = {int(item.id): item for item in descendants if item.id is not None}
+    directory_path_by_id = {
+        int(item.id): Path(item.path)
+        for item in descendants
+        if item.id is not None
+    }
+    if root.id is not None:
+        directory_path_by_id[int(root.id)] = root_path
+
+    for directory in sorted(
+        descendants,
+        key=lambda item: (len(Path(item.path).parts), str(item.path).casefold()),
+    ):
+        relative = Path(directory.path).relative_to(root_path)
+        if not relative.parts:
+            continue
+        entry_name = f"{root_name}/{relative.as_posix().rstrip('/')}/"
+        entries.append(ZipStreamEntry(name=entry_name, source=None, size=0))
+        archive_identity.append({
+            "kind": "directory",
+            "id": directory.id,
+            "path": str(directory.path),
+            "modified_at": directory.modified_at.isoformat(),
+            "entry_name": entry_name,
+        })
+
+    for file in files:
+        parent_path = directory_path_by_id.get(int(file.directory_id))
+        if parent_path is None or not parent_path.is_relative_to(root_path):
+            continue
+        relative_parent = parent_path.relative_to(root_path)
+        file_name = Path(str(file.name).replace("\\\\", "/")).name or "download"
+        entry_name = "/".join([root_name, *relative_parent.parts, file_name])
+        _record_zip_file_identity(archive_identity, entry_name, file)
+        _append_zip_file_entry(entries, entry_files, entry_name, file)
+
+    expires_at = int(time.time()) + ZIP_CRC_CACHE_TTL_SECONDS
+    archive_filename = filename or f"{root_name}.zip"
+    return await _serve_virtual_zip(
+        entries,
+        entry_files,
+        archive_identity,
+        expires_at,
+        request,
+        archive_filename,
+        root.username,
+    )
+
+
 @router.head("/download-zip/{token}")
 @router.get("/download-zip/{token}")
 async def public_zip_download(

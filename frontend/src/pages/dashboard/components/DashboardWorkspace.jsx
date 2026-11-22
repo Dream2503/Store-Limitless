@@ -32,6 +32,8 @@ export default function DashboardWorkspace(props) {
         isSearchBusy,
         filteredFolders,
         filteredFiles,
+        fileSort,
+        onSortFiles,
         isEmpty,
         marquee,
         selectedItems,
@@ -299,11 +301,48 @@ export default function DashboardWorkspace(props) {
                             <div className="min-w-0 sm:min-w-[1040px]">
                                 <div className="hidden sm:grid sm:grid-cols-[64px_minmax(360px,3fr)_110px_120px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                     <div className="text-xs font-medium text-[#898989]">ID</div>
-                                    <div className="text-xs font-medium text-[#898989]">Name</div>
-                                    <div className="text-xs font-medium text-[#898989]">Size</div>
+                                    {[
+                                        ["name", "Name"],
+                                        ["size", "Size"],
+                                    ].map(([key, label]) => {
+                                        const direction = fileSort?.key === key
+                                            ? fileSort.direction
+                                            : !fileSort && key === "name" ? "asc" : null;
+                                        return <div key={key} role="columnheader"
+                                            aria-sort={direction === "asc" ? "ascending" : direction === "desc" ? "descending" : "none"}>
+                                            <button type="button" onClick={() => onSortFiles?.(key)}
+                                                className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad] transition-colors hover:text-[#3ecf8e] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#3ecf8e]"
+                                                aria-label={direction ? `Sort by ${label}, currently ${direction === "asc" ? "ascending" : "descending"}` : `Sort by ${label}`}>
+                                                {label}
+                                                <span className={`material-symbols-outlined text-[14px] ${direction ? "opacity-100 text-[#3ecf8e]" : "opacity-0 group-hover:opacity-60"}`}>
+                                                    {direction === "asc" ? "arrow_upward" : direction === "desc" ? "arrow_downward" : "unfold_more"}
+                                                </span>
+                                            </button>
+                                        </div>;
+                                    })}
                                     <div className="text-xs font-medium text-[#898989]">Data Center</div>
-                                    <div className="text-xs font-medium text-[#898989]">Last Modified</div>
-                                    <div className="text-xs font-medium text-[#898989]">Total Parts</div>
+                                    <div role="columnheader"
+                                        aria-sort={fileSort?.key === "modified" ? (fileSort.direction === "asc" ? "ascending" : "descending") : "none"}>
+                                        <button type="button" onClick={() => onSortFiles?.("modified")}
+                                            className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad] transition-colors hover:text-[#3ecf8e] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#3ecf8e]"
+                                            aria-label={fileSort?.key === "modified" ? `Sort by Date Modified, currently ${fileSort.direction === "asc" ? "ascending" : "descending"}` : "Sort by Date Modified"}>
+                                            Date Modified
+                                            <span className={`material-symbols-outlined text-[14px] ${fileSort?.key === "modified" ? "opacity-100 text-[#3ecf8e]" : "opacity-0 group-hover:opacity-60"}`}>
+                                                {fileSort?.key === "modified" ? fileSort.direction === "asc" ? "arrow_upward" : "arrow_downward" : "unfold_more"}
+                                            </span>
+                                        </button>
+                                    </div>
+                                    <div role="columnheader"
+                                        aria-sort={fileSort?.key === "total_parts" ? (fileSort.direction === "asc" ? "ascending" : "descending") : "none"}>
+                                        <button type="button" onClick={() => onSortFiles?.("total_parts")}
+                                            className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad] transition-colors hover:text-[#3ecf8e] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#3ecf8e]"
+                                            aria-label={fileSort?.key === "total_parts" ? `Sort by Total Parts, currently ${fileSort.direction === "asc" ? "ascending" : "descending"}` : "Sort by Total Parts"}>
+                                            Total Parts
+                                            <span className={`material-symbols-outlined text-[14px] ${fileSort?.key === "total_parts" ? "opacity-100 text-[#3ecf8e]" : "opacity-0 group-hover:opacity-60"}`}>
+                                                {fileSort?.key === "total_parts" ? fileSort.direction === "asc" ? "arrow_upward" : "arrow_downward" : "unfold_more"}
+                                            </span>
+                                        </button>
+                                    </div>
                                     <div aria-hidden="true"/>
                                 </div>
 

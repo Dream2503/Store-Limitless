@@ -38,6 +38,11 @@ class MainActivity : Activity() {
     private lateinit var contentRoot: FrameLayout
     private val startupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+    private var fullscreenCustomView: View? = null
+    private var fullscreenCustomViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var fullscreenOriginalSystemUiVisibility = 0
+    private var fullscreenOriginalOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    private var fullscreenOriginalPadding = intArrayOf(0, 0, 0, 0)
     @Volatile private var folderPickerNext = false
     private var folderPickerRequest = false
     private val fileChooserRequestCode = 4107
@@ -73,6 +78,49 @@ class MainActivity : Activity() {
         webView.addJavascriptInterface(NativeTransfersBridge(), "AndroidTransfers")
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
+                if (fullscreenCustomView != null) {
+                    callback.onCustomViewHidden()
+                    return
+                }
+
+                fullscreenCustomView = view
+                fullscreenCustomViewCallback = callback
+                fullscreenOriginalSystemUiVisibility = window.decorView.systemUiVisibility
+                fullscreenOriginalOrientation = requestedOrientation
+                fullscreenOriginalPadding = intArrayOf(
+                    contentRoot.paddingLeft,
+                    contentRoot.paddingTop,
+                    contentRoot.paddingRight,
+                    contentRoot.paddingBottom
+                )
+
+                // WebView's HTML Fullscreen API is bridged through this callback.
+                // Put Chromium's video surface above the app and hide system bars.
+                webView.visibility = View.GONE
+                contentRoot.setPadding(0, 0, 0, 0)
+                contentRoot.addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    )
+            }
+
+            override fun onHideCustomView() {
+                hideFullscreenCustomView()
+            }
+
             override fun onShowFileChooser(
                 webView: WebView,
                 filePathCallback: ValueCallback<Array<Uri>>,
@@ -146,6 +194,27 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun hideFullscreenCustomView() {
+        val view = fullscreenCustomView ?: return
+        contentRoot.removeView(view)
+        fullscreenCustomView = null
+
+        contentRoot.setPadding(
+            fullscreenOriginalPadding[0],
+            fullscreenOriginalPadding[1],
+            fullscreenOriginalPadding[2],
+            fullscreenOriginalPadding[3]
+        )
+        window.decorView.systemUiVisibility = fullscreenOriginalSystemUiVisibility
+        requestedOrientation = fullscreenOriginalOrientation
+        webView.visibility = View.VISIBLE
+        showInContent(webView)
+
+        val callback = fullscreenCustomViewCallback
+        fullscreenCustomViewCallback = null
+        callback?.onCustomViewHidden()
     }
 
     private fun startLocalBackend() {
@@ -499,6 +568,11 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Android API")
     override fun onBackPressed() {
+        if (fullscreenCustomView != null) {
+            hideFullscreenCustomView()
+            return
+        }
+
         if (MobileTransferScheduler.hasActiveTransfers(this)) {
             moveTaskToBack(true)
             showMessage("Transfers are running in the background. Reopen StoreLimitless to monitor them.")
@@ -513,6 +587,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (fullscreenCustomView != null) hideFullscreenCustomView()
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = null
         startupExecutor.shutdown()

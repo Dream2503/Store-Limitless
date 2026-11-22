@@ -309,6 +309,14 @@ export default function DashboardWorkspace(props) {
 
                             {filteredFiles.map((file, index) => {
                                 const {icon, color} = getFileIcon(file.name);
+                                const totalPartsValue = file.total_parts
+                                    ?? file.totalParts
+                                    ?? file.part_count
+                                    ?? file.parts_count
+                                    ?? (Array.isArray(file.links) ? file.links.length : undefined)
+                                    ?? (Array.isArray(file.flinks) ? file.flinks.length : undefined);
+                                const parsedTotalParts = totalPartsValue == null ? Number.NaN : Number(totalPartsValue);
+                                const totalParts = Number.isFinite(parsedTotalParts) ? Math.max(0, Math.trunc(parsedTotalParts)) : null;
                                 const isLast = index === filteredFiles.length - 1;
                                 const itemKey = `file:${file.id}`;
                                 const isSelected = selectedItems.has(itemKey);
@@ -369,7 +377,7 @@ export default function DashboardWorkspace(props) {
                                                 <span>{formatFileSize(file.size)}</span>
                                                 <span>{file.data_center || "—"}</span>
                                                 <span>{formatDate(file.modified_at)}</span>
-                                                <span>{Number.isFinite(Number(file.total_parts)) ? `${Number(file.total_parts)} parts` : "Parts —"}</span>
+                                                <span>{totalParts == null ? "Parts —" : `${totalParts} parts`}</span>
                                             </p>
                                         </div>
                                     </div>
@@ -393,7 +401,7 @@ export default function DashboardWorkspace(props) {
 
                                     {/* Number of provider chunks */}
                                     <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">
-                                        {Number.isFinite(Number(file.total_parts)) ? Number(file.total_parts) : "—"}
+                                        {totalParts ?? "—"}
                                     </div>
 
                                     {/* Per-file options */}

@@ -83,8 +83,8 @@ async def upload_growing_file(
     if chunk_size <= 0:
         raise ValueError(f"{data_center.__name__}.MAX_SIZE must be greater than zero")
 
-    upload_tasks: set[Task[tuple[int, str]]] = set()
-    results: dict[int, str] = {}
+    upload_tasks: set[Task[tuple[int, str, str | None]]] = set()
+    results: dict[int, tuple[str, str | None]] = {}
     part: int = start_part
 
     if track_download:
@@ -109,8 +109,8 @@ async def upload_growing_file(
 
         progress.download_transfer = min(received, progress.download_total) if progress.download_total > 0 else received
 
-    async def upload_part(index: int, size: int) -> tuple[int, str]:
-        """Read exactly one chunk off the event loop and retry temporary provider I/O errors."""
+    async def upload_part(index: int, size: int) -> tuple[int, str, str | None]:
+        """Read one chunk and retain both provider references returned by its upload."""
 
         while True:
             # Read the local staging file outside the provider retry handler. A
@@ -119,7 +119,22 @@ async def upload_growing_file(
             chunk: bytes = await to_thread(read_chunk, path, offset, size)
 
             try:
-                message_id: str = await data_center.upload(chunk, f"{file.name}.part{index:03d}", progress)
+                upload_result = await data_center.upload(chunk, f"{file.name}.part{index:03d}", progress)
+                if bool(getattr(data_center, "USES_CDN", False)):
+                    if not isinstance(upload_result, tuple) or len(upload_result) != 2:
+                        raise OSError(
+                            f"{data_center.NAME} must return both a message reference and CDN URL for uploaded parts"
+                        )
+                    message_id, cdn_url = upload_result
+                    if not message_id or not cdn_url:
+                        raise OSError(f"{data_center.NAME} returned an incomplete message/CDN pair for {filename}")
+                    message_id = str(message_id)
+                    cdn_url = str(cdn_url)
+                else:
+                    # Message-only providers (for example Telegram) intentionally
+                    # store a JSON null CDN field.
+                    message_id = str(upload_result)
+                    cdn_url = None
 
                 if total_size:
                     total_parts: int = (total_size + chunk_size - 1) // chunk_size
@@ -128,7 +143,7 @@ async def upload_growing_file(
                 else:
                     write_log("INFO", data_center, "UPLOAD", file.username, f"Uploaded part {index}")
 
-                return index, message_id
+                return index, message_id, cdn_url
 
             except OSError as error:
                 # A cancelled child job raises from pause_check(), ending this retry
@@ -150,8 +165,8 @@ async def upload_growing_file(
         upload_tasks = set(pending)
 
         for task in done:
-            index, message_id = task.result()
-            results[index] = message_id
+            index, message_id, cdn_url = task.result()
+            results[index] = (message_id, cdn_url)
 
     async def honor_pause() -> None:
         """Stop scheduling new provider parts while paused, draining only in-flight parts."""
@@ -258,12 +273,13 @@ async def upload_growing_file(
             progress.download_transfer = size
         yield progress
         file.size = size
-        # New uploads know the provider message reference; the CDN URL is
-        # deliberately empty until the first successful download resolves it.
-        file.links = [(results[index], None) for index in sorted(results)]
+        # Keep each provider message reference beside the CDN URL returned by
+        # that same upload response. Sort by original chunk index, not completion
+        # order, so parallel uploads still reconstruct the file correctly.
+        file.links = [results[index] for index in sorted(results)]
 
     finally:
-        pending_tasks: list[Task[tuple[int, str]]] = list(upload_tasks)
+        pending_tasks: list[Task[tuple[int, str, str | None]]] = list(upload_tasks)
 
         for task in pending_tasks:
             task.cancel()

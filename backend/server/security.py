@@ -11,7 +11,7 @@ from time import time
 from passlib.context import CryptContext
 from jose import JWTError, jwt
 
-from backend.database.models import File
+from backend.database.models import Directory, File
 from backend.database.connection import POOL
 from backend.server.jwt_handler import ALGORITHM, SECRET_KEY
 
@@ -148,6 +148,44 @@ def resolve_public_share_id(share_id: str) -> dict[str, str | int] | None:
         return None
 
     return {"file_id": int(row["file_id"]), "username": str(row["username"])}
+
+def create_public_directory_share_id(directory: Directory, username: str) -> str:
+    """Return the database-generated public slug belonging to an owned directory."""
+
+    if directory.id is None:
+        raise ValueError("Cannot create a public link for a directory without an ID")
+
+    with POOL.connection() as connection:
+        row = connection.execute(
+            "SELECT public_slug FROM directories WHERE id = %s AND username = %s;",
+            (directory.id, username),
+        ).fetchone()
+
+    if row is None or not row["public_slug"]:
+        raise ValueError("Public slug not found for the requested directory")
+
+    return str(row["public_slug"])
+
+
+def resolve_public_directory_share_id(share_id: str) -> dict[str, str | int] | None:
+    """Resolve a public slug on the directories table to its owner and directory ID."""
+
+    with POOL.connection() as connection:
+        row = connection.execute(
+            """
+            SELECT id AS directory_id, username
+            FROM directories
+            WHERE public_slug = %s
+            LIMIT 1;
+            """,
+            (share_id,),
+        ).fetchone()
+
+    if row is None:
+        return None
+
+    return {"directory_id": int(row["directory_id"]), "username": str(row["username"])}
+
 
 def create_public_stream_token(file: File, username: str) -> str:
     """Create a signed token binding a public stream to a file and owner."""

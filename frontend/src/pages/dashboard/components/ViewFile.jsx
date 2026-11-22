@@ -942,7 +942,7 @@ export default function ViewFile({active = true} = {}) {
 
         let cancelled = false;
         const controller = new AbortController();
-        const sessionToken = localStorage.getItem("token");
+        const sessionToken = getToken();
         setPrivateFilePending(true);
         setPrivateFileError("");
         setPrivateFileMetadata(null);

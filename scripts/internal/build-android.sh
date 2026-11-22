@@ -8,7 +8,7 @@
 
 set -Eeuo pipefail
 
-ROOT="$(cd -- "$(dirname -- "$BASH_SOURCE")" && pwd)"
+ROOT="$(cd -- "$(dirname -- "$BASH_SOURCE")/../.." && pwd)"
 LOCAL_OPT="${ANDROID_BUILD_TOOLS_DIR:-$HOME/.local/opt/storelimitless-android}"
 DOWNLOAD_CACHE="${ANDROID_BUILD_CACHE_DIR:-$HOME/.cache/storelimitless-android}"
 

@@ -149,7 +149,7 @@ internal class AndroidBhadooRenderer {
                             if (request.isForMainFrame) {
                                 complete(
                                     errorResult(
-                                        "Android WebView could not load the directory page: \${error.description}"
+                                        "Android WebView could not load the directory page: ${error.description}"
                                     )
                                 )
                             }
@@ -187,6 +187,7 @@ internal class AndroidBhadooRenderer {
             Thread.currentThread().interrupt()
             return errorResult("Directory rendering was interrupted.").toString()
         } finally {
+            mainHandler.post { activeCompletion = null }
             renderLock.unlock()
         }
     }
@@ -276,7 +277,7 @@ internal class AndroidBhadooRenderer {
                 )
             }
         } catch (error: Exception) {
-            complete(errorResult("Could not read the rendered directory page: \${error.message}", status()))
+            complete(errorResult("Could not read the rendered directory page: ${error.message}", status()))
         }
     }
 

@@ -69,8 +69,6 @@ const steps = [{
     number: "03", icon: "monitoring", title: "Follow the transfer", description: "Watch the Upload tray as files are downloaded, uploaded, completed, or reported with an error."
 }, {
     number: "04", icon: "folder_copy", title: "Organize your space", description: "Search, create folders, move and rename items, and use Trash to recover mistakes."
-}, {
-    number: "05", icon: "play_circle", title: "Preview, download, or share", description: "Open supported files, make ZIP downloads, and create links for content you choose to share."
 },];
 
 function Brand({light = false}) {
@@ -308,7 +306,7 @@ export default function Landing() {
                         className="mt-4 text-3xl font-semibold tracking-[-0.04em] text-white sm:text-4xl">Everything you need to keep files in
                         order.</h2><p className="mt-4 text-sm leading-7 text-[#96a29a] sm:text-base">Useful tools, a clear workspace, and fewer
                         obstacles between you and the files you need.</p></div>
-                    <div className="mt-12 grid gap-3 sm:grid-cols-2 lg:mt-16 lg:grid-cols-3">
+                    <div className="mt-12 grid gap-3 sm:grid-cols-2 lg:mt-16 lg:grid-cols-3 xl:grid-cols-4">
                         {features.map((feature) => <article key={feature.title}
                                                             className="group relative overflow-hidden rounded-2xl border border-[#26332b] bg-[#101512] light-theme-card p-6 shadow-[0_12px_36px_rgba(0,0,0,0.12)] transition duration-200 hover:-translate-y-1 hover:border-[#3ecf8e]/30 hover:bg-[#131a16] hover:shadow-[0_18px_44px_rgba(0,0,0,0.20)] sm:p-7 motion-reduce:transform-none motion-reduce:transition-none">
                             <div

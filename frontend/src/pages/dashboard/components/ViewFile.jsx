@@ -50,9 +50,9 @@ function VideoTitleMarquee({name}) {
     }, [name]);
 
     return (
-        <div
+        <h1
             ref={viewportRef}
-            className="view-file-title-viewport min-w-0 flex-1"
+            className="view-file-title-viewport min-w-0 flex-1 text-sm font-medium leading-5"
             title={name}
             aria-label={name}
         >
@@ -63,7 +63,7 @@ function VideoTitleMarquee({name}) {
                 <span ref={textRef} className="view-file-title-text">{name}</span>
                 {overflow && <span className="view-file-title-text" aria-hidden="true">{name}</span>}
             </div>
-        </div>
+        </h1>
     );
 }
 

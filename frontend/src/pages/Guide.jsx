@@ -37,7 +37,7 @@ const guideContent = {
                 bullets: ["Supported source types include direct HTTP(S) files, public HTTP directory indexes, Google Drive, YouTube, magnet torrents, and supported Telegram message links.", "A remote-link task is one source at a time. Start another task for another link."],
             },
         ],
-        note: "A successful import depends on the source being accessible to the server and on the relevant integration being configured. A link that opens in your own browser is not automatically downloadable by the server.",
+        note: "A successful import depends on the source being accessible to the server and on the relevant integration being configured. A link that opens in your own browser is not automatically downloadable by the server. Android's folder picker can enumerate up to 5,000 files in a selected folder tree.",
     },
     workspace: {
         eyebrow: "Files and folders",
@@ -77,7 +77,7 @@ const guideContent = {
             {
                 title: "Import one remote source per task",
                 text: "Link mode accepts one source URL or magnet URI per task. Submit another task for each additional source. This keeps each import's progress and result distinct in the Upload tray.",
-                bullets: ["Direct HTTP(S) file URLs: the URL should return file bytes, not a regular HTML page.", "HTTP directory indexes: supported standard indexes can be crawled; Bhadoo GDIndex pages need their JavaScript-rendered listing.", "Google Drive: file and public-folder imports are supported when the server has the required API configuration and access.", "YouTube: the server processes the media with its configured downloader and FFmpeg tools.", "Magnet torrents: preview the file list, deselect anything you do not need, then start the selected files.", "Telegram message links: the logged-in Telegram user session must be able to access and forward the message."],
+                bullets: ["Direct HTTP(S) file URLs: the URL should return file bytes, not a regular HTML page.", "HTTP directory indexes: supported standard indexes can be crawled; Bhadoo GDIndex pages need their JavaScript-rendered listing.", "Google Drive: file and public-folder imports are supported when the server has the required API configuration and access.", "YouTube: the server processes the media with its configured downloader and FFmpeg tools.", "Magnet torrents: on desktop, preview the file list, deselect anything you do not need, then start the selected files. The Android APK does not include the libtorrent engine, so torrent preview and downloads are unavailable there.", "Telegram message links: the logged-in Telegram user session must be able to access and forward the message."],
             },
             {
                 title: "Understand source-specific requirements",
@@ -85,7 +85,7 @@ const guideContent = {
             },
             {
                 title: "Desktop and Android differences",
-                text: "Linux and Windows desktop server builds can render JavaScript-driven Bhadoo directory listings using Playwright and automatically provision the matching Chromium browser on first startup. The Android app uses its native WebView and does not include Playwright's desktop Chromium runtime, so JavaScript-rendered Bhadoo imports are not available there. Standard HTTP directory indexes remain supported by the Android-compatible parser.",
+                text: "Linux and Windows desktop server builds can render JavaScript-driven Bhadoo directory listings using Playwright and automatically provision the matching Chromium browser on first startup. The Android app uses its native WebView and does not include Playwright's desktop Chromium runtime, so JavaScript-rendered Bhadoo imports are not available there. Standard HTTP directory indexes remain supported by the Android-compatible parser. The Android APK also does not include the native libtorrent engine, so magnet-torrent preview and downloads are unavailable on Android.",
             },
         ],
         note: "Remote imports run on the server, so the server must be able to reach the source. Keep the app/browser open during local browser-file uploads because the selected files are supplied by that browser session.",
@@ -191,11 +191,11 @@ const guideContent = {
             },
             {
                 title: "FTP access",
-                text: "The FTP interface exposes the same account-owned virtual home directory and file records. FTP is a separate client workflow; use a protected transport such as FTPS or a trusted network when connecting, because plain FTP does not protect credentials or traffic in transit.",
+                text: "The desktop FTP interface exposes the same account-owned virtual home directory and file records. The standalone Android APK does not bundle the desktop FTP server. FTP is a separate client workflow; use a protected transport such as FTPS or a trusted network when connecting, because plain FTP does not protect credentials or traffic in transit.",
             },
             {
                 title: "Platform differences",
-                text: "The browser and desktop builds provide the full desktop-oriented workflows. The Android app wraps the workspace in a native WebView and adds native Downloads notifications and file saving. Android does not include the desktop Playwright Chromium runtime, and video preview remains dependent on the device's codecs and WebView implementation.",
+                text: "The browser and desktop builds provide the desktop-oriented workflows. The standalone Android app runs its own local API inside the app and displays the workspace in a native WebView; it adds native Downloads saving and notifications. Android does not bundle the desktop FTP server, Playwright, or libtorrent engine. Force-stopping the app or killing its process can interrupt an in-flight browser-file upload. Video preview remains dependent on the device's codecs and WebView implementation.",
             },
         ],
         note: "Use HTTPS for public deployments. Treat public share links, copied stream URLs, account credentials, and exported backups as sensitive information.",

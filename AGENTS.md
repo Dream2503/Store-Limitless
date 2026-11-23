@@ -108,6 +108,7 @@ Use this map to find likely entry points. Confirm current paths and responsibili
 | `frontend/src/` | React application, routes, views, upload workflows, and player UI |
 | `backend/storelimitlessbackend/` | Separate Next.js proxy service |
 | `android/app/` | Android app, WebView/native integration, Gradle and Chaquopy configuration |
+| `android/app/src/main/java/com/storelimitless/mobile/NativeMedia3Controller.kt` | Embedded Media3 playback engine behind the existing React video UI |
 | `android/build_android.py` | Generates Android runtime configuration and invokes the Android release build |
 | `scripts/internal/` | Internal desktop, Vercel, and Android build implementations |
 | `build.sh` | Public unified build/deploy/release entry point |
@@ -171,6 +172,13 @@ When investigating a feature, use repository-wide search to find all references 
 - `android/build_android.py` reads literal assignments from the **local-only** `core/utils/env.py` using Python AST parsing; it does not execute that file. Dynamic expressions such as `os.environ.get(...)` are not extracted by that parser.
 - The Android build places configuration values into `assets/runtime/mobile-env.json`. In particular, secrets copied from `env.py` are extractable from the APK. Treat such APKs as credential-bearing private artifacts. Do not publish or share them publicly without first redesigning secret handling so server secrets are not embedded in the client.
 - Preserve the APK's required runtime assets and certificate checks unless the task deliberately changes the Android configuration flow.
+- **Android video playback uses the existing React player UI.** Keep `frontend/src/pages/dashboard/components/ViewFile.jsx` as the source of its visible controls and styling. Do not reintroduce a standalone native player Activity or a separate native controller interface.
+- `android/app/src/main/java/com/storelimitless/mobile/NativeMedia3Controller.kt` is the Media3 playback/demuxing engine only. It renders a native `TextureView` behind the transparent WebView player surface. The existing React controls drive play/pause, seek, volume, speed, fullscreen, and track selection through `MainActivity.NativeTransfersBridge`.
+- When changing this integration, keep the native surface aligned to the React player bounds, including WebView/system-bar insets, resizing, scrolling, and fullscreen transitions. Android Back should exit native fullscreen before navigating away.
+- Track menus must enumerate every track Media3 exposes from the source, not just formats where `Tracks.Group.isTrackSupported(index)` is true. Show unsupported tracks as present but unavailable; never silently omit them from counts. Only allow selection for supported formats. Do not claim a track exists if the extractor did not report it.
+- Audio languages are derived from each track's format metadata. Preserve both the language code and descriptive label so alternate tracks such as English and Hindi remain distinguishable. If a user reports a missing track, inspect the Media3 track-discovery logs and, when possible, the source file before assuming the device can select it.
+- The React audio/video/subtitle menus must match the existing player styling. The Video selector is only useful when more than one video track is discovered; subtitle selection must include an Off option.
+- Media3 subtitle text cues are forwarded to the existing React player overlay. Bitmap subtitles and advanced subtitle styling may need separate support; do not claim full support without testing actual files.
 
 ## 8. Local configuration and secret handling
 
@@ -267,6 +275,7 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-11-24:** Reworked Android Media3 playback to render behind the original React player controls instead of launching a separate player Activity. The shared UI now drives Media3 playback and exposes compact audio/video/subtitle track menus; track enumeration includes unsupported formats so they remain visible rather than disappearing from counts. Updated Android video architecture documentation and removed the obsolete standalone player Activity.
 - **2026-11-24:** Fixed the browser upload dialog's render-time crash by defining the missing upload-method option style constants in `frontend/src/pages/dashboard/components/UploadModal.jsx`. Keep these constants defined (or import them explicitly) whenever the file/link method selector is rendered.
 - **2026-11-24:** Created this guide after reviewing the current `main` branch README, runtime entry points, build orchestration, Android configuration, and local-secret handling. Discord is the sole remote storage backend; `core/utils/env.py` remains local-only.
 

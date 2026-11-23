@@ -176,7 +176,11 @@ internal class AppUpdater(context: Context) {
             }
 
             val release = connection.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
-            if (release.optString("tag_name") != RELEASE_TAG || release.optBoolean("draft")) {
+            if (
+                release.optString("tag_name") != RELEASE_TAG ||
+                release.optBoolean("draft") ||
+                release.optBoolean("prerelease")
+            ) {
                 return null
             }
             val assets = release.optJSONArray("assets") ?: return null

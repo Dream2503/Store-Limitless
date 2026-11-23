@@ -1005,6 +1005,7 @@ class MainActivity : Activity() {
         if (fullscreenCustomView != null) hideFullscreenCustomView()
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = null
+        EmbeddedPythonRuntime.detachDirectoryRenderer(this)
         startupExecutor.shutdown()
         appUpdater?.shutdown()
         appUpdater = null

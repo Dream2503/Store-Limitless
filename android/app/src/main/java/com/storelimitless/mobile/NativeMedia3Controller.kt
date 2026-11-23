@@ -83,7 +83,12 @@ internal class NativeMedia3Controller(
             }
 
             if (activeUrl == streamUrl && player != null) {
-                player?.play()
+                val current = player
+                current?.play()
+                current?.let {
+                    publishTracks(it.currentTracks)
+                    dispatchEvent(EVENT_STATE, buildState(it))
+                }
                 updateSurfaceVisibility(true)
                 return@runOnUiThread
             }

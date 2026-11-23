@@ -254,6 +254,13 @@ internal class NativeMedia3Controller(
 
     fun setFullscreen(enabled: Boolean) = onMain { setFullscreenInternal(enabled) }
 
+    /** Let Android's Back action leave native fullscreen before navigating away. */
+    fun handleBack(): Boolean {
+        if (!isFullscreen) return false
+        setFullscreenInternal(false)
+        return true
+    }
+
     fun selectTrack(typeName: String, groupIndex: Int, trackIndex: Int) = onMain {
         val current = player ?: return@onMain
         val type = trackType(typeName) ?: return@onMain

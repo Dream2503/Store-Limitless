@@ -1509,3 +1509,58 @@ html[data-theme="light"] .clipboard-page {
     .clipboard-textarea {min-height: 190px;}
     .clipboard-entry-content {max-height: 48vh;}
 }
+
+/* Video viewer title: stay still when it fits, otherwise use a continuous
+   station-style ticker without allowing the toolbar to grow vertically. */
+.view-file-title-viewport {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.view-file-title-track {
+    display: flex;
+    width: max-content;
+    min-width: max-content;
+    align-items: center;
+    white-space: nowrap;
+}
+
+.view-file-title-track > .view-file-title-text {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.view-file-title-track.is-scrolling {
+    gap: 3rem;
+    animation: view-file-title-marquee var(--view-file-title-duration, 18s) linear infinite;
+    will-change: transform;
+}
+
+.view-file-title-track.is-scrolling:hover {
+    animation-play-state: paused;
+}
+
+@keyframes view-file-title-marquee {
+    from { transform: translateX(0); }
+    to { transform: translateX(calc(-50% - 1.5rem)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .view-file-title-track.is-scrolling {
+        width: 100%;
+        min-width: 0;
+        animation: none;
+        transform: none;
+    }
+
+    .view-file-title-track.is-scrolling > .view-file-title-text:first-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .view-file-title-track.is-scrolling > .view-file-title-text:nth-child(2) {
+        display: none;
+    }
+}
+

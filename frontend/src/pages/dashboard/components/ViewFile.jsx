@@ -1149,7 +1149,10 @@ function VideoPlayer({file, streamUrl, active = true}) {
                                 onClick={() => {
                                     if (!track.supported) return;
                                     nativeBridge.selectNativeVideoTrack?.(trackMenuType, Number(track.groupIndex), Number(track.trackIndex));
-                                    if (trackMenuType === "text") setCaptionsOn(true);
+                                    if (trackMenuType === "text") {
+                                        setCaptionsOn(true);
+                                        setNativeCaptionLines([]);
+                                    }
                                     setTrackMenuType("");
                                 }}
                             >

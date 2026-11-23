@@ -38,6 +38,9 @@ def _write_startup_log(data_dir: str, message: str, logs_dir: str | None = None)
 
 def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) -> None:
     """Apply Android configuration before importing any backend modules."""
+    # Android intentionally uses the platform WebView, not Playwright's
+    # Windows/Linux/macOS Chromium binaries.
+    os.environ["STORELIMITLESS_ANDROID_RUNTIME"] = "1"
     config = json.loads(config_json)
     database_url = str(config.get("DATABASE_URL", "")).strip()
     secret_key = str(config.get("SECRET_KEY", "")).strip()

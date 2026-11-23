@@ -76,10 +76,6 @@ chaquopy {
         // orchestrator invokes the internal Android builder which installs it.
         buildPython(System.getenv("CHAQUOPY_BUILD_PYTHON") ?: "python3.12")
         pip {
-            // pyaes is pure Python but Chaquopy's binary-only package index
-            // does not publish an Android wheel for it. Install the local
-            // upstream source package so Telethon can resolve its dependency.
-            install("../pyaes")
             install("-r", rootProject.file("requirements-mobile.txt").absolutePath)
         }
     }

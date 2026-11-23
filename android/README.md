@@ -40,9 +40,6 @@ The local build script reads these values from `core/utils/env.py`:
 - `SECRET_KEY`
 - `GOOGLE_API_KEY`
 - `DISCORD_TOKEN` and `DISCORD_FILE_DUMP_ID`
-- `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_TOKEN`, and
-  `TELEGRAM_FILE_DUMP_ID`
-- `TELEGRAM_USER_SESSION_STRING`
 - `STORELIMITLESS_PROXY_TOKEN`
 
 Values must be literal Python assignments, for example
@@ -51,9 +48,7 @@ Values must be literal Python assignments, for example
 syntax without executing the file. Dynamic expressions such as
 `os.environ.get(...)` are not extracted.
 
-At least `DATABASE_URL`, a `SECRET_KEY` of 32 or more characters, and one
-complete storage provider (Discord or Telegram) are required. Google API key,
-Telegram user session, and proxy token are optional.
+At least `DATABASE_URL`, a `SECRET_KEY` of 32 or more characters, `DISCORD_TOKEN`, and a positive `DISCORD_FILE_DUMP_ID` are required. Google API key and proxy token are optional.
 
 **Security warning:** the generated `mobile-env.json` is packaged inside the
 APK. APK contents can be extracted, so all credentials in `core/utils/env.py`
@@ -133,7 +128,7 @@ git pull --ff-only origin main
 ```
 
 The builder reads literal values from your local `core/utils/env.py`,
-validates the database and storage-provider configuration, generates the
+validates the database and Discord storage configuration, generates the
 private build-only `mobile-env.json` asset, invokes Gradle's
 `assembleRelease` task, verifies the resulting APK, and writes:
 

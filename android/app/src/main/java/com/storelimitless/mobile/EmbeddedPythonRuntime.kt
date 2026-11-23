@@ -51,7 +51,7 @@ internal object EmbeddedPythonRuntime {
         nativeDirectoryRenderer.attach(activity)
         pythonModule.callAttr("set_android_directory_renderer", nativeDirectoryRenderer)
         // Use the same visible layout as desktop data/: transfer/, logs.log,
-        // logs.lock and Telegram session files. Android's app-specific external
+        // logs.lock. Android's app-specific external
         // media directory is visible to file managers without broad permissions.
         val storageRoot = app.externalMediaDirs.firstOrNull()
             ?: throw IllegalStateException(
@@ -145,7 +145,7 @@ internal object EmbeddedPythonRuntime {
         sharedRoot: File,
         transferDirectory: File
     ) {
-        listOf("logs.log", "logs.lock", "telegram_bot.session", "telegram_user.session")
+        listOf("logs.log", "logs.lock")
             .forEach { name ->
                 copyTreeMissing(File(oldPrivateRoot, name), File(sharedRoot, name))
             }

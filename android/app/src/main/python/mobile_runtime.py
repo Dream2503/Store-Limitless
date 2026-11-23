@@ -71,20 +71,8 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
     discord_dump_id = str(config.get("DISCORD_FILE_DUMP_ID", "")).strip()
     has_discord = bool(discord_token and discord_dump_id.isdigit() and int(discord_dump_id) > 0)
 
-    telegram_api_id = str(config.get("TELEGRAM_API_ID", "")).strip()
-    telegram_api_hash = str(config.get("TELEGRAM_API_HASH", "")).strip()
-    telegram_token = str(config.get("TELEGRAM_TOKEN", "")).strip()
-    telegram_dump_id = str(config.get("TELEGRAM_FILE_DUMP_ID", "")).strip()
-    has_telegram = bool(
-        telegram_api_id.isdigit()
-        and int(telegram_api_id) > 0
-        and telegram_api_hash
-        and telegram_token
-        and telegram_dump_id.lstrip("-").isdigit()
-        and int(telegram_dump_id) != 0
-    )
-    if not (has_discord or has_telegram):
-        raise ValueError("Configure at least one complete Discord or Telegram storage provider.")
+    if not has_discord:
+        raise ValueError("Configure DISCORD_TOKEN and a positive DISCORD_FILE_DUMP_ID in the Android build configuration.")
 
     app_data = Path(data_dir).expanduser().resolve()
     logs_path = Path(logs_dir).expanduser().resolve()
@@ -93,7 +81,7 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
         raise FileNotFoundError(f"Bundled frontend was not installed at {frontend}")
 
     # Mirror the desktop layout: transfer owns all temporary/cache data,
-    # while logs and Telegram session files stay directly under app_data.
+    # while logs stay directly under app_data.
     # Dot-prefixed support directories keep the shared folder uncluttered.
     transfer_dir = app_data / "transfer"
     python_home = transfer_dir / ".home"
@@ -118,11 +106,6 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
         "GOOGLE_API_KEY": str(config.get("GOOGLE_API_KEY", "")).strip(),
         "DISCORD_TOKEN": discord_token,
         "DISCORD_FILE_DUMP_ID": discord_dump_id if has_discord else "0",
-        "TELEGRAM_API_ID": telegram_api_id if has_telegram else "0",
-        "TELEGRAM_API_HASH": telegram_api_hash,
-        "TELEGRAM_TOKEN": telegram_token,
-        "TELEGRAM_FILE_DUMP_ID": telegram_dump_id if has_telegram else "0",
-        "TELEGRAM_USER_SESSION_STRING": str(config.get("TELEGRAM_USER_SESSION_STRING", "")).strip(),
         "STORELIMITLESS_PROXY_TOKEN": str(config.get("STORELIMITLESS_PROXY_TOKEN", "")).strip(),
         "HOME": str(python_home),
         "XDG_CACHE_HOME": str(cache_dir),
@@ -181,14 +164,10 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
         from backend.database.redis_server import Redis
         from backend.server.app import app
         from backend.server.frontend import frontend_app
-        from core.data_center import DataCenter
+        from core.storage import Storage
         from core.utils.env import (
             DISCORD_FILE_DUMP_ID,
             DISCORD_TOKEN,
-            TELEGRAM_API_HASH,
-            TELEGRAM_API_ID,
-            TELEGRAM_FILE_DUMP_ID,
-            TELEGRAM_TOKEN,
         )
 
         if not any(middleware.cls is CORSMiddleware for middleware in app.user_middleware):
@@ -218,7 +197,6 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
             global _STATE, _API_SERVER, _FRONTEND_SERVER
 
             discord_thread: Thread | None = None
-            telegram_started = False
             discord_session_started = False
             api_task: asyncio.Task[None] | None = None
             frontend_task: asyncio.Task[None] | None = None
@@ -226,13 +204,10 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
             try:
                 await Redis.initialize()
                 await asyncio.to_thread(_verify_database)
-                await DataCenter.initialize_cache()
+                await Storage.initialize_cache()
 
-                # Provider clients are initialized only when their credentials
-                # were supplied. The API and frontend still boot if one provider
-                # later becomes temporarily unavailable.
+                # Discord is the sole storage backend for this application.
                 from core.utils.discord_ import Discord
-                from core.utils.telegram_ import Telegram
 
                 if DISCORD_TOKEN and DISCORD_FILE_DUMP_ID:
                     await Discord.initialize_download_session()
@@ -243,16 +218,6 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
                         name="storelimitless-discord",
                     )
                     discord_thread.start()
-
-                if TELEGRAM_API_ID and TELEGRAM_API_HASH and TELEGRAM_TOKEN and TELEGRAM_FILE_DUMP_ID:
-                    try:
-                        await Telegram.main()
-                        telegram_started = True
-                    except Exception as error:
-                        _write_startup_log(
-                            data_dir,
-                            f"Telegram provider initialization failed: {type(error).__name__}: {error}",
-                        )
 
                 api_config = Config(
                     app,
@@ -318,7 +283,6 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
                     await asyncio.gather(*tasks, return_exceptions=True)
 
                 from core.utils.discord_ import Discord
-                from core.utils.telegram_ import Telegram
 
                 if discord_session_started:
                     try:
@@ -332,12 +296,6 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
                     except Exception:
                         pass
                     discord_thread.join(timeout=3)
-
-                if telegram_started:
-                    try:
-                        await asyncio.wait_for(Telegram.exit(), timeout=5)
-                    except Exception:
-                        pass
 
                 try:
                     await asyncio.wait_for(Redis.close(), timeout=3)

@@ -36,15 +36,10 @@ STRING_KEYS = (
     "SECRET_KEY",
     "GOOGLE_API_KEY",
     "DISCORD_TOKEN",
-    "TELEGRAM_API_HASH",
-    "TELEGRAM_TOKEN",
-    "TELEGRAM_USER_SESSION_STRING",
     "STORELIMITLESS_PROXY_TOKEN",
 )
 INTEGER_KEYS = (
     "DISCORD_FILE_DUMP_ID",
-    "TELEGRAM_API_ID",
-    "TELEGRAM_FILE_DUMP_ID",
 )
 ALL_KEYS = STRING_KEYS + INTEGER_KEYS
 
@@ -94,11 +89,6 @@ def load_environment() -> dict[str, str | int]:
         "GOOGLE_API_KEY": "",
         "DISCORD_TOKEN": "",
         "DISCORD_FILE_DUMP_ID": 0,
-        "TELEGRAM_API_ID": 0,
-        "TELEGRAM_API_HASH": "",
-        "TELEGRAM_TOKEN": "",
-        "TELEGRAM_FILE_DUMP_ID": 0,
-        "TELEGRAM_USER_SESSION_STRING": "",
         "STORELIMITLESS_PROXY_TOKEN": "",
     }
 
@@ -128,23 +118,13 @@ def load_environment() -> dict[str, str | int]:
     database_url = str(config["DATABASE_URL"])
     secret_key = str(config["SECRET_KEY"])
     has_discord = bool(config["DISCORD_TOKEN"]) and int(config["DISCORD_FILE_DUMP_ID"]) > 0
-    has_telegram = (
-        int(config["TELEGRAM_API_ID"]) > 0
-        and bool(config["TELEGRAM_API_HASH"])
-        and bool(config["TELEGRAM_TOKEN"])
-        and int(config["TELEGRAM_FILE_DUMP_ID"]) != 0
-    )
 
     if not database_url.startswith(("postgresql://", "postgres://")):
         raise SystemExit("DATABASE_URL must be a PostgreSQL connection URL.")
     if len(secret_key) < 32:
         raise SystemExit("SECRET_KEY must contain at least 32 characters.")
-    if not (has_discord or has_telegram):
-        raise SystemExit(
-            "Configure either Discord (DISCORD_TOKEN + DISCORD_FILE_DUMP_ID) "
-            "or Telegram (TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_TOKEN, "
-            "and TELEGRAM_FILE_DUMP_ID) in core/utils/env.py."
-        )
+    if not has_discord:
+        raise SystemExit("Configure DISCORD_TOKEN and a positive DISCORD_FILE_DUMP_ID in core/utils/env.py.")
 
     return config
 

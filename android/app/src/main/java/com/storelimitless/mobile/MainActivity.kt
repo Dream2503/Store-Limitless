@@ -1046,6 +1046,10 @@ class MainActivity : Activity() {
             return
         }
 
+        if (::nativeMedia3Controller.isInitialized && nativeMedia3Controller.handleBack()) {
+            return
+        }
+
         if (MobileTransferScheduler.hasActiveTransfers(this)) {
             moveTaskToBack(true)
             showMessage("Transfers are running in the background. Reopen StoreLimitless to monitor them.")

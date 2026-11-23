@@ -8,6 +8,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.Gravity
 import android.view.TextureView
+import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -140,6 +141,7 @@ internal class NativeMedia3Controller(
                     }
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        setKeepScreenOn(isPlaying)
                         dispatchEvent(EVENT_STATE, buildState(exo))
                     }
 
@@ -345,6 +347,11 @@ internal class NativeMedia3Controller(
         surfaceContainer?.visibility = if (visible) android.view.View.VISIBLE else android.view.View.GONE
     }
 
+    private fun setKeepScreenOn(enabled: Boolean) {
+        if (enabled) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
     private fun releasePlayer(keepSurface: Boolean) {
         mainHandler.removeCallbacks(stateTicker)
         player?.let { current ->
@@ -352,6 +359,7 @@ internal class NativeMedia3Controller(
             runCatching { current.release() }
         }
         player = null
+        setKeepScreenOn(false)
         trackChoices.clear()
         dispatchEvent(EVENT_TRACKS, JSONObject()
             .put("audio", JSONArray())

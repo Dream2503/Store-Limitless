@@ -2,6 +2,7 @@ import {useEffect, useState} from "react";
 import {BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams} from "react-router-dom";
 import Auth from "./pages/Auth.jsx";
 import Landing from "./pages/Landing.jsx";
+import Guide from "./pages/Guide.jsx";
 import DashboardPage from "./pages/Dashboard.jsx";
 import UploadPage from "./pages/dashboard/components/UploadModal.jsx";
 import ViewFile from "./pages/dashboard/components/ViewFile.jsx";
@@ -204,6 +205,8 @@ function PersistentRoutePages() {
         {shouldMountView && <ViewFile key={`${location.pathname}${location.search}`} active={isViewRoute}/>}
         <Routes>
             <Route path="/" element={hasStoredSession ? <Navigate to="/home" replace/> : <Landing/>}/>
+            <Route path="/guide" element={<Guide/>}/>
+            <Route path="/guide/:topic" element={<Guide/>}/>
             <Route path="/login" element={hasStoredSession ? <Navigate to="/home" replace/> : <Auth initialMode="login"/>}/>
             <Route path="/signup" element={hasStoredSession ? <Navigate to="/home" replace/> : <Auth initialMode="signup"/>}/>
             <Route path="/upload-tray" element={hasStoredSession ? <UploadTrayPage/> : <Navigate to="/" replace/>}/>

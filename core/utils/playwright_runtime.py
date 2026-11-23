@@ -139,8 +139,7 @@ def _install_linux_chromium_dependencies(browser_cache: Path) -> None:
         )
 
     print(
-        "Chromium is missing Linux system libraries. Installing Playwright's Chromium dependencies "
-        "on this machine...",
+        "Installing/verifying Playwright's Chromium Linux system dependencies on this machine...",
         flush=True,
     )
     try:
@@ -326,9 +325,19 @@ def ensure_playwright_chromium() -> Path:
             try:
                 print(
                     "Chromium was downloaded but its first headless launch failed. "
-                    "Repairing Playwright's Linux dependencies and retrying...",
+                    "Verifying the full/headless browser downloads, repairing host dependencies, and retrying...",
                     flush=True,
                 )
+                # Re-run the idempotent browser installer so a partially
+                # downloaded headless-shell package is repaired as well as OS
+                # libraries. This is normally a fast no-op when both binaries
+                # were downloaded successfully.
+                _install_chromium(browser_cache)
+                executable = _playwright_executable()
+                if not executable.is_file():
+                    raise FileNotFoundError(
+                        f"Playwright Chromium executable is still missing after repair: {executable}"
+                    )
                 _install_linux_chromium_dependencies(browser_cache)
                 remaining = _linux_missing_shared_libraries(executable, browser_cache)
                 if remaining:
@@ -339,10 +348,10 @@ def ensure_playwright_chromium() -> Path:
             except Exception as repair_error:
                 raise RuntimeError(
                     "Chromium was downloaded, but StoreLimitless could not start it even after "
-                    "repairing the host's Playwright dependencies. "
+                    "repairing the browser download and the host's Playwright dependencies. "
                     f"Browser path: {executable}. "
                     f"First launch error: {first_error}. "
-                    f"Dependency repair/retry error: {repair_error}"
+                    f"Browser/dependency repair retry error: {repair_error}"
                 ) from repair_error
 
         _READY_EXECUTABLE = executable

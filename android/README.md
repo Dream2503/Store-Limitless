@@ -84,17 +84,19 @@ original signed StoreLimitless stream URL progressively. It does not download
 the complete file first and does not create separate audio, video, or subtitle
 files.
 
-Media3's progressive extractor demuxes the original container while bytes are
-being received. The native player exposes separate audio and embedded subtitle
-track selectors, uses Android's platform decoders where available, and renders
-supported subtitle tracks in the native video surface. The initial buffer
+Media3 1.11.1's progressive extractor demuxes the original container while
+bytes are being received. The native player exposes separate audio and
+embedded subtitle track selectors, uses Android's platform decoders where
+available, and renders supported subtitle tracks in the native video surface.
+The player also handles audio focus and headset removal. The initial buffer
 threshold is 2.5 seconds, the rebuffer threshold is 6 seconds, and the
 configured buffer window is 15–90 seconds.
 
 The stream endpoint already supports HTTP byte ranges, so Media3 can request
-metadata and seek ranges without the browser MediaSource implementation.
-Track/codec support still depends on the container, Media3 extractor support,
-and the Android device's decoders. In particular, complex ASS styling and
+metadata and seek ranges without the browser MediaSource implementation. The
+track menus list tracks Media3 reports as supported by the current device.
+Container/extractor support and hardware decoder availability still apply;
+this is not a promise of VLC's full codec coverage. Complex ASS styling and
 bitmap subtitle variants should be validated against real files and devices.
 The desktop website continues to use its existing browser player; this change
 does not alter desktop playback.

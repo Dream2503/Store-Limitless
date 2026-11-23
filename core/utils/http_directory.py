@@ -470,8 +470,10 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
             setup_error = error
             if _browser_executable() is None:
                 raise RuntimeError(
-                    "StoreLimitless tried to install Playwright Chromium automatically but could not make it ready. "
-                    f"Check the server log and network connection. Details: {error}"
+                    "StoreLimitless could not prepare a launchable Playwright Chromium browser on this host. "
+                    "The browser download may have completed, but the host's Chromium headless runtime "
+                    "dependencies or browser process still failed validation. Check the server log for the "
+                    f"dependency-repair and launch-retry details. Details: {error}"
                 ) from error
 
         try:

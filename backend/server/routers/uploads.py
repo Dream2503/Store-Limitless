@@ -28,7 +28,6 @@ from core.transfer import file_upload, link_upload
 from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.download_utils import preview_torrent_files
 from core.utils.http_directory import inspect_http_directory
-from core.utils.download_manager import ordered_parallel_downloads
 from core.utils.progress import Progress
 from core.utils.upload_manager import cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot
 from .upload_state import (

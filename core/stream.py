@@ -165,7 +165,6 @@ class Stream:
                     range(first_index, last_index + 1),
                     self._load_chunk,
                     concurrency=storage.MAX_PARALLEL_DOWNLOADS,
-                    slot_key=storage.NAME,
                 ),
                 first_index,
             ):

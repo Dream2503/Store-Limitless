@@ -1,58 +1,50 @@
-"""Centralized bounded concurrency for downloads from remote storage parts.
+"""Centralized concurrency limits for Discord-stored chunk downloads.
 
-Downloads are limited independently per provider and yielded in original order,
-so streaming and cross-provider copies can prefetch chunks without reordering data.
+Concurrent streams share one bounded semaphore. Each stream still prefetches
+chunks concurrently and yields them in their original file order.
 """
 
 from __future__ import annotations
 
 from asyncio import Semaphore, Task, create_task, gather
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from typing import Final, TypeVar
+from typing import TypeVar
 
 T = TypeVar("T")
 
-DOWNLOAD_CONCURRENCY: Final[int] = 1
-_DEFAULT_SLOT_KEY: Final[str] = "default"
-_DOWNLOAD_SLOTS: dict[str, Semaphore] = {}
-_DOWNLOAD_SLOT_LIMITS: dict[str, int] = {}
+DOWNLOAD_CONCURRENCY = 1
+_DOWNLOAD_SLOT: Semaphore | None = None
+_DOWNLOAD_SLOT_LIMIT: int | None = None
 
 
-def _get_download_slot(slot_key: str, concurrency: int) -> Semaphore:
-    """Return the shared semaphore for one provider, creating it on first use."""
+def _get_download_slot(concurrency: int) -> Semaphore:
+    """Return the process-wide Discord download semaphore."""
 
-    if not slot_key:
-        raise ValueError("Download slot key must not be empty")
+    global _DOWNLOAD_SLOT, _DOWNLOAD_SLOT_LIMIT
 
     if concurrency < 1:
         raise ValueError("Download concurrency must be at least one")
 
-    slot = _DOWNLOAD_SLOTS.get(slot_key)
-
-    if slot is None:
-        slot = Semaphore(concurrency)
-        _DOWNLOAD_SLOTS[slot_key] = slot
-        _DOWNLOAD_SLOT_LIMITS[slot_key] = concurrency
-
-    elif _DOWNLOAD_SLOT_LIMITS[slot_key] != concurrency:
+    if _DOWNLOAD_SLOT is None:
+        _DOWNLOAD_SLOT = Semaphore(concurrency)
+        _DOWNLOAD_SLOT_LIMIT = concurrency
+    elif _DOWNLOAD_SLOT_LIMIT != concurrency:
         raise ValueError(
-            f"Download concurrency for {slot_key!r} was already initialized "
-            f"as {_DOWNLOAD_SLOT_LIMITS[slot_key]}, not {concurrency}"
+            f"Discord download concurrency was already initialized as "
+            f"{_DOWNLOAD_SLOT_LIMIT}, not {concurrency}"
         )
 
-    return slot
+    return _DOWNLOAD_SLOT
 
 
 async def download_with_slot(
     operation: Callable[[], Awaitable[T]],
     *,
-    slot_key: str = _DEFAULT_SLOT_KEY,
     concurrency: int = DOWNLOAD_CONCURRENCY,
 ) -> T:
-    """Run one remote download under its provider's shared concurrency limit."""
+    """Run one Discord chunk download under the shared concurrency limit."""
 
-    slot = _get_download_slot(slot_key, concurrency)
-
+    slot = _get_download_slot(concurrency)
     async with slot:
         return await operation()
 
@@ -62,9 +54,8 @@ async def ordered_parallel_downloads(
     operation: Callable[[int], Awaitable[T]],
     *,
     concurrency: int = DOWNLOAD_CONCURRENCY,
-    slot_key: str = _DEFAULT_SLOT_KEY,
 ) -> AsyncGenerator[T]:
-    """Fetch up to the configured number of links concurrently and yield in index order."""
+    """Fetch chunks concurrently and yield them in index order."""
 
     if concurrency < 1:
         raise ValueError("Download concurrency must be at least one")
@@ -77,7 +68,6 @@ async def ordered_parallel_downloads(
         pending[next_index] = create_task(
             download_with_slot(
                 lambda index=next_index: operation(index),
-                slot_key=slot_key,
                 concurrency=concurrency,
             )
         )
@@ -86,7 +76,6 @@ async def ordered_parallel_downloads(
     try:
         for index in indices:
             task = pending.pop(index, None)
-
             if task is None:
                 raise RuntimeError(f"Download window lost item {index}")
 
@@ -97,7 +86,6 @@ async def ordered_parallel_downloads(
                 pending[next_index] = create_task(
                     download_with_slot(
                         lambda item=next_index: operation(item),
-                        slot_key=slot_key,
                         concurrency=concurrency,
                     )
                 )

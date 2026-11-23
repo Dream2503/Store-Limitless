@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from asyncio import Queue, Task, create_task, gather, sleep, to_thread
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import json
 from html.parser import HTMLParser
 from shutil import which
 import os
@@ -47,6 +48,66 @@ class HttpDirectoryListing:
 
     root_name: str
     entries: tuple[HttpDirectoryEntry, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _AndroidRenderResponse:
+    """Small response adapter matching the Playwright response fields we use."""
+
+    status: int
+
+
+class _AndroidBhadooPage:
+    """Expose the native Android WebView renderer through the small Page API used below."""
+
+    def __init__(self, renderer: object) -> None:
+        self._renderer = renderer
+        self.url = ""
+        self._html = ""
+        self._title = ""
+        self.pages_scanned = 1
+
+    def goto(self, url: str, *, wait_until: str, timeout: int) -> _AndroidRenderResponse:
+        del wait_until, timeout
+        raw_result = self._renderer.renderDirectory(url, 15 * 60 * 1000)  # type: ignore[attr-defined]
+        try:
+            result = json.loads(str(raw_result))
+        except (TypeError, ValueError) as error:
+            raise OSError("Android WebView returned an invalid directory-rendering response.") from error
+
+        error_message = str(result.get("error") or "").strip()
+        status = int(result.get("status") or 0)
+        if error_message:
+            if status >= 400:
+                raise OSError(error_message)
+            raise TimeoutError(error_message)
+
+        self.url = str(result.get("url") or url)
+        self._title = str(result.get("title") or "")
+        self._html = str(result.get("html") or "")
+        self.pages_scanned = max(1, int(result.get("pages") or 1))
+        if not self._html:
+            raise ValueError("Android WebView rendered an empty Bhadoo directory page.")
+        if len(self._html.encode("utf-8")) > MAX_LISTING_BYTES:
+            raise OSError(
+                f"Rendered Bhadoo directory page exceeds the {MAX_LISTING_BYTES // (1024 * 1024)} MiB safety limit."
+            )
+        return _AndroidRenderResponse(status=status or 200)
+
+    def wait_for_function(self, *args: object, **kwargs: object) -> None:
+        # renderDirectory waits for the list and all of its paginated rows natively.
+        del args, kwargs
+
+    def evaluate(self, *args: object, **kwargs: object) -> dict[str, object]:
+        # All pages have already been loaded by the native JS renderer.
+        del args, kwargs
+        return {"rows": 0, "page": self.pages_scanned - 1, "next": None}
+
+    def content(self) -> str:
+        return self._html
+
+    def title(self) -> str:
+        return self._title
 
 
 class _AnchorParser(HTMLParser):
@@ -379,35 +440,48 @@ def _browser_executable() -> str | None:
 
 
 def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
-    """Render Bhadoo's real page in Chromium and extract its client-populated file rows."""
+    """Render Bhadoo's real page and extract its client-populated file rows."""
 
-    from core.utils.playwright_runtime import ensure_playwright_chromium
-
+    android_runtime = (
+        os.environ.get("STORELIMITLESS_ANDROID_RUNTIME") == "1"
+        or "ANDROID_ARGUMENT" in os.environ
+    )
+    android_renderer: object | None = None
     setup_error: Exception | None = None
-    try:
-        ensure_playwright_chromium()
-    except Exception as error:
-        setup_error = error
-        if os.environ.get("STORELIMITLESS_ANDROID_RUNTIME") == "1" or "ANDROID_ARGUMENT" in os.environ:
-            raise RuntimeError(
-                "JavaScript-rendered Bhadoo directory imports are not available in the Android app. "
-                "Android uses its native WebView; Playwright's managed Chromium browser is supported by "
-                "the Linux and Windows desktop servers."
-            ) from error
-        if _browser_executable() is None:
-            raise RuntimeError(
-                "StoreLimitless tried to install Playwright Chromium automatically but could not make it ready. "
-                f"Check the server log and network connection. Details: {error}"
-            ) from error
 
-    try:
-        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
-        from playwright.sync_api import sync_playwright
-    except ImportError as error:
-        raise RuntimeError(
-            "The desktop server build is missing the Playwright Python package. "
-            "Rebuild it with the current requirements and PyInstaller spec."
-        ) from error
+    if android_runtime:
+        try:
+            from mobile_runtime import get_android_directory_renderer
+
+            android_renderer = get_android_directory_renderer()
+        except Exception as error:
+            raise RuntimeError(
+                "The Android WebView directory renderer is not available. Reopen StoreLimitless and retry."
+            ) from error
+        PlaywrightTimeoutError = TimeoutError
+        playwright_context = nullcontext(None)
+    else:
+        from core.utils.playwright_runtime import ensure_playwright_chromium
+
+        try:
+            ensure_playwright_chromium()
+        except Exception as error:
+            setup_error = error
+            if _browser_executable() is None:
+                raise RuntimeError(
+                    "StoreLimitless tried to install Playwright Chromium automatically but could not make it ready. "
+                    f"Check the server log and network connection. Details: {error}"
+                ) from error
+
+        try:
+            from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+            from playwright.sync_api import sync_playwright
+        except ImportError as error:
+            raise RuntimeError(
+                "The desktop server build is missing the Playwright Python package. "
+                "Rebuild it with the current requirements and PyInstaller spec."
+            ) from error
+        playwright_context = sync_playwright()
 
     requested = _clean_http_url(link)
     requested_parts = urlsplit(requested)
@@ -426,33 +500,40 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
     entries: dict[tuple[str, ...], HttpDirectoryEntry] = {}
     pages_scanned = 0
 
-    with sync_playwright() as playwright:
-        managed_executable = playwright.chromium.executable_path
-        system_executable = _browser_executable()
-        launch_options: dict[str, object] = {"headless": True, "args": browser_args}
-        # Prefer Playwright's browser revision to avoid DevTools protocol mismatches.
-        if setup_error is not None and system_executable:
-            launch_options["executable_path"] = system_executable
-        elif not os.path.isfile(managed_executable):
-            if system_executable:
+    browser = None
+    with playwright_context as playwright:
+        if android_runtime:
+            if android_renderer is None:
+                raise RuntimeError("The Android WebView directory renderer was not initialized.")
+            page = _AndroidBhadooPage(android_renderer)
+        else:
+            if playwright is None:
+                raise RuntimeError("Playwright did not initialize for the desktop directory renderer.")
+            managed_executable = playwright.chromium.executable_path
+            system_executable = _browser_executable()
+            launch_options: dict[str, object] = {"headless": True, "args": browser_args}
+            # Prefer Playwright's browser revision to avoid DevTools protocol mismatches.
+            if setup_error is not None and system_executable:
                 launch_options["executable_path"] = system_executable
-            else:
+            elif not os.path.isfile(managed_executable):
+                if system_executable:
+                    launch_options["executable_path"] = system_executable
+                else:
+                    raise RuntimeError(
+                        "Playwright Chromium could not be installed automatically and no system Chromium was found. "
+                        f"Details: {setup_error or 'managed Chromium executable is missing'}"
+                    )
+
+            try:
+                browser = playwright.chromium.launch(**launch_options)
+            except Exception as error:
+                executable = str(launch_options.get("executable_path") or managed_executable)
                 raise RuntimeError(
-                    "Playwright Chromium could not be installed automatically and no system Chromium was found. "
-                    f"Details: {setup_error or 'managed Chromium executable is missing'}"
-                )
+                    f"Could not start the Chromium browser at {executable!r}. "
+                    "StoreLimitless installs the managed browser automatically; check the server log for "
+                    "missing Linux system libraries or a browser installation error."
+                ) from error
 
-        try:
-            browser = playwright.chromium.launch(**launch_options)
-        except Exception as error:
-            executable = str(launch_options.get("executable_path") or managed_executable)
-            raise RuntimeError(
-                f"Could not start the Chromium browser at {executable!r}. "
-                "StoreLimitless installs the managed browser automatically; check the server log for "
-                "missing Linux system libraries or a browser installation error."
-            ) from error
-
-        try:
             context = browser.new_context(
                 accept_downloads=False,
                 ignore_https_errors=False,
@@ -507,7 +588,7 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
 
                 # Count the first rendered page, then drive the site's own scroll loader.
                 # This executes the same JavaScript request path as a real browser visitor.
-                pages_scanned += 1
+                pages_scanned += max(1, int(getattr(page, "pages_scanned", 1)))
                 while True:
                     state = page.evaluate(
                         """() => {
@@ -644,7 +725,8 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
             ordered_entries = tuple(sorted(entries.values(), key=lambda entry: (entry.relative_parts, entry.url)))
             return HttpDirectoryListing(root_name=root_name, entries=ordered_entries)
         finally:
-            browser.close()
+            if browser is not None:
+                browser.close()
 
 def _inspect_http_directory_sync(link: str) -> tuple[HttpDirectoryListing | None, Response | None]:
     """Inspect a trailing-slash URL; return an open response for direct-file fallbacks."""

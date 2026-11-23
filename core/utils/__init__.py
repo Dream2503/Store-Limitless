@@ -42,7 +42,7 @@ def write_log(level: str, component: type[Storage] | Storage, func: str, user: s
     context: str = f"[request_id={request_id}] " if request_id else ""
 
     with LOCK:
-        LOG_HANDLER.write(f"[{timestamp}] [{data_center.NAME}] [{level}] [{func}] [{user}] {context}{message}\n")
+        LOG_HANDLER.write(f"[{timestamp}] [{component.NAME}] [{level}] [{func}] [{user}] {context}{message}\n")
         LOG_HANDLER.flush()
 
 

@@ -43,6 +43,9 @@ const MAX_CHUNK_ATTEMPTS = 3;
 
 // Supabase-style classes
 const labelClass = "block text-sm text-[#b4b4b4] mb-2";
+const optionBase = "inline-flex items-center justify-center gap-2 rounded-md border px-4 py-3 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50";
+const optionOn = "border-[#3ecf8e]/40 bg-[#3ecf8e]/10 text-[#3ecf8e]";
+const optionOff = "border-[#363636] bg-[#1f1f1f] text-[#b4b4b4] hover:border-[#4d4d4d] hover:bg-[#232323] hover:text-[#fafafa]";
 
 /**
  * Convert a stored directory path into the upload page’s dashboard route.

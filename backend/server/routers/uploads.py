@@ -23,9 +23,8 @@ from backend.server.jwt_handler import get_current_user
 from backend.server.security import resolve_public_share_id, verify_public_stream_token
 from backend.server.utils import perform_validation
 from core.config import TRANSFER_PATH
-from core.data_center import DataCenter, Database
+from core.storage import Database
 from core.transfer import file_upload, link_upload
-from core.utils.telegram_link import resolve_telegram_message_link
 from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.download_utils import preview_torrent_files
 from core.utils.http_directory import inspect_http_directory
@@ -93,248 +92,33 @@ async def copy_file_to_directory(
     payload: dict[str, object] = Body(...),
     user: User = Depends(get_current_user),
 ) -> JSONResponse:
-    """Copy a file to an owned directory, sharing links or transferring between providers."""
+    """Create another file record that references the same Discord-stored chunks."""
+
     source = await File.get(user.username, fid=fid)
     if source is None or source.username != user.username or source.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Source file not found")
 
     directory_path = perform_validation(str(payload.get("directory") or "/home"), "directory")
-    destination_dc = perform_validation(str(payload.get("data_center") or source.data_center), "data_center")
     destination = await Directory.get(user.username, path=Path(directory_path))
     if destination is None or destination.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Destination directory not found")
 
-    if destination_dc == source.data_center:
-        copied = File(
-            directory_id=cast("int", destination.id),
-            name=source.name,
-            type=source.type,
-            size=source.size,
-            modified_at=datetime.now(timezone.utc),
-            deleted_at=None,
-            data_center=source.data_center,
-            links=list(source.links),
-            username=user.username,
-        )
-        await copied.save()
-        return JSONResponse({"mode": "metadata", "file_id": copied.id, "name": copied.name})
-
-    destination_provider = DataCenter(destination_dc)
-    source_provider = DataCenter(source.data_center)
-    if destination_provider is None or source_provider is None:
-        raise HTTPException(status_code=422, detail="Unsupported data center")
-    if not source.links:
-        raise HTTPException(status_code=409, detail="The source file has no stored chunks to copy")
-
-    expected_size = max(0, int(source.size or 0))
-    batch_id = str(uuid4())
-    job_id = str(uuid4())
-    safe_name = Path(source.name).name
-    stage_path = TRANSFER_PATH / user.username / "copies" / job_id / safe_name
-    stage_path.parent.mkdir(parents=True, exist_ok=True)
-    batch_items = [{
-        "name": safe_name,
-        "size": max(0, int(source.size or 0)),
-        "directory": str(destination.path),
-        "data_center": destination_dc,
-        "status": "uploading",
-        "message": "Downloading from source data center",
-        "download_transfer": 0,
-        "download_total": max(0, int(source.size or 0)),
-        "upload_transfer": 0,
-        "upload_total": max(0, int(source.size or 0)),
-    }]
-    await register_upload_batch(
-        batch_id, username=user.username, name=f"Copy {safe_name}", kind="copy",
-        directory=str(destination.path), data_center=destination_dc, items=batch_items,
+    copied = File(
+        directory_id=cast("int", destination.id),
+        name=source.name,
+        type=source.type,
+        size=source.size,
+        modified_at=datetime.now(timezone.utc),
+        deleted_at=None,
+        links=list(source.links),
+        username=user.username,
     )
-    await register_upload_job(
-        job_id, username=user.username, name=safe_name, kind="copy",
-        directory=str(destination.path), data_center=destination_dc,
-        total=max(0, int(source.size or 0)), batch_id=batch_id,
-    )
-    await update_upload_batch(
-        batch_id, user.username, status="uploading", current_job_id=job_id,
-        current_name=safe_name, message="Downloading from source data center",
-    )
-    progress = Progress(safe_name, "Downloading from source data center", max(0, int(source.size or 0)))
-    progress.download_active = True
-    progress.download_total = max(0, int(source.size or 0))
-    await Redis.set(job_id, progress)
-
-
-    async def run_copy() -> None:
-        """Stream source chunks into staging while destination uploads consume completed chunks."""
-        target_file = File(
-            directory_id=cast("int", destination.id),
-            name=safe_name,
-            type=source.type,
-            size=0,
-            modified_at=datetime.now(timezone.utc),
-            deleted_at=None,
-            data_center=destination_dc,
-            links=[],
-            username=user.username,
-        )
-        producer_task: Task[None] | None = None
-        latest_progress = Progress(
-            safe_name,
-            f"Copying from {source.data_center} to {destination_dc}",
-            expected_size,
-        )
-        latest_progress.download_active = True
-        latest_progress.download_total = expected_size
-
-        async def download_source() -> None:
-            """Append source chunks in order and flush each complete chunk for the uploader."""
-            downloaded = 0
-            index = 0
-            source_chunk_size = int(source_provider.MAX_SIZE)
-
-            async def download_source_part(part_index: int) -> bytes:
-                expected_part_size = min(
-                    source_chunk_size,
-                    max(0, expected_size - part_index * source_chunk_size),
-                )
-                return await source.download_part(part_index, source_provider, expected_part_size)
-
-            async with aiofiles.open(stage_path, "wb") as output:
-                async for chunk in ordered_parallel_downloads(
-                    range(len(source.links)),
-                    download_source_part,
-                    concurrency=source_provider.MAX_PARALLEL_DOWNLOADS,
-                    slot_key=source_provider.NAME,
-                ):
-                    index += 1
-                    metadata = await get_upload_job_metadata(job_id)
-                    if metadata is None or metadata.get("cancelled"):
-                        raise CancelledError()
-                    if not isinstance(chunk, (bytes, bytearray)):
-                        raise TypeError(f"{source.data_center} returned a non-byte chunk")
-                    if not chunk:
-                        continue
-                    await output.write(chunk)
-                    await output.flush()
-                    downloaded += len(chunk)
-                    if expected_size and downloaded > expected_size:
-                        raise IOError(
-                            f"Source provider returned more than the declared {expected_size} bytes"
-                        )
-                    write_log(
-                        "INFO", source_provider, "COPY DOWNLOAD", user.username,
-                        f"Downloaded source chunk {index}/{len(source.links)} "
-                        f"({downloaded}/{expected_size or 'unknown'} bytes) for file_id={fid}.",
-                    )
-            if expected_size and downloaded != expected_size:
-                raise IOError(f"Downloaded {downloaded} of {expected_size} expected bytes")
-
-        ticket = None
-        try:
-            ticket = await enqueue_ingestion_upload(safe_name, user.username)
-            async with ingestion_upload_slot(ticket):
-                producer_task = create_task(download_source())
-                async for value in file_upload(
-                    target_file,
-                    stage_path,
-                    upload_task=producer_task,
-                    track_download=True,
-                    download_total=expected_size,
-                    queue_slot_held=True,
-                    total_size=expected_size,
-                    download_from_path=True,
-                ):
-                    latest_progress = value
-                    if str(value.message or "").lower().startswith("upload complete of id="):
-                        value.download_active = False
-                        value.download_transfer = max(value.download_transfer, expected_size or value.total)
-                        value.download_total = expected_size or value.total
-                        await Redis.set(job_id, value)
-                        continue
-    
-                    # Both counters are updated by the shared upload_growing_file pipeline:
-                    # download_transfer follows bytes appended to staging, while transfer
-                    # follows bytes accepted by the destination provider.
-                    value.message = f"Copying from {source.data_center} to {destination_dc}"
-                    value.download_active = True
-                    await Redis.set(job_id, value)
-                    await update_upload_batch(
-                        batch_id,
-                        user.username,
-                        status="uploading",
-                        message=value.message,
-                        transfer=max(0, int(value.transfer or 0)),
-                        total=max(0, int(value.total or expected_size)),
-                        upload_transfer=max(0, int(value.transfer or 0)),
-                        upload_total=max(0, int(value.total or expected_size)),
-                        download_transfer=max(0, int(value.download_transfer or 0)),
-                        download_total=max(0, int(value.download_total or expected_size)),
-                        download_active=True,
-                    )
-    
-                if producer_task is not None:
-                    await producer_task
-                copied_size = max(0, int(target_file.size or expected_size or 0))
-
-            completed = Progress(safe_name, f"Upload Complete of id={target_file.id}", copied_size)
-            completed.transfer = copied_size
-            completed.total = copied_size
-            completed.download_transfer = copied_size
-            completed.download_total = copied_size
-            completed.download_active = False
-            await Redis.set(job_id, completed)
-            await update_upload_batch(
-                batch_id, user.username, status="completed", message="Copy completed",
-                completed_items=1, progress=100, transfer=copied_size, total=copied_size,
-                upload_transfer=copied_size, upload_total=copied_size,
-                download_transfer=copied_size, download_total=copied_size, download_active=False,
-                items=[dict(batch_items[0], status="completed", message="Copy completed",
-                            transfer=copied_size, total=copied_size, progress=100,
-                            upload_transfer=copied_size, upload_total=copied_size,
-                            download_transfer=copied_size, download_total=copied_size)],
-            )
-        except CancelledError:
-            cancelled = Progress(safe_name, "Upload cancelled", max(0, int(latest_progress.total or expected_size)))
-            cancelled.transfer = max(0, int(latest_progress.transfer or 0))
-            cancelled.total = max(0, int(latest_progress.total or expected_size))
-            cancelled.download_transfer = max(0, int(latest_progress.download_transfer or 0))
-            cancelled.download_total = max(0, int(latest_progress.download_total or expected_size))
-            cancelled.download_active = False
-            await Redis.set(job_id, cancelled)
-            await update_upload_batch(batch_id, user.username, status="cancelled", message="Copy cancelled")
-        except Exception as error:
-            detail = " ".join(sanitize_sensitive_urls(str(error)).split())[:400]
-            failed = Progress(safe_name, f"Upload failed: {detail or type(error).__name__}", max(0, int(latest_progress.total or 0)))
-            failed.transfer = max(0, int(latest_progress.transfer or 0))
-            failed.total = max(0, int(latest_progress.total or 0))
-            failed.download_transfer = max(0, int(latest_progress.download_transfer or 0))
-            failed.download_total = max(0, int(latest_progress.download_total or expected_size))
-            failed.download_active = False
-            await Redis.set(job_id, failed)
-            await update_upload_batch(batch_id, user.username, status="error", message=f"Copy failed: {detail}")
-        finally:
-            if ticket is not None and not ticket.claimed:
-                await cancel_ingestion_upload(ticket)
-            # Cancelling the tracked parent must stop the separate source producer too.
-            if producer_task is not None and not producer_task.done():
-                producer_task.cancel()
-                try:
-                    await producer_task
-                except CancelledError:
-                    pass
-            stage_path.unlink(missing_ok=True)
-            try:
-                stage_path.parent.rmdir()
-            except OSError:
-                pass
-
-    copy_task: Task[None] = create_task(run_copy())
-    track_upload_task(copy_task, job_id)
-    return JSONResponse({"mode": "transfer", "batch_id": batch_id, "job_id": job_id})
+    await copied.save()
+    return JSONResponse({"mode": "metadata", "file_id": copied.id, "name": copied.name})
 
 
 @router.post("/upload")
 async def upload_file(
-        data_center: str = Header(..., alias="X-Data-Center"),
         directory: str = Header(..., alias="X-Directory"),
         file_name: str = Header(..., alias="X-File-Name"),
         file_size: int = Header(0, alias="X-File-Size", ge=0),
@@ -343,7 +127,6 @@ async def upload_file(
 ) -> JSONResponse:
     """Create an upload job and store its initial metadata in Redis."""
 
-    data_center = perform_validation(data_center, "data_center")
     file_name = perform_validation(file_name, "file_name")
 
     if batch_id:
@@ -378,7 +161,6 @@ async def upload_file(
         size=0,
         modified_at=datetime.now(timezone.utc),
         links=[],
-        data_center=data_center,
         username=user.username
     )
     await Redis.set_json(
@@ -393,7 +175,6 @@ async def upload_file(
         name=file_name,
         kind="file",
         directory=str(directory_obj.path),
-        data_center=data_center,
         total=file_size,
         batch_id=batch_id,
     )
@@ -418,7 +199,7 @@ async def upload_file(
         Database,
         "UPLOAD JOB",
         user.username,
-        f"Registered browser upload job_id={job_id} name={file_name!r} data_center={data_center} "
+        f"Registered browser upload job_id={job_id} name={file_name!r} "
         f"directory={directory_obj.path} expected_bytes={file_size} batch_id={batch_id or '-'}",
     )
     if batch_id:
@@ -442,7 +223,6 @@ async def create_upload_batch(payload: dict[str, object] = Body(...), user: User
     name = str(payload.get("name") or "Upload task").strip()[:255]
     kind = str(payload.get("kind") or "file")
     directory = perform_validation(str(payload.get("directory") or "/home"), "directory")
-    data_center = perform_validation(str(payload.get("data_center") or "Discord"), "data_center")
     raw_items = payload.get("items")
 
     if kind not in {"file", "link"} or not isinstance(raw_items, list) or not raw_items or len(raw_items) > 2000:
@@ -464,7 +244,6 @@ async def create_upload_batch(payload: dict[str, object] = Body(...), user: User
             item_name = item.strip()
             item_size = 0
             item_directory = str(directory_obj.path)
-            item_data_center = data_center
 
         elif isinstance(item, dict):
             item_name = str(item.get("name") or "Upload item").strip()[:500]
@@ -477,10 +256,6 @@ async def create_upload_batch(payload: dict[str, object] = Body(...), user: User
             item_directory = perform_validation(
                 str(item.get("directory") or directory_obj.path),
                 "directory",
-            )
-            item_data_center = perform_validation(
-                str(item.get("data_center") or data_center),
-                "data_center",
             )
         else:
             raise HTTPException(status_code=422, detail="Invalid upload batch item")
@@ -499,7 +274,6 @@ async def create_upload_batch(payload: dict[str, object] = Body(...), user: User
             "name": item_name,
             "size": item_size,
             "directory": str(destination.path),
-            "data_center": item_data_center,
         })
 
     batch_id = str(uuid4())
@@ -509,7 +283,6 @@ async def create_upload_batch(payload: dict[str, object] = Body(...), user: User
         name=name,
         kind=kind,
         directory=str(directory_obj.path),
-        data_center=data_center,
         items=items,
     )
     return JSONResponse({"batch_id": batch_id, "status": "queued"})
@@ -557,7 +330,6 @@ async def append_upload_batch(
                 item_name = raw_item.strip()[:500]
                 item_size = 0
                 item_directory = str(metadata.get("directory") or "/home")
-                item_data_center = str(metadata.get("data_center") or "Discord")
             elif isinstance(raw_item, dict):
                 item_name = str(raw_item.get("name") or "Upload item").strip()[:500]
                 try:
@@ -567,10 +339,6 @@ async def append_upload_batch(
                 item_directory = perform_validation(
                     str(raw_item.get("directory") or metadata.get("directory") or "/home"),
                     "directory",
-                )
-                item_data_center = perform_validation(
-                    str(raw_item.get("data_center") or metadata.get("data_center") or "Discord"),
-                    "data_center",
                 )
             else:
                 raise HTTPException(status_code=422, detail="Invalid upload queue item")
@@ -711,7 +479,6 @@ async def patch_upload_batch(batch_id: str, payload: dict[str, object] = Body(..
                 "status": str(item.get("status") or "queued"),
                 "message": str(item.get("message") or "Queued")[:300],
                 **({"directory": perform_validation(str(item["directory"]), "directory")} if item.get("directory") else {}),
-                **({"data_center": perform_validation(str(item["data_center"]), "data_center")} if item.get("data_center") else {}),
                 **({"index": int(item["index"])} if "index" in item else {}),
                 **({"path": str(item["path"])[:1000]} if "path" in item else {}),
                 **({"torrent_link": str(item["torrent_link"])} if "torrent_link" in item else {}),
@@ -1854,7 +1621,6 @@ async def upload_link(
     raw_link: str = link.strip()
     storelimitless_token = _storelimitless_share_token(raw_link)
     initial_hostname: str = (urlsplit(raw_link).hostname or "").lower()
-    is_telegram_message_link: bool = initial_hostname in {"t.me", "www.t.me", "telegram.me", "www.telegram.me"}
     parsed_link: SplitResult = urlsplit(raw_link)
     is_magnet: bool = parsed_link.scheme.lower() == "magnet"
 
@@ -1892,12 +1658,11 @@ async def upload_link(
                 raise HTTPException(status_code=400, detail="Invalid selected HTTP directory file indexes") from error
             if not selected_http_files or min(selected_http_files) < 0:
                 raise HTTPException(status_code=400, detail="Select at least one valid directory file")
-        raw_name = "Telegram message" if is_telegram_message_link else (unquote(Path(parsed_link.path).name).strip() or (parsed_link.hostname or "Link import"))
+        raw_name = unquote(Path(parsed_link.path).name).strip() or (parsed_link.hostname or "Link import")
 
     link_name: str = raw_name.replace("\\", "/").rsplit("/", 1)[-1].strip()[:255] or "Link import"
     source_host: str = (parsed_link.hostname or "").lower().removeprefix("www.")
     is_youtube: bool = not is_magnet and (source_host == "youtu.be" or source_host == "youtube.com" or source_host.endswith(".youtube.com"))
-    data_center = perform_validation(data_center, "data_center")
 
     if batch_id:
         batch = await get_upload_batch_metadata(batch_id)
@@ -1949,257 +1714,45 @@ async def upload_link(
         if source_file is None or source_file.username != source_username:
             raise HTTPException(status_code=404, detail="The shared StoreLimitless file no longer exists")
 
-        # When both accounts use the same provider, a new recipient-owned row can
-        # safely reuse the original storage references without moving any file bytes.
-        if data_center == source_file.data_center:
-            copied_file = File(
-                directory_id=cast("int", directory_obj.id),
-                name=source_file.name,
-                type=source_file.type,
-                size=source_file.size,
-                modified_at=source_file.modified_at,
-                deleted_at=None,
-                data_center=source_file.data_center,
-                links=list(source_file.links),
-                username=user.username,
-            )
-            await copied_file.save()
-
-            job_id = str(uuid4())
-            progress = Progress(copied_file.name, f"StoreLimitless copy complete (file id={copied_file.id})", 0)
-            await Redis.set(job_id, progress)
-            await register_upload_job(
-                job_id,
-                username=user.username,
-                name=copied_file.name,
-                kind="link",
-                directory=str(directory_obj.path),
-                data_center=copied_file.data_center,
-                total=0,
-                batch_id=batch_id,
-            )
-            write_log(
-                "INFO",
-                Database,
-                "STORELIMITLESS COPY",
-                user.username,
-                f"Copied file metadata source_user={source_username!r} source_file_id={source_file_id} "
-                f"new_file_id={copied_file.id} name={copied_file.name!r} shared_parts={len(copied_file.links)} "
-                f"directory={directory_obj.path}",
-            )
-            return JSONResponse({
-                "job_id": job_id,
-                "import_type": "storelimitless-copy",
-                "file_id": copied_file.id,
-                "file_name": copied_file.name,
-                "file_size": copied_file.size,
-            })
-
-        # Different providers require a real transfer. Never expose the source
-        # account's provider message IDs as file links in the recipient's database.
-        source_provider = DataCenter(source_file.data_center)
-        destination_provider = DataCenter(data_center)
-        if source_provider is None or destination_provider is None:
-            raise HTTPException(status_code=422, detail="Unsupported source or destination data center")
-        if not source_file.links:
-            raise HTTPException(status_code=409, detail="The shared StoreLimitless file has no stored chunks to transfer")
-
-        expected_size = max(0, int(source_file.size or 0))
-        safe_name = Path(source_file.name).name
-        job_id = str(uuid4())
-        stage_path = TRANSFER_PATH / user.username / "shared-copies" / job_id / safe_name
-        stage_path.parent.mkdir(parents=True, exist_ok=True)
-        target_file = File(
+        copied_file = File(
             directory_id=cast("int", directory_obj.id),
-            name=safe_name,
+            name=source_file.name,
             type=source_file.type,
-            size=0,
-            modified_at=datetime.now(timezone.utc),
+            size=source_file.size,
+            modified_at=source_file.modified_at,
             deleted_at=None,
-            data_center=data_center,
-            links=[],
+            links=list(source_file.links),
             username=user.username,
         )
+        await copied_file.save()
 
-        initial_progress = Progress(
-            safe_name,
-            f"Copying shared file from {source_file.data_center} to {data_center}",
-            expected_size,
-        )
-        initial_progress.download_active = True
-        initial_progress.download_total = expected_size
-        await Redis.set(job_id, initial_progress)
+        job_id = str(uuid4())
+        progress = Progress(copied_file.name, f"StoreLimitless copy complete (file id={copied_file.id})", 0)
+        await Redis.set(job_id, progress)
         await register_upload_job(
             job_id,
             username=user.username,
-            name=safe_name,
+            name=copied_file.name,
             kind="link",
             directory=str(directory_obj.path),
-            data_center=data_center,
-            total=expected_size,
+            total=0,
             batch_id=batch_id,
         )
-
-        async def run_shared_file_transfer() -> None:
-            """Download source chunks and upload them to the recipient's selected provider."""
-            producer_task: Task[None] | None = None
-            latest_progress = initial_progress
-            ticket = None
-
-            async def download_source() -> None:
-                """Write source chunks in their original order as concurrent reads complete."""
-                downloaded = 0
-                source_chunk_size = int(source_provider.MAX_SIZE)
-
-                async def download_source_part(part_index: int) -> bytes:
-                    expected_part_size = min(
-                        source_chunk_size,
-                        max(0, expected_size - part_index * source_chunk_size),
-                    )
-                    return await source_file.download_part(
-                        part_index,
-                        source_provider,
-                        expected_part_size,
-                    )
-
-                async with aiofiles.open(stage_path, "wb") as output:
-                    async for chunk in ordered_parallel_downloads(
-                        range(len(source_file.links)),
-                        download_source_part,
-                        concurrency=source_provider.MAX_PARALLEL_DOWNLOADS,
-                        slot_key=source_provider.NAME,
-                    ):
-                        metadata = await get_upload_job_metadata(job_id)
-                        if metadata is None or metadata.get("cancelled"):
-                            raise CancelledError()
-                        if not isinstance(chunk, (bytes, bytearray)):
-                            raise TypeError(f"{source_file.data_center} returned a non-byte chunk")
-                        if not chunk:
-                            continue
-
-                        await output.write(chunk)
-                        await output.flush()
-                        downloaded += len(chunk)
-                        if expected_size and downloaded > expected_size:
-                            raise IOError(
-                                f"Source provider returned more than the declared {expected_size} bytes"
-                            )
-
-                        write_log(
-                            "INFO",
-                            source_provider,
-                            "STORELIMITLESS COPY DOWNLOAD",
-                            user.username,
-                            f"Downloaded source chunk ({downloaded}/{expected_size or 'unknown'} bytes) "
-                            f"for shared file_id={source_file_id}.",
-                        )
-
-                if expected_size and downloaded != expected_size:
-                    raise IOError(f"Downloaded {downloaded} of {expected_size} expected bytes")
-
-            try:
-                # Hold the existing ingestion FIFO slot for the duration of the
-                # upload, while allowing the producer to prefetch source chunks.
-                ticket = await enqueue_ingestion_upload(safe_name, user.username)
-                async with ingestion_upload_slot(ticket):
-                    producer_task = create_task(download_source())
-                    async for value in file_upload(
-                        target_file,
-                        stage_path,
-                        upload_task=producer_task,
-                        track_download=True,
-                        download_total=expected_size,
-                        queue_slot_held=True,
-                        total_size=expected_size,
-                        download_from_path=True,
-                    ):
-                        latest_progress = value
-                        if str(value.message or "").lower().startswith("upload complete of id="):
-                            value.download_active = False
-                            value.download_transfer = max(value.download_transfer, expected_size or value.total)
-                            value.download_total = expected_size or value.total
-                            await Redis.set(job_id, value)
-                            continue
-
-                        value.message = f"Copying shared file from {source_file.data_center} to {data_center}"
-                        value.download_active = True
-                        await Redis.set(job_id, value)
-
-                    if producer_task is not None:
-                        await producer_task
-
-            except CancelledError:
-                cancelled = Progress(
-                    safe_name,
-                    "Upload cancelled",
-                    max(0, int(latest_progress.total or expected_size)),
-                )
-                cancelled.transfer = max(0, int(latest_progress.transfer or 0))
-                cancelled.total = max(0, int(latest_progress.total or expected_size))
-                cancelled.download_transfer = max(0, int(latest_progress.download_transfer or 0))
-                cancelled.download_total = max(0, int(latest_progress.download_total or expected_size))
-                cancelled.download_active = False
-                await Redis.set(job_id, cancelled)
-
-            except Exception as error:
-                detail = " ".join(sanitize_sensitive_urls(str(error)).split())[:400]
-                failed = Progress(
-                    safe_name,
-                    f"Upload failed: {detail or type(error).__name__}",
-                    max(0, int(latest_progress.total or expected_size)),
-                )
-                failed.transfer = max(0, int(latest_progress.transfer or 0))
-                failed.total = max(0, int(latest_progress.total or expected_size))
-                failed.download_transfer = max(0, int(latest_progress.download_transfer or 0))
-                failed.download_total = max(0, int(latest_progress.download_total or expected_size))
-                failed.download_active = False
-                await Redis.set(job_id, failed)
-                write_log(
-                    "ERROR",
-                    destination_provider,
-                    "STORELIMITLESS COPY",
-                    user.username,
-                    f"Cross-provider public-share copy failed source_user={source_username!r} "
-                    f"source_file_id={source_file_id}: {detail or type(error).__name__}",
-                )
-
-            finally:
-                if ticket is not None and not ticket.claimed:
-                    await cancel_ingestion_upload(ticket)
-                if producer_task is not None:
-                    if not producer_task.done():
-                        producer_task.cancel()
-                    try:
-                        await producer_task
-                    except CancelledError:
-                        pass
-                    except Exception:
-                        # The transfer loop already records producer failures. Retrieving
-                        # the exception here also prevents an unobserved-task warning when
-                        # cancellation races with a completed failed download.
-                        pass
-                stage_path.unlink(missing_ok=True)
-                try:
-                    stage_path.parent.rmdir()
-                except OSError:
-                    pass
-
-        transfer_task: Task[None] = create_task(run_shared_file_transfer())
-        track_upload_task(transfer_task, job_id)
         write_log(
             "INFO",
             Database,
             "STORELIMITLESS COPY",
             user.username,
-            f"Started cross-provider public-share transfer source_user={source_username!r} "
-            f"source_file_id={source_file_id} source_data_center={source_file.data_center} "
-            f"destination_data_center={data_center} job_id={job_id} name={safe_name!r}.",
+            f"Copied file metadata source_user={source_username!r} source_file_id={source_file_id} "
+            f"new_file_id={copied_file.id} name={copied_file.name!r} "
+            f"shared_parts={len(copied_file.links)} directory={directory_obj.path}",
         )
         return JSONResponse({
             "job_id": job_id,
-            "import_type": "storelimitless-transfer",
-            "file_name": safe_name,
-            "file_size": expected_size,
+            "import_type": "storelimitless-copy",
+            "file_id": copied_file.id,
+            "file_name": copied_file.name,
+            "file_size": copied_file.size,
         })
 
     file: File = File(
@@ -2223,17 +1776,14 @@ async def upload_link(
         data_center=data_center,
         batch_id=batch_id,
     )
-    import_kind: str = (
-        "torrent" if is_magnet else "telegram-message" if is_telegram_message_link
-        else "youtube" if is_youtube else "http-link"
-    )
+    import_kind: str = "torrent" if is_magnet else "youtube" if is_youtube else "http-link"
     write_log(
         "INFO",
         Database,
         "UPLOAD JOB",
         user.username,
         f"Registered link import job_id={job_id} kind={import_kind} source_host={source_host or 'unknown'} "
-        f"name={link_name!r} data_center={data_center} directory={directory_obj.path} "
+        f"name={link_name!r} directory={directory_obj.path} "
         f"batch_id={batch_id or '-'}",
     )
 
@@ -2265,55 +1815,6 @@ async def upload_link(
 
         try:
             download_link: str = link
-
-            if is_telegram_message_link:
-                # Telegram processing happens inside this persistent job so the API request
-                # can return immediately while the bot works. Never pass the original
-                # Telegram message URL to the normal downloader.
-                write_log("INFO", Database, "TELEGRAM IMPORT", user.username, f"Resolving message link job_id={job_id}")
-                await Redis.set(job_id, Progress(file.name, "Processing Telegram message", 0))
-
-                if batch_id:
-                    await update_upload_batch(batch_id, user.username, message="Processing Telegram message")
-
-                download_link, source_name = await resolve_telegram_message_link(link)
-                resolved_name: str = source_name.replace("\\", "/").rsplit("/", 1)[-1].strip()[:255] or "Telegram download"
-                write_log(
-                    "INFO",
-                    Database,
-                    "TELEGRAM IMPORT",
-                    user.username,
-                    f"Resolved message link job_id={job_id} filename={resolved_name!r} download_url_received={bool(download_link)}",
-                )
-                file.name = resolved_name
-                file.type = get_file_mime_type(file.name)
-                await Redis.set(job_id, Progress(file.name, "Starting download", 0))
-
-                latest_metadata = await get_upload_job_metadata(job_id)
-
-                if latest_metadata is not None and latest_metadata.get("username") == user.username:
-                    latest_metadata["name"] = file.name
-                    await Redis.set_json(upload_job_key(job_id), latest_metadata)
-
-                if batch_id:
-                    latest_batch = await get_upload_batch_metadata(batch_id)
-
-                    if latest_batch and latest_batch.get("username") == user.username:
-                        batch_updates: dict[str, object] = {"current_name": file.name, "message": "Downloading file"}
-                        batch_items: object = latest_batch.get("items")
-
-                        if isinstance(batch_items, list):
-                            normalized_items: list[dict[str, object]] = [
-                                dict(item) if isinstance(item, dict) else {"name": str(item)}
-                                for item in batch_items
-                            ]
-                            item_index: int = int(latest_batch.get("current_index") or 0)
-
-                            if 0 <= item_index < len(normalized_items):
-                                normalized_items[item_index]["name"] = file.name
-                                batch_updates["items"] = normalized_items
-
-                        await update_upload_batch(batch_id, user.username, **batch_updates)
 
             latest_metadata = await get_upload_job_metadata(job_id)
 
@@ -2378,25 +1879,6 @@ async def upload_link(
                             if batch_updates:
                                 await update_upload_batch(batch_id, user.username, **batch_updates)
 
-                    if is_telegram_message_link and batch_id:
-                        stage_message: str = str(progress.message or "").strip().casefold()
-                        display_stage: str | None = None
-
-                        if stage_message in {"downloading and uploading file", "downloading file"}:
-                            display_stage = "Downloading file"
-                        elif stage_message.startswith("upload complete of id="):
-                            display_stage = "Finalizing upload"
-
-                        if display_stage:
-                            latest_batch = await get_upload_batch_metadata(batch_id)
-
-                            if (
-                                    latest_batch
-                                    and latest_batch.get("username") == user.username
-                                    and str(latest_batch.get("message") or "") != display_stage
-                            ):
-                                await update_upload_batch(batch_id, user.username, message=display_stage)
-
                     await Redis.set(job_id, progress)
 
             # The storage worker, not the browser's polling loop, owns successful completion.
@@ -2440,7 +1922,7 @@ async def upload_link(
             except Exception as status_error:
                 write_log(
                     "ERROR",
-                    cast("type[DataCenter]", DataCenter(file.data_center)),
+                    Database,
                     "UPLOAD",
                     file.username,
                     f"Could not persist failed upload job {job_id} ({type(status_error).__name__})"

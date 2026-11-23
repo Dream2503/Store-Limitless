@@ -76,6 +76,29 @@ changes that touch that file.
 - Android 14+ uses a User-Initiated Data Transfer Job while earlier versions
   use a foreground `dataSync` service for transfers.
 
+## Native Android video playback
+
+Video previews on Android are handed off from the React/WebView interface to
+a dedicated native AndroidX Media3 (ExoPlayer) screen. The player reads the
+original signed StoreLimitless stream URL progressively. It does not download
+the complete file first and does not create separate audio, video, or subtitle
+files.
+
+Media3's progressive extractor demuxes the original container while bytes are
+being received. The native player exposes separate audio and embedded subtitle
+track selectors, uses Android's platform decoders where available, and renders
+supported subtitle tracks in the native video surface. The initial buffer
+threshold is 2.5 seconds, the rebuffer threshold is 6 seconds, and the
+configured buffer window is 15–90 seconds.
+
+The stream endpoint already supports HTTP byte ranges, so Media3 can request
+metadata and seek ranges without the browser MediaSource implementation.
+Track/codec support still depends on the container, Media3 extractor support,
+and the Android device's decoders. In particular, complex ASS styling and
+bitmap subtitle variants should be validated against real files and devices.
+The desktop website continues to use its existing browser player; this change
+does not alter desktop playback.
+
 ## Features not yet native on Android
 
 The standalone app runs its own local API, but not every desktop-only optional

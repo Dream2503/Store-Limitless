@@ -19,8 +19,8 @@ android {
         applicationId = "com.storelimitless.mobile"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.3.0"
+        versionCode = 3
+        versionName = "0.3.1"
 
         ndk {
             // ARM64 is the first supported device target. x86_64 is retained

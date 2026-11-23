@@ -77,12 +77,15 @@ class MainActivity : Activity() {
     }
 
     private fun configureWebView() {
-        val webViewPackage = WebView.getCurrentWebViewPackage()
+        val webViewVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WebView.getCurrentWebViewPackage()?.versionName ?: "unknown"
+        } else {
+            "pre-26"
+        }
         Log.i(
             TAG,
             "Android media runtime SDK=${Build.VERSION.SDK_INT} " +
-                "device=${Build.MANUFACTURER} ${Build.MODEL} " +
-                "WebView=${webViewPackage?.versionName ?: "unknown"}"
+                "device=${Build.MANUFACTURER} ${Build.MODEL} WebView=$webViewVersion"
         )
 
         webView.settings.apply {

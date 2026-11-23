@@ -6,6 +6,67 @@ import {API_URL} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 
+/**
+ * Keep video filenames on one line and scroll them like a station ticker only
+ * when the available toolbar width is too small to show the whole name.
+ */
+function VideoTitleMarquee({name}) {
+    const viewportRef = useRef(null);
+    const textRef = useRef(null);
+    const [overflow, setOverflow] = useState(false);
+    const [duration, setDuration] = useState(12);
+
+    useEffect(() => {
+        const viewport = viewportRef.current;
+        const text = textRef.current;
+        if (!viewport || !text) return undefined;
+
+        const measure = () => {
+            const viewportWidth = viewport.clientWidth;
+            const textWidth = text.scrollWidth;
+            const needsMarquee = viewportWidth > 0 && textWidth > viewportWidth + 1;
+
+            setOverflow((current) => current === needsMarquee ? current : needsMarquee);
+            if (needsMarquee) {
+                // Keep a comfortable, readable ticker speed even for very long names.
+                setDuration(Math.max(9, Math.min(42, textWidth / 38)));
+            }
+        };
+
+        measure();
+        const resizeObserver = typeof ResizeObserver !== "undefined"
+            ? new ResizeObserver(measure)
+            : null;
+        resizeObserver?.observe(viewport);
+        resizeObserver?.observe(text);
+        window.addEventListener("resize", measure);
+        const frame = window.requestAnimationFrame(measure);
+
+        return () => {
+            resizeObserver?.disconnect();
+            window.removeEventListener("resize", measure);
+            window.cancelAnimationFrame(frame);
+        };
+    }, [name]);
+
+    return (
+        <div
+            ref={viewportRef}
+            className="view-file-title-viewport min-w-0 flex-1"
+            title={name}
+            aria-label={name}
+        >
+            <div
+                className={`view-file-title-track${overflow ? " is-scrolling" : ""}`}
+                style={overflow ? {"--view-file-title-duration": `${duration}s`} : undefined}
+            >
+                <span ref={textRef} className="view-file-title-text">{name}</span>
+                {overflow && <span className="view-file-title-text" aria-hidden="true">{name}</span>}
+            </div>
+        </div>
+    );
+}
+
 async function copyTextToClipboard(value) {
     try {
         if (navigator.clipboard?.writeText) {
@@ -1332,7 +1393,9 @@ export default function ViewFile({active = true} = {}) {
                 <span className="material-symbols-outlined text-[19px]"
                       aria-hidden="true">{kind === "pdf" ? "picture_as_pdf" : kind === "image" ? "image" : kind === "text" ? "code" : kind === "markdown" ? "article" : kind === "audio" ? "audio_file" : "movie"}</span>
             </div>
-            <h1 className="min-w-0 flex-1 whitespace-normal break-words text-sm font-medium leading-5 [overflow-wrap:anywhere] lg:truncate" title={name}>{name}</h1>
+            {kind === "video"
+                ? <VideoTitleMarquee name={name}/>
+                : <h1 className="min-w-0 flex-1 truncate whitespace-nowrap text-sm font-medium leading-5" title={name}>{name}</h1>}
 
             {canNavigateFiles && <div role="group" aria-label="Folder file navigation" className="flex shrink-0 items-center gap-1 rounded-lg border border-[#344239] bg-[#111813] px-1">
                 <button

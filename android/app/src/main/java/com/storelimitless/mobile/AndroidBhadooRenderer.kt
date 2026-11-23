@@ -342,7 +342,7 @@ internal class AndroidBhadooRenderer {
                     while (true) {
                         const wrapped = jq(list);
                         const nextToken = wrapped.data('nextPageToken');
-                        if (nextToken === null || typeof nextToken === 'undefined') break;
+                        if (nextToken === null || typeof nextToken === 'undefined' || nextToken === '') break;
                         if (renderedPages >= 200) {
                             throw new Error('The directory contains more than 200 rendered listing pages.');
                         }

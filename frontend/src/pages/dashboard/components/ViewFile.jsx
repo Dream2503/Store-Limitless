@@ -1307,6 +1307,24 @@ export default function ViewFile({active = true} = {}) {
     const privateFile = privateFileMetadata?.routeId === String(fileId) ? privateFileMetadata : null;
     const name = searchParams.get("name") || publicFile?.name || privateFile?.name || "Untitled";
     const kind = searchParams.get("kind") || getFileKind(publicFile?.name || privateFile?.name || name);
+    const isNativeAndroidVideo = kind === "video"
+        && typeof window.AndroidTransfers?.openNativeVideo === "function";
+
+    // Let the Android TextureView behind the WebView show through the video
+    // player. Restore the original document backgrounds when the viewer closes
+    // or the user navigates to a non-video preview.
+    useEffect(() => {
+        if (!active || !isNativeAndroidVideo) return undefined;
+        const previousBodyBackground = document.body.style.backgroundColor;
+        const previousRootBackground = document.documentElement.style.backgroundColor;
+        document.body.style.backgroundColor = "transparent";
+        document.documentElement.style.backgroundColor = "transparent";
+        return () => {
+            document.body.style.backgroundColor = previousBodyBackground;
+            document.documentElement.style.backgroundColor = previousRootBackground;
+        };
+    }, [active, isNativeAndroidVideo]);
+
     useEffect(() => {
         if (publicToken || !fileId) {
             setPrivateFilePending(false);

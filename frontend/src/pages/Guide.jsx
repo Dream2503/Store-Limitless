@@ -105,7 +105,7 @@ const guideContent = {
             },
             {
                 title: "Pause, resume, and cancel",
-                text: "Use the tray controls when they are available for a task to pause or resume it, or cancel work that should not continue. Cancelling a batch stops active work where possible and marks queued siblings as cancelled. A cancelled browser upload is not saved as a successful partial file.",
+                text: "Pause and resume controls are available for browser-file upload tasks while they are uploading or paused. Use cancel for work that should not continue; cancelling a batch stops active work where possible and marks queued siblings as cancelled. A cancelled browser upload is not saved as a successful partial file.",
             },
             {
                 title: "Clean up completed history",
@@ -338,8 +338,8 @@ export default function Guide() {
                     <div className="inline-flex items-center gap-2 rounded-full border border-[#3ecf8e]/20 bg-[#3ecf8e]/[0.07] px-3 py-1.5 text-xs font-medium text-[#95e6bd]">
                         <span className="h-1.5 w-1.5 rounded-full bg-[#3ecf8e] shadow-[0_0_12px_rgba(62,207,142,0.8)]"/>StoreLimitless user manual
                     </div>
-                    <h1 className="mt-5 text-3xl font-semibold leading-tight tracking-[-0.05em] text-white sm:text-5xl">{article ? article.title : "Understand what you can do."}</h1>
-                    <p className="mt-4 max-w-2xl text-sm leading-7 text-[#9aa79f] sm:text-base">{article ? article.intro : "A practical guide to the workspace, transfers, sharing, clipboard, previews, and account boundaries. No hidden feature bingo, just how the app works."}</p>
+                    <h1 className="mt-5 text-3xl font-semibold leading-tight tracking-[-0.05em] text-white sm:text-5xl">StoreLimitless user guide</h1>
+                    <p className="mt-4 max-w-2xl text-sm leading-7 text-[#9aa79f] sm:text-base">A practical manual for the workspace, transfers, sharing, clipboard, previews, and account boundaries. Choose a chapter below to see how each workflow works.</p>
                     <div className="mt-5 flex flex-wrap items-center gap-3 text-xs text-[#7f8d84]">
                         <Link to="/" className="inline-flex items-center gap-1.5 hover:text-white"><span className="material-symbols-outlined text-[15px]" aria-hidden="true">arrow_back</span>Back to home</Link>
                         <span className="text-[#405047]">/</span><span className="text-[#3ecf8e]">{article ? chapters.find((chapter) => chapter.slug === topic)?.title : "Guide overview"}</span>

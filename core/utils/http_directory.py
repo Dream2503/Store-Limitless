@@ -543,6 +543,7 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
             page.set_default_timeout(45000)
             page.set_default_navigation_timeout(60000)
 
+        try:
             while pending:
                 directory_url, parent_parts = pending.pop(0)
                 page_key = urlunsplit((
@@ -718,7 +719,7 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
 
             if not entries:
                 raise ValueError(
-                    "Chromium rendered the Bhadoo page, but its file list contained no downloadable rows. "
+                    "The browser rendered the Bhadoo page, but its file list contained no downloadable rows. "
                     "The source may require authentication or use an unsupported listing layout."
                 )
 

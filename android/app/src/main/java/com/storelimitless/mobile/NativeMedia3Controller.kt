@@ -465,6 +465,7 @@ internal class NativeMedia3Controller(
             .put("playing", current.isPlaying)
             .put("buffering", current.playbackState == Player.STATE_BUFFERING)
             .put("ended", current.playbackState == Player.STATE_ENDED)
+            .put("fullscreen", isFullscreen)
             .put("volume", baseVolume)
             .put("muted", muted)
             .put("playbackRate", current.playbackParameters.speed)
@@ -502,6 +503,8 @@ internal class NativeMedia3Controller(
             savedOrientation?.let { activity.requestedOrientation = it }
             savedOrientation = null
         }
+        player?.let { dispatchEvent(EVENT_STATE, buildState(it)) }
+            ?: dispatchEvent(EVENT_STATE, JSONObject().put("fullscreen", isFullscreen).toString())
     }
 
     private fun dispatchEvent(name: String, payload: String) {

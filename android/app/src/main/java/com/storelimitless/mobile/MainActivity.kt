@@ -20,6 +20,8 @@ import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
+import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -64,6 +66,9 @@ class MainActivity : Activity() {
         createContentRoot()
 
         webView = WebView(this)
+        // Keep the WebView compositor on the hardware path. HTML5 video frames
+        // are rendered through Android's platform media surface/codec pipeline.
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         configureWebView()
 
         startLocalBackend()
@@ -80,6 +85,10 @@ class MainActivity : Activity() {
             // SAF content:// grants are required for the Android document picker.
             allowContentAccess = true
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            // Video play requests are still initiated by the player's user
+            // controls, but do not block WebView's media pipeline on a second
+            // device-specific gesture policy.
+            mediaPlaybackRequiresUserGesture = false
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
         }
@@ -88,6 +97,18 @@ class MainActivity : Activity() {
         webView.addJavascriptInterface(NativeAuthBridge(), "AndroidAuth")
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                val text = message.message()
+                if (
+                    text.contains("media", ignoreCase = true) ||
+                    text.contains("video", ignoreCase = true) ||
+                    text.contains("decode", ignoreCase = true)
+                ) {
+                    Log.w(TAG, "WebView console ${message.messageLevel()} at ${message.sourceId()}:${message.lineNumber()}: $text")
+                }
+                return true
+            }
+
             override fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
                 if (fullscreenCustomView != null) {
                     callback.onCustomViewHidden()
@@ -186,6 +207,34 @@ class MainActivity : Activity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: android.webkit.WebResourceError
+            ) {
+                if (request.url.path?.contains("/public/stream/") == true) {
+                    Log.e(
+                        TAG,
+                        "Video stream network error code=${error.errorCode} " +
+                            "description=${error.description} url=${request.url.path}"
+                    )
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                response: android.webkit.WebResourceResponse
+            ) {
+                if (request.url.path?.contains("/public/stream/") == true) {
+                    Log.e(
+                        TAG,
+                        "Video stream HTTP error status=${response.statusCode} " +
+                            "reason=${response.reasonPhrase} url=${request.url.path}"
+                    )
+                }
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest
@@ -705,6 +754,33 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun downloadZip(fileIdsJson: String, folderIdsJson: String, filename: String, accessToken: String) {
             startNativeZipDownload(fileIdsJson, folderIdsJson, filename, accessToken)
+        }
+
+        @JavascriptInterface
+        fun openVideoExternally(streamUrl: String) {
+            val uri = runCatching { Uri.parse(streamUrl) }.getOrNull()
+            if (
+                uri == null ||
+                uri.scheme != "http" ||
+                uri.host !in setOf("127.0.0.1", "localhost") ||
+                !uri.path.orEmpty().startsWith("/public/stream/")
+            ) {
+                runOnUiThread { showMessage("This video link cannot be opened outside StoreLimitless.") }
+                return
+            }
+
+            runOnUiThread {
+                try {
+                    val openIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "video/*")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(openIntent, "Open video with"))
+                } catch (error: Exception) {
+                    Log.e(TAG, "No external video player could open the stream", error)
+                    showMessage("No compatible video player was found. Install a player such as VLC and try again.")
+                }
+            }
         }
 
         @JavascriptInterface

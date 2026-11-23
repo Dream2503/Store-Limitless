@@ -1,7 +1,7 @@
 # StoreLimitless
 
 StoreLimitless is a self-hosted personal cloud-storage application. It combines a React/Vite web interface, a Python/FastAPI service layer, PostgreSQL
-metadata, Redis-backed coordination, and Discord/Telegram as remote storage providers. It supports multi-file and nested-folder uploads, one-source-at-a-time remote imports, torrent file selection, resumable downloads, seekable HTTP
+metadata, Redis-backed coordination, and Discord as the sole remote storage backend. It supports multi-file and nested-folder uploads, one-source-at-a-time remote imports, torrent file selection, resumable downloads, seekable HTTP
 streaming, on-the-fly multi-file ZIP downloads, file previews, folder/trash management, keyboard and touch workflows, a Redis-backed **Upload tray**, native browser downloads, custom video controls, and an FTP-compatible virtual
 filesystem. A separate Next.js service under `backend/storelimitlessbackend/` supplies the stable Vercel API proxy used by
 `CLOUD` mode.
@@ -56,24 +56,19 @@ The current published release is **StoreLimitless Server v0.1.0**. Download the 
 
 - **LOCAL** bundles the built web frontend with the Python server. Use it when the same executable should serve the dashboard and API.
 - **CLOUD** omits the frontend bundle, uses the hosted [StoreLimitless website](https://storelimitless.vercel.app), and exposes the API through the configured Cloudflare tunnel/Upstash proxy flow. It still requires valid service credentials and configuration.
-- Both modes require the external services and provider setup described below. A packaged executable does not automatically configure PostgreSQL, Redis, Discord/Telegram credentials, firewall rules, or a secure public deployment.
+- Both modes require the external services and Discord storage setup described below. A packaged executable does not automatically configure PostgreSQL, Redis, Discord credentials, firewall rules, or a secure public deployment.
 
 See the [v0.1.0 release page](https://github.com/Dream2503/Store-Limitless/releases/tag/v0.1.0) for all assets and the release summary.
 
 ## What it does
 
 StoreLimitless is a metadata-driven storage system. It does not treat the application machine's filesystem as the permanent home of users' cloud
-files. Instead, PostgreSQL records each user's folders and file metadata, while file bytes are divided into parts and stored through a configured
-provider.
+files. Instead, PostgreSQL records each user's folders and file metadata, while file bytes are divided into parts and stored as Discord attachments.
 
-The current code defines two storage providers:
-
-- **Discord**: stores file parts as attachments/messages in a configured dump channel.
-- **Telegram**: stores file parts as documents in a configured Telegram destination.
-
-A file record keeps the provider name, byte size, MIME type, logical directory, modification time, and an ordered JSONB list of two-element chunk-link
-pairs: `[provider message reference, nullable direct CDN URL]`. The message reference is the durable fallback; Discord CDN URLs are filled in lazily
-after the first successful read. The original file can be reconstructed by downloading those parts in order.
+Discord is the sole storage backend. It stores file parts as attachments in a configured dump channel. PostgreSQL records the byte size, MIME type,
+logical directory, modification time, and an ordered JSONB list of two-element chunk-link pairs: `[message reference, nullable direct CDN URL]`.
+The message reference is the durable fallback; CDN URLs are refreshed when they expire. The original file is reconstructed by downloading those parts
+in order.
 
 The application provides these user-facing capabilities:
 
@@ -87,7 +82,7 @@ The application provides these user-facing capabilities:
 - Upload multiple local files from the browser, including folders with nested directories. Dropped/selected folder paths are recreated under the
   chosen destination.
 - Submit multiple local files or complete folder trees as one upload task. Remote-link import is deliberately one source per task: use one direct
-  HTTP(S) file or directory-index URL, Google Drive, YouTube, magnet, or supported Telegram message URL at a time. Browser-file batches appear in the tray as queued immediately
+  HTTP(S) file or directory-index URL, Google Drive, YouTube, or magnet at a time. Browser-file batches appear in the tray as queued immediately
   and run sequentially; chunks within the current browser file may transfer concurrently.
 - After the server registers the task, the upload dialog closes automatically. The task and its per-item statuses remain in the dashboard tray after
   completion, failure, or cancellation until the user removes that task.
@@ -98,7 +93,7 @@ The application provides these user-facing capabilities:
 - Remove completed/failed upload tasks individually and clear upload history. Active uploads/imports can be cancelled from the tray.
 - Apply optimistic UI updates for single and bulk deletes and item moves, then reconcile with the backend in the background. If a mutation fails, the
   tree is refreshed and an error is shown.
-- Import a single remote source per task, including direct HTTP(S) files or public directory indexes, Google Drive files or public folders, YouTube, magnet torrents, and supported Telegram file-message links.
+- Import a single remote source per task, including direct HTTP(S) files or public directory indexes, Google Drive files or public folders, YouTube, magnet torrents, .
 - Download direct HTTP(S) file URLs, recursively import supported HTTP directory indexes, import Google Drive files, process YouTube URLs, and select individual files from magnet torrents.
 - Show YouTube processing stages in the upload tray: downloading video, downloading audio, merging audio/video, and uploading to the selected storage
   provider.
@@ -113,7 +108,7 @@ The application provides these user-facing capabilities:
 - Use keyboard shortcuts on the upload page to return to the dashboard or trigger the upload/import action.
 - Rename and move files and folders, including bulk move operations. The move dialog supports browsing destinations and toggling an already-selected
   destination off.
-- Inspect file/folder details such as location, path, type, size, storage provider, timestamps, status, and record ID when those values are available.
+- Inspect file/folder details such as location, path, type, size, storage backend, timestamps, status, and record ID when those values are available.
 - Move files/folders to trash, restore them, or permanently delete trash items.
 - Create signed links for streaming or downloading a file.
 - Open video files through the original byte-range stream, with a copy-stream-URL action for VLC. Browser playback is limited by supported codecs. Audio uses the browser's audio player; PDFs use the built-in viewer; Markdown uses a safe rendered subset; and common source/config/text extensions display as plain text.
@@ -172,14 +167,14 @@ through the stable API proxy. The proxy does not provide file storage and does n
 
 ### Responsibility boundaries
 
-- **`frontend/`** renders the user interface and makes HTTP requests. The browser does not communicate directly with Discord or Telegram.
+- **`frontend/`** renders the user interface and makes HTTP requests. The browser does not communicate directly with Discord.
 - **`backend/server/`** is the application's internal HTTP service. It handles account authentication, folder/file operations, upload sessions,
   public-link validation, and streaming responses.
 - **`backend/database/`** owns the PostgreSQL connection, database models, Redis integration, and database export utility.
-- **`core/`** coordinates service startup, storage provider selection, transfer routines, supported link downloads, progress reporting, and byte-range
+- **`core/`** coordinates service startup, storage backend selection, transfer routines, supported link downloads, progress reporting, and byte-range
   reads.
 - **`backend/ftp/`** exposes the same metadata and transfer functionality through a virtual FTP filesystem instead of a real host directory.
-- **Discord and Telegram** hold file bytes. PostgreSQL stores the metadata needed to find, order, and reconstruct those bytes.
+- **Discord** hold file bytes. PostgreSQL stores the metadata needed to find, order, and reconstruct those bytes.
 - **Redis** is used for cached models, upload progress/session state, and the account-scoped upload-job registry. The registry indexes jobs by the
   authenticated username so the tray can be reconstructed on another device connected to the same backend and Redis instance.
 
@@ -249,13 +244,13 @@ generated caches, virtual environments, and dependency folders are deliberately 
 │   └── utils/
 │       ├── __init__.py
 │       ├── binaries.py               # Redis, FFmpeg, and Cloudflare helpers
-│       ├── discord_.py               # Discord storage provider
+│       ├── discord_.py               # Discord storage backend
 │       ├── download_.py              # Public remote-link download dispatcher
 │       ├── download_utils.py         # Google Drive, YouTube, and libtorrent helpers
 │       ├── http_directory.py         # Recursive public HTTP directory-index importer
 │       ├── env.py                    # Credentials/configuration constants
 │       ├── progress.py               # Progress tracking and part uploader
-│       ├── telegram_.py              # Telegram storage provider
+│       ├── telegram_.py              # Telegram storage backend
 │       └── telegram_link.py          # Telegram message-link resolver and user-session login
 ├── data/
 │   ├── logs.lock                     # Runtime log-file lock
@@ -335,7 +330,7 @@ cleaned after a successful build.
 
 ### 1. Metadata versus file bytes
 
-PostgreSQL tracks the logical file tree and records the remote part links for each file. Discord or Telegram stores the actual bytes. A file is usable
+PostgreSQL tracks the logical file tree and records the remote part links for each file. Discord stores the actual bytes. A file is usable
 only when its database metadata and all expected remote parts agree.
 
 This separation means:
@@ -344,10 +339,10 @@ This separation means:
 - A file's `links` order is significant. Each JSONB entry is `[message_reference, cdn_url_or_null]`, and its position represents the part order used
   during reconstruction. The message reference is durable; a Discord CDN URL is an optional fast path that is refreshed from the message when expired.
 - Losing the metadata database can make remote attachments difficult to associate with users and filenames, even if the remote messages still exist.
-- Backing up the database is therefore as important as keeping the storage provider content.
+- Backing up the database is therefore as important as keeping the storage backend content.
 
 Permanent deletion deserves special attention: the current `File.delete()` model method removes the PostgreSQL row and its Redis cache entry. The
-supplied implementation does not show a matching deletion of the underlying Discord/Telegram attachments, so do not assume that permanently deleting a
+supplied implementation does not show a matching deletion of the underlying Discord attachments, so do not assume that permanently deleting a
 database record also deletes the provider-side bytes. If provider cleanup is required, add and test it explicitly, including failure handling for
 partial deletion.
 
@@ -361,15 +356,13 @@ authenticated user's `Directory` and `File` records.
 
 ### 3. Storage providers and part size
 
-`core.data_center.DataCenter` maps a provider name to its implementation. The configured providers in this source are `Discord` and `Telegram`. A
-file's `data_center` field chooses which implementation is used for upload and download.
+``core.utils.discord_.Discord` is the sole storage implementation. Upload and download operations use it directly; file metadata does not contain a
+storage-provider selector.
 
-The current source defines a maximum part size of **10 MiB** (`10 * 1024 * 1024`) for the configured providers. Each provider also exposes its own
-`MAX_PARALLEL_UPLOADS` limit, which bounds simultaneous part uploads independently: the current classes set Discord to **2** and Telegram to **8**.
-The `links` JSONB array should contain one two-element pair for each stored part. The first element is the provider message reference; the second is a
-nullable CDN URL. The database migration preserves existing message references and initializes every CDN URL to `null`. The streaming code verifies
-the part count against the recorded file size. If you intend a different concurrency policy, change the provider class value in
-`core/utils/discord_.py` or `core/utils/telegram_.py` and update this reference accordingly.
+The current source uses a maximum part size of **10 MiB** (`10 * 1024 * 1024`). Discord's `MAX_PARALLEL_UPLOADS` controls simultaneous part uploads.
+The `links` JSONB array contains one two-element pair for each stored part: the Discord message reference and a nullable CDN URL. The migration
+preserves existing message references and initializes CDN URLs to `null`. The streaming code verifies the part count against the recorded file size.
+Change the concurrency setting in `core/utils/discord_.py` if you need a different upload policy.
 
 ### 4. Cache and transfer files are disposable
 
@@ -396,7 +389,6 @@ At a high level, startup then does the following:
 1. Starts a local Redis process if a Redis server is not already responding on `127.0.0.1:6379`.
 2. Initializes the asynchronous Redis client and verifies connectivity.
 3. Reinitializes the disposable cached-part directory.
-4. Starts the Telegram client.
 5. Creates the FastAPI server on port `8000`.
 6. Starts the website on port `5173`. In source/development mode it launches Vite; in a frozen/packaged build it uses the bundled frontend server.
 7. Starts the Discord client in a separate thread.
@@ -419,7 +411,7 @@ The current prompt is a service-control prompt, not a general file-management sh
 
 ### Shutdown
 
-The lifecycle code requests HTTP-server shutdown with a short graceful timeout, closes FTP, shuts down the Discord and Telegram clients, closes Redis,
+The lifecycle code requests HTTP-server shutdown with a short graceful timeout, closes FTP, shuts down the Discord clients, closes Redis,
 and stops processes launched for Redis/Vite/Cloudflare. All contents under the transfer directory, including staging folders and cached chunks, are moved
 out of the active directory and deleted by a detached cleanup process so large temporary downloads do not hold up restart. The transfer directory itself is
 recreated as needed; do not rely on files or cached chunks under `TRANSFER_PATH` (normally `data/transfer/` in source mode) surviving a shutdown.
@@ -437,10 +429,10 @@ transfer layer.
 1. The frontend first registers the complete selection as a single batch through `POST /auth/upload-batches`. The batch stores every selected relative
    path/link and its initial `queued` status in Redis before any transfer starts.
 2. The frontend processes the batch sequentially. For each local file it requests a child job using `POST /auth/upload`, passing the batch ID in
-   `X-Upload-Batch-Id` along with the selected data center, destination directory, file name, and size.
-3. The backend validates the requested provider, file name, target directory, batch ownership, and batch status. A child job ID is created. The
-   backend stores the child's owner, display name, destination directory, provider, type, batch ID, and progress metadata in Redis, adds the job to
-   the per-user index, and associates it with the parent batch. Pending file/session data also uses a time-to-live.
+   `X-Upload-Batch-Id` along with the destination directory, file name, and size.
+3. The backend validates the file name, target directory, batch ownership, and batch status. A child job ID is created. The backend stores the child's
+   owner, display name, destination directory, type, batch ID, and progress metadata in Redis, adds the job to the per-user index, and associates it
+   with the parent batch. Pending file/session data also uses a time-to-live.
 4. Before each file transfer, the browser discovers the latest registered Cloudflare Quick Tunnel URL through the uncached
    `GET /api/current-upstream` endpoint on the stable API proxy. Local and custom API configurations keep using their configured API URL.
 5. The frontend divides each local file into **8 MiB chunks**, sends up to **8 chunks concurrently**, and allows up to **3 total attempts** for each
@@ -454,7 +446,7 @@ transfer layer.
    and tracks the contiguous byte count from offset zero.
 7. A producer task waits for incoming bytes while the upload worker passes the growing temporary file through the core upload pipeline. The transfer
    can therefore begin before the complete browser file has finished arriving.
-8. The transfer layer splits the file into provider-sized parts, uploads those parts, and collects their remote links. Browser-file metadata is saved
+8. The transfer layer splits the file into 10 MiB parts, uploads them to Discord, and collects their message/CDN references. Browser-file metadata is saved
    only after the complete transfer succeeds and the worker acquires the same finalization lock used by cancellation.
 9. The frontend waits for the active item to reach a terminal state through the same batch snapshot; it does not issue a separate
    `GET /auth/upload-jobs/{job_id}/status` poll.
@@ -469,23 +461,20 @@ temporary files and reports a restart-required failure rather than silently trea
 Temporary browser upload files are stored beneath `TRANSFER_PATH` in a per-user/job layout. In source mode this is under `data/transfer/`, the runtime
 scratch space whose staging folders are isolated and cleaned asynchronously when the application shuts down.
 
-### Provider message and CDN references
+### Discord message and CDN references
 
-Each stored chunk is represented by one ordered `File.links` pair: the provider message reference plus an optional CDN attachment URL.
+Each stored chunk is represented by one ordered `File.links` pair: the Discord message reference plus an optional CDN attachment URL.
 
 - **Discord:** each successful upload returns the Discord message ID and the attachment's current `url` from the same message response. The upload pipeline
   keeps the pair together by chunk index and saves the complete ordered link list with the file metadata. Downloads try the saved CDN URL first; when it has
   expired, StoreLimitless fetches the Discord message by ID, downloads from the newly returned attachment URL, and persists that refreshed URL beside the
   original message reference.
-- **Telegram:** uploads store the Telegram message ID with a JSON `null` CDN field. Telegram downloads continue to resolve the message ID directly and do
-  not use Discord-style CDN URLs.
-
 This means a newly uploaded Discord file already has both references before its first download. Refreshing an expired CDN URL remains a later recovery path,
 not the way the first CDN URL is populated.
 
 ### Remote-link imports
 
-`POST /auth/upload-link` starts a background import job for **one remote source URL**. It also accepts StoreLimitless `/s/{id}` share links and legacy signed `/view/{token}` links from the same database: these create a new `files` row for the importing account with the same name, type, size, provider, and complete `links` array, reusing the original stored parts without downloading or uploading bytes. A share link from another StoreLimitless database cannot use this metadata-copy path. Link mode intentionally accepts one HTTP(S) URL or one valid
+`POST /auth/upload-link` starts a background import job for **one remote source URL**. It also accepts StoreLimitless `/s/{id}` share links and legacy signed `/view/{token}` links from the same database: these create a new `files` row for the importing account with the same name, type, size, and complete `links` array, reusing the original stored parts without downloading or uploading bytes. A share link from another StoreLimitless database cannot use this metadata-copy path. Link mode intentionally accepts one HTTP(S) URL or one valid
 torrent magnet URI per task. It no longer treats newline-separated URLs as a multi-link batch; start another import for each additional source. Local
 multi-file and nested-folder uploads remain batch operations. Public HTTP directory-index URLs are treated as one folder import, not as a single HTML file.
 
@@ -493,7 +482,7 @@ Torrent metadata inspection is tracked in the upload tray. Before payload downlo
 returns its file list. When metadata is ready, the tray exposes **Select files and start**. Every file is selected by default; deselect unwanted files.
 The picker shows names relative to the torrent root, without repeating the root directory name. Selected torrent files are written into temporary staging.
 As each contiguous provider-sized range (10 MiB by default) becomes fully piece-verified, the shared growing-file uploader sends that range to the
-chosen storage provider while libtorrent continues downloading the rest of the file. The upload tray reports download and upload bytes independently.
+Discord while libtorrent continues downloading the rest of the file. The upload tray reports download and upload bytes independently.
 
 The server chooses the downloader from the URL host or URI scheme:
 
@@ -515,18 +504,8 @@ The server chooses the downloader from the URL host or URI scheme:
   import workflow. It never falls back to downloading the Telegram message page itself. Missing/inaccessible messages, forwarding failures, missing
   download targets, unauthenticated sessions, and timeouts fail the import with an explicit error.
 
-To enable Telegram message-link imports:
-
-1. Configure the existing `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` credentials used by the Telegram integration.
-2. Open `@PremiumFiletoLink_Bot` in Telegram and press **Start** once, if this account has not started it before.
-3. While StoreLimitless is running, enter `telegram-login` in its terminal and complete the phone-number, login-code, and (if enabled) two-step
-   verification prompts. In source mode, run `python -m core.utils.telegram_link --login` from the repository root instead.
-4. Keep the generated `telegram_user.session` file private. It authenticates the Telegram user account and is separate from the existing Telegram
-   storage-bot session. Do not commit or share it.
-
-The Telegram user account must have access to the linked channel/group and permission to forward its file message. This workflow requires Telethon and
-outbound connectivity to Telegram. The other downloader dependencies are `yt-dlp` plus FFmpeg for YouTube, and the Python `libtorrent` module for
-magnet torrents.
+The remaining remote-import integrations are independent of the storage backend: YouTube requires `yt-dlp` plus FFmpeg, and magnet torrent imports
+require the Python `libtorrent` module and network access to peers/trackers/DHT.
 
 For a direct-download example, submit a single source URL such as:
 
@@ -788,7 +767,6 @@ Directory paths are unique per username. Directory moves/renames must update des
 | `type`         | MIME type.                                             |
 | `size`         | Total file size in bytes.                              |
 | `modified_at`  | Last metadata modification time.                       |
-| `data_center`  | Provider name, currently `Discord` or `Telegram`.      |
 | `links`        | Ordered PostgreSQL `JSONB` array of `[message_reference, cdn_url_or_null]` chunk pairs. |
 | `deleted_at`   | Nullable trash marker.                                 |
 | `username`     | Owning account.                                        |
@@ -1111,10 +1089,10 @@ changes.
 | `POST /auth/upload-batches/{batch_id}/cancel`                                                   | Cancel the active child and stop subsequent queued items.                                                                                          |
 | `DELETE /auth/upload-batches/{batch_id}`                                                        | Remove one terminal batch and its child job records.                                                                                               |
 | `DELETE /auth/upload-batches`                                                                   | Remove completed, failed, and cancelled batches; preserve queued, uploading, and paused batches.                                                   |
-| `POST /auth/upload`                                                                             | Create a browser-upload child job. Headers include `X-Data-Center`, `X-Directory`, `X-File-Name`, optional `X-File-Size`, and `X-Upload-Batch-Id`. |
+| `POST /auth/upload`                                                                             | Create a browser-upload child job. Headers include `X-Directory, `X-File-Name`, optional `X-File-Size`, and `X-Upload-Batch-Id`. |
 | `PUT /public/upload/{job_id}/chunk?offset=...&total=...`                                        | Send bytes for a declared file range. Requires the owning user's bearer token.                                                                     |
 | `GET /auth/torrent-preview?link=...`                                                            | Resolve a magnet link and return torrent file indexes, paths, and sizes before payload download. Requires authentication.                          |
-| `POST /auth/upload-link?link=...&data_center=...&directory=...&batch_id=...&selected_files=...` | Create a child job to import a remote link; `selected_files` carries the selected torrent indexes when applicable.                                 |
+| `POST /auth/upload-link?link=...&directory=...&batch_id=...&selected_files=...` | Create a child job to import a remote link; `selected_files` carries the selected torrent indexes when applicable.                                 |
 | `GET /auth/upload-jobs`                                                                         | List child jobs for authenticated-account diagnostics/legacy consumers.                                                                            |
 | `POST /auth/upload-jobs/{job_id}/cancel`                                                        | Cancel an owned child job and publish shared cancelled status.                                                                                     |
 | `POST /auth/upload-jobs/{job_id}/fail`                                                          | Record a browser-side file-transfer failure on an owned child job.                                                                                 |
@@ -1203,8 +1181,6 @@ with the StoreLimitless runtime.
 - `LOG_PATH` / `LOG_LOCK_PATH`: application log and file lock (`data/logs.log` and `data/logs.lock` in source mode). Application logs, discord.py
   client/gateway messages, and stdout/stderr from the Redis process launched by StoreLimitless are written to `LOG_PATH` rather than the interactive
   console. A Redis instance started independently by a system service keeps its own service-managed log destination.
-- `TELEGRAM_SESSION`: Telethon session file path, normally under the base data directory.
-- `TELEGRAM_USER_SESSION`: separate user-account session file at `BASE_DIR/telegram_user.session`, used only for forwarding source messages to the processing bot.
 - `FRONTEND_DIST`: built frontend assets used by packaged execution.
 
 When frozen, the base data directory is under `%LOCALAPPDATA%/StoreLimitless` on Windows, or `$XDG_DATA_HOME/storeLimitless` /
@@ -1214,7 +1190,7 @@ holds transient downloads, staging files, and cached provider parts; it is not d
 ### Credentials and secrets
 
 The uploaded source defines sensitive configuration values directly in `core/utils/env.py`, including the database connection string, JWT signing
-secret, Google API key, and Discord/Telegram credentials. Do not copy those values into documentation, commit them to a public repository, or ship
+secret, Google API key, and Discord credentials. Do not copy those values into documentation, commit them to a public repository, or ship
 them to other users.
 
 **Treat credentials included in a shared archive as exposed. Rotate the affected database password, API key, bot token, and signing secret before
@@ -1235,11 +1211,10 @@ silently running with an invalid value.
 - A PostgreSQL database reachable by the application.
 - Redis on `127.0.0.1:6379`. The launcher attempts to use an existing server or launch one when needed.
 - Discord bot credentials and access to the configured storage/dump channel.
-- Telegram API credentials and a configured destination for stored documents.
 - FFmpeg for YouTube media downloads. The binary helper attempts installation on supported systems if it is missing.
 - The Python `libtorrent` module for magnet-link imports. Install a `python-libtorrent` build compatible with the operating system and Python version
   used to run StoreLimitless.
-- Network access to the configured database, Discord, Telegram, Google Drive, YouTube, torrent trackers/DHT/peers, and any configured tunnel provider.
+- Network access to the configured database, Discord, Google Drive, YouTube, torrent trackers/DHT/peers, and any configured tunnel provider.
 
 ### Create a Python environment
 
@@ -1281,7 +1256,7 @@ install workflow and commit both the manifest and lockfile.
 2. Configure a strong, private JWT/public-token signing secret.
 3. Configure valid Discord bot credentials and the correct dump channel.
 4. Configure valid Telegram API credentials, bot token, and dump destination.
-5. Confirm that Discord and Telegram clients have the permissions they need.
+5. Confirm that Discord clients have the permissions they need.
 6. Ensure Redis is available on the configured local address.
 7. Rotate any credentials that were present in a shared version of the source.
 
@@ -1503,10 +1478,10 @@ workflow. Test any restore procedure against a separate database before relying 
 
 - PostgreSQL data, especially `users`, `directories`, and `files`.
 - Configuration secrets, stored securely outside source control.
-- Any required local operational state such as Telegram session files, if needed to re-authenticate the client.
+- 
 - Build/release artifacts if you need to preserve a particular published release.
 
-The part cache and transfer staging directory are disposable and should not be used as a backup source. Remote Discord/Telegram destination content is
+The part cache and transfer staging directory are disposable and should not be used as a backup source. Remote Discord destination content is
 the backing store for file bytes; keep access to those destinations and the metadata database aligned.
 
 The repository tree includes CSV exports and runtime log/session files. Check these before publishing a repository: they may contain usernames,
@@ -1571,14 +1546,12 @@ This project should be treated as a self-hosted application that requires securi
 ### Uploads stall or fail
 
 - Check free disk space under `TRANSFER_PATH`.
-- Confirm the selected data center name is exactly `Discord` or `Telegram`.
+- Confirm that `DISCORD_TOKEN` and `DISCORD_FILE_DUMP_ID` point to the intended storage bot and dump channel.
 - Verify access to the configured remote dump destination.
 - Check whether the temporary file still exists and whether the Redis upload session expired.
 - For remote imports, submit one source per task. Direct links must return downloadable file content; Google Drive imports require an accessible file
   and configured Google API access; YouTube imports require `yt-dlp` and FFmpeg; magnet imports require `libtorrent` and reachable peers.
-- For `t.me` message links, configure `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`, start `@PremiumFiletoLink_Bot`, and authenticate the separate user
-  session with `telegram-login`. Confirm the account can open and forward the source message. Read import-stage/error details in the upload tray.
-- Inspect the returned upload status and server logs for the background transfer error.
+- - Inspect the returned upload status and server logs for the background transfer error.
 - If Chrome displays **“Upload N files to this site?”** after choosing a folder, check the address first. The modern `showDirectoryPicker()` API is
   restricted to secure contexts; an HTTP LAN URL such as `http://192.168.x.x:5173` typically falls back to the legacy `webkitdirectory` input, whose
   confirmation is browser-controlled. Use HTTPS for the LAN website (or use a browser-supported secure context); JavaScript cannot reliably dismiss
@@ -1598,7 +1571,7 @@ This project should be treated as a self-hosted application that requires securi
 - Confirm the client's root is the StoreLimitless virtual `/`, not the host operating system's root.
 - For remote clients, configure passive FTP ports and their firewall/tunnel mappings. Reaching port `2121` alone does not guarantee that data
   connections will work.
-- Check `TRANSFER_PATH` permissions and the configured storage provider.
+- Check `TRANSFER_PATH` permissions and the configured storage backend.
 - Do not troubleshoot remote passive transfers by exposing Redis or the PostgreSQL port.
 
 ### The packaged application cannot find the frontend
@@ -1623,12 +1596,12 @@ This project should be treated as a self-hosted application that requires securi
   `frontend/src/pages/dashboard/hooks/useUploadJobs.js`, `backend/server/routers/uploads.py`, `backend/server/routers/upload_state.py`,
   `backend/server/routers/public_routes.py`, and `core/utils/progress.py`. Keep the username-to-job Redis index and ownership checks aligned with the
   API contract.
-- **New storage provider:** implement the provider interface in a module under `core/utils/`, register it in the `DataCenter` provider factory, add
+- **New storage backend:** implement the provider interface in a module under `core/utils/`, register it in the `DataCenter` provider factory, add
   its name/configuration, and test upload and download paths.
 - **Dashboard directory data, refresh, and recursive sizes:** `frontend/src/pages/dashboard/hooks/useDashboardData.js` and the authenticated
   `GET /auth/tree` endpoint in `backend/server/routers/directories.py`. Keep the full-tree response fields (`directories`, `files`, and
   `storage_used_bytes`) aligned with the hook. Preserve `GET /auth/directory` for targeted updates after local mutations.
-- **Chunk layout or streaming behavior:** `core/data_center.py`, `core/transfer.py`, `core/utils/progress.py`, and `core/stream.py`. Keep upload chunk
+- **Chunk layout or streaming behavior:** `core/storage.py`, `core/transfer.py`, `core/utils/progress.py`, and `core/stream.py`. Keep upload chunk
   sizing and stream part calculations consistent.
 - **FTP semantics:** `backend/ftp/filesystem/filesystem.py` and its upload/download adapters.
 - **Runtime URLs or packaging:** `core/main.py`, `core/config.py`, `backend/server/frontend.py`, `frontend/src/App.jsx` and its API URL resolution,
@@ -1642,14 +1615,13 @@ This project should be treated as a self-hosted application that requires securi
 - Directory and file lookups must always be scoped to the authenticated username.
 - The `/home` directory is the logical root and must not become an ordinary movable/deletable folder.
 - `File.links` must contain ordered `[message_reference, cdn_url_or_null]` pairs matching the transfer/stream chunk order.
-- `file.size`, `DataCenter.MAX_SIZE`, and the number of remote links must stay consistent.
+- `file.size`, `Discord.MAX_SIZE`, and the number of remote links must stay consistent.
 - Upload job metadata, the username-indexed job set, progress state, and active chunk-session state use different Redis keys; keep them consistent and
   ownership-scoped. Do not assume Redis job records alone can resume process-local background tasks after a runtime restart.
 - Folder move/rename operations must update descendant paths.
 - Public stream tokens and bearer tokens have distinct purposes: bearer tokens authorize account actions; public tokens authorize access to a specific
   file stream/download.
-- `data/transfer/` in source mode (or the equivalent frozen data-directory path) is temporary. Canonical file bytes live in the configured storage
-  provider, and canonical metadata lives in PostgreSQL.
+- `data/transfer/` in source mode (or the equivalent frozen data-directory path) is temporary. Canonical file bytes live in the Discord, and canonical metadata lives in PostgreSQL.
 
 ### Python typing and linting
 
@@ -1699,8 +1671,7 @@ At minimum, test the affected workflow through the same path a user uses:
 17. Exercise upload progress, cancellation, failure reporting, dismissal, and automatic directory synchronization after completion. Open the same
     account on a second browser/device and verify that jobs and terminal actions are synchronized through the shared API and Redis instance. Expand the
     upload tray, then minimize it and confirm it returns to the originating directory.
-18. If Telegram message-link import is enabled, authenticate the user session, submit an accessible test `t.me` file-message URL, and verify bot
-    resolution, download, storage upload, and failure behavior when the source or processing bot is unavailable.
+18. 
 19. Run the frontend lint/build scripts that are actually declared in `frontend/package.json`.
 20. Test the packaged executable separately from development mode.
 
@@ -1718,7 +1689,7 @@ public-token expiry, and FTP seek behavior.
 - URL imports support YouTube processing, Google Drive links, and direct HTTP (S) download URLs. A syntactically valid HTTP (S) URL is not guaranteed
   to
   be a downloadable file; ordinary HTML pages and sources requiring unavailable authentication can fail.
-- The configured storage backends in the current source are Discord and Telegram; this is not a generic plug-and-play cloud-provider system yet.
+- The configured storage backends in the current source are Discord; this is not a generic plug-and-play cloud-provider system yet.
 - The FTP server is a virtual filesystem adapter, not a full local filesystem shell. Symbolic links and chmod are unsupported.
 - Cloud mode tunnels the API and uses the separately hosted Vercel frontend; it does not start a public FTP tunnel or configure FTP passive-port
   ranges. Cross-device upload-tray synchronization also requires all clients to share the same API backend and Redis data store.
@@ -1736,7 +1707,7 @@ For licensing terms, see the repository's `LICENSE` file.
 
 - Torrent selection tasks now expose per-file download progress and per-file sequential upload progress in the upload tray. The selection dialog
   closes as soon as the first selected torrent job is accepted, while the task continues in the background.
-- Upload concurrency is configured per storage provider through `DataCenter.MAX_PARALLEL_UPLOADS`: the source currently sets Discord to two concurrent
+- Upload concurrency is configured per storage backend through `DataCenter.MAX_PARALLEL_UPLOADS`: the source currently sets Discord to two concurrent
   part uploads and Telegram to eight. The README value must be kept in sync with the provider class constants.
 - Torrent file-level progress is persisted with the child upload status so the tray can show individual status, byte counts, and progress bars rather
   than only a batch-level percentage.
@@ -1747,10 +1718,7 @@ For licensing terms, see the repository's `LICENSE` file.
   so a resolved title can replace the source URL as the display name.
 - Torrent selection uses checkboxes as the source of truth for which files to import. All files start checked by default; keyboard focus highlighting
   is separate, and the picker isolates arrow-key navigation from the dashboard.
-- A Telegram `t.me` file-message import runs as a background task, forwards the source media message through the separately authenticated user session,
-  extracts the actual `FAST DOWNLOAD` target from the processing bot response, follows redirects, and then enters the normal download/upload workflow.
-  It fails closed if the original message, session, bot reply, or download target cannot be resolved.
-- Direct HTTP(S) imports can resume interrupted server-side downloads with validated HTTP byte-range requests. Data is appended only when the upstream
+- - Direct HTTP(S) imports can resume interrupted server-side downloads with validated HTTP byte-range requests. Data is appended only when the upstream
   confirms the requested offset, so unsupported range servers fail instead of silently producing a corrupted file.
 - Multiple selected active files can be downloaded as a named ZIP. The ZIP64 writer streams from remote file readers without first staging source files or
   a complete archive on the server; its signed download token is short-lived.

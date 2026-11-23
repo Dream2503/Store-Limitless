@@ -26,7 +26,7 @@ class Storage:
     MAX_PARALLEL_DOWNLOADS: int = 1
     MAX_PARALLEL_UPLOADS: int
     CACHE_DIR: Path = TRANSFER_PATH / "cached"
-    # Keep up to 2 GiB of recently fetched provider chunks on local SSD.
+    # Keep up to 2 GiB of recently fetched Discord chunks on local SSD.
     CACHE_LIMIT: int = 2 * 1024 * 1024 * 1024
 
     @staticmethod
@@ -113,7 +113,7 @@ class Storage:
     ) -> str | tuple[str, str | None]:
         """Upload a chunk and return its message reference, optionally with a CDN URL.
 
-        Message-only providers return a string. CDN-backed providers return a
+        The Discord storage client returns a
         (message_reference, cdn_url) pair from the same upload operation.
         """
 
@@ -121,7 +121,7 @@ class Storage:
 
     @staticmethod
     async def download(flink: str) -> bytes:
-        """Download one chunk by its provider-specific message reference."""
+        """Download one chunk by its Discord message reference."""
 
         raise NotImplementedError("Storage implementations must implement download().")
 
@@ -132,10 +132,9 @@ class Storage:
             cdn_url: str | None,
             expected_size: int | None = None,
     ) -> tuple[bytes, str | None]:
-        """Download from the provider message and never retain a CDN URL by default.
+        """Download from the Discord message and refresh its CDN URL when necessary.
 
-        Providers must explicitly opt in and implement their own CDN-first fallback.
-        This keeps message-only providers such as Telegram independent of CDN links.
+        The Discord client overrides this method to use the CDN first and refresh stale links from the source message.
         """
 
         data = await cls.download(message_reference)
@@ -147,7 +146,7 @@ class Storage:
 
 
 class ConfigMeta(type):
-    """Display provider classes by their configured names in logs and diagnostics."""
+    """Display storage and service marker classes by their configured names in logs and diagnostics."""
 
     def __str__(cls) -> str:
         """Return the class name as its display value."""
@@ -161,13 +160,13 @@ class ConfigMeta(type):
 
 
 class Database(Storage, metaclass=ConfigMeta):
-    """Marker provider representing database-backed storage operations."""
+    """Marker class representing database-backed operations."""
 
     NAME: str = "Database"
 
 
 class BackEnd(Database, metaclass=ConfigMeta):
-    """Marker provider used for backend-owned files and operations."""
+    """Marker class used for backend-owned files and operations."""
 
     NAME: str = "BackEnd"
 

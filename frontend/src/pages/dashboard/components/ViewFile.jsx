@@ -183,7 +183,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
     const [seekFeedback, setSeekFeedback] = useState(null);
     const [holdSpeedActive, setHoldSpeedActive] = useState(false);
     const [activeSource, setActiveSource] = useState(streamUrl);
-    const nativeBridge = window.AndroidTransfers;
+    const nativeBridge = useMemo(() => window.AndroidTransfers, []);
     const isNativeMedia3 = typeof nativeBridge?.openNativeVideo === "function";
 
     // The Android Media3 engine supplies video frames and the timeline. React
@@ -972,32 +972,18 @@ function VideoPlayer({file, streamUrl, active = true}) {
         return <svg {...attrs}>{shape}</svg>;
     };
 
-    if (typeof window.AndroidTransfers?.openNativeVideo === "function") {
-        return (
-            <div className="flex h-full min-h-48 flex-col items-center justify-center gap-3 rounded-lg bg-black px-5 text-center text-sm text-white/70">
-                <span>StoreLimitless native player</span>
-                <button
-                    type="button"
-                    onClick={() => window.AndroidTransfers.openNativeVideo(streamUrl, file?.name || "Video")}
-                    className="rounded-md border border-[#3ecf8e]/50 bg-[#17643d] px-5 py-2 text-xs font-semibold text-white hover:bg-[#1d794a]"
-                >
-                    Open video
-                </button>
-            </div>
-        );
-    }
-
     return (
         <div
             ref={wrapRef}
-            className={["ytp-player", playing ? "ytp-playing" : "", controlsVisible ? "" : "ytp-controls-hidden", volumeExpanded ? "ytp-volume-expanded" : ""].join(" ")}
+            className={["ytp-player", isNativeMedia3 ? "ytp-native-media3" : "", isNativeMedia3 && fullscreen ? "ytp-native-fullscreen" : "", playing ? "ytp-playing" : "", controlsVisible ? "" : "ytp-controls-hidden", volumeExpanded ? "ytp-volume-expanded" : ""].join(" ")}
             tabIndex={0}
             role="region"
             aria-label="Video player"
             onMouseMove={revealControls}
             onMouseEnter={revealControls}
             onMouseLeave={() => {
-                if (videoRef.current && !videoRef.current.paused) {
+                const stillPlaying = isNativeMedia3 ? playing : Boolean(videoRef.current && !videoRef.current.paused);
+                if (stillPlaying) {
                     window.clearTimeout(controlsTimerRef.current);
                     controlsTimerRef.current = window.setTimeout(() => {
                         if (!showShortcuts) setControlsVisible(false);
@@ -1005,24 +991,33 @@ function VideoPlayer({file, streamUrl, active = true}) {
                 }
                 setHoverProgress((state) => ({...state, visible: false}));
             }}
+            onPointerDown={isNativeMedia3 ? handleSurfacePointerDown : undefined}
+            onPointerUp={isNativeMedia3 ? handleSurfacePointerUp : undefined}
+            onPointerCancel={isNativeMedia3 ? restoreLongPressSpeed : undefined}
+            onClick={isNativeMedia3 ? handleVideoClick : undefined}
+            onDoubleClick={isNativeMedia3 ? handleVideoDoubleClick : undefined}
             onTouchStart={revealControls}
             onKeyDown={revealControls}
         >
-            <style>{PLAYER_STYLES + ".ytp-video::cue{font-size:" + captionFontSize + "px;}"}</style>
+            <style>{PLAYER_STYLES
+                + ".ytp-video::cue{font-size:" + captionFontSize + "px;}"
+                + (isNativeMedia3
+                    ? ".ytp-player.ytp-native-media3{background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px}.ytp-native-caption{position:absolute;z-index:14;left:4%;right:4%;bottom:12%;text-align:center;pointer-events:none;white-space:pre-line;color:#fff;text-shadow:0 2px 4px #000;background:rgba(0,0,0,.6);font-size:" + captionFontSize + "px;line-height:1.35;padding:2px 6px;border-radius:4px}"
+                    : "")}</style>
             <video
                 ref={videoRef}
                 className="ytp-video"
-                src={activeSource}
+                src={isNativeMedia3 ? undefined : activeSource}
                 preload="metadata"
                 playsInline
                 controls={false}
                 disablePictureInPicture={false}
                 aria-label={file?.name || "Video preview"}
-                onPointerDown={handleSurfacePointerDown}
-                onPointerUp={handleSurfacePointerUp}
-                onPointerCancel={restoreLongPressSpeed}
-                onClick={handleVideoClick}
-                onDoubleClick={handleVideoDoubleClick}
+                onPointerDown={isNativeMedia3 ? undefined : handleSurfacePointerDown}
+                onPointerUp={isNativeMedia3 ? undefined : handleSurfacePointerUp}
+                onPointerCancel={isNativeMedia3 ? undefined : restoreLongPressSpeed}
+                onClick={isNativeMedia3 ? undefined : handleVideoClick}
+                onDoubleClick={isNativeMedia3 ? undefined : handleVideoDoubleClick}
                 onContextMenu={(event) => event.preventDefault()}
                 onLoadedMetadata={handleLoadedMetadata}
                 onError={handleVideoError}
@@ -1053,6 +1048,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
                 }}
             />
 
+            {isNativeMedia3 && nativeCaptionLines.length > 0 && <div className="ytp-native-caption" aria-live="off">{nativeCaptionLines.join("\n")}</div>}
             {buffering && !playbackError && <div className="ytp-spinner" role="status" aria-label="Buffering video" />}
             {playbackError && <div className="absolute inset-0 z-[18] flex flex-col items-center justify-center gap-3 bg-black/90 px-5 text-center">
                 <span className="material-symbols-outlined text-[38px] text-[#ff767d]" aria-hidden="true">play_disabled</span>
@@ -1102,12 +1098,61 @@ function VideoPlayer({file, streamUrl, active = true}) {
                     <span className="ytp-time" aria-live="off">{formatTime(currentTime)} / {formatTime(duration)}</span>
                     <div className="ytp-spacer" />
 
-                    {textTracks.length > 0 && <button type="button" className="ytp-button" aria-label={captionsOn ? "Turn captions off" : "Turn captions on"} aria-pressed={captionsOn} title={captionsOn ? "Turn captions off (C)" : "Turn captions on (C)"} onClick={toggleCaptions}><span style={{fontSize:12,fontWeight:800,letterSpacing:"-.5px",border:captionsOn?"1px solid #fff":"1px solid transparent",borderRadius:3,padding:"2px 3px"}}>CC</span></button>}
+                    {isNativeMedia3 && nativeTracks.audio.length > 0 && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose audio track" title="Choose audio track" onClick={() => setTrackMenuType("audio")}>AUDIO {nativeTracks.audio.length}</button>}
+                    {isNativeMedia3 && nativeTracks.video.length > 1 && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose video track" title="Choose video track" onClick={() => setTrackMenuType("video")}>VIDEO {nativeTracks.video.length}</button>}
+
+                    {textTracks.length > 0 && <button type="button" className="ytp-button" aria-label={captionsOn ? "Choose subtitles, currently on" : "Choose subtitles"} aria-pressed={captionsOn} title={captionsOn ? "Subtitle track (C)" : "Choose subtitles (C)"} onClick={toggleCaptions}><span style={{fontSize:12,fontWeight:800,letterSpacing:"-.5px",border:captionsOn?"1px solid #fff":"1px solid transparent",borderRadius:3,padding:"2px 3px"}}>CC</span></button>}
 
                     <button type="button" className="ytp-button" aria-label={fullscreen ? "Exit fullscreen" : "Full screen"} title={fullscreen ? "Exit fullscreen (F)" : "Full screen (F)"} onClick={() => void toggleFullscreen()}>{icon(fullscreen ? "exitFullscreen" : "fullscreen")}</button>
                 </div>
             </div>
 
+            {trackMenuType && isNativeMedia3 && <div className="ytp-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setTrackMenuType(""); }}>
+                <div className="ytp-modal" role="dialog" aria-modal="true" aria-labelledby="ytp-track-title">
+                    <div className="ytp-modal-header">
+                        <div id="ytp-track-title" className="ytp-modal-title">{trackMenuType === "audio" ? "Audio track" : trackMenuType === "video" ? "Video track" : "Subtitles"}</div>
+                        <button type="button" className="ytp-button" aria-label="Close track selection" onClick={() => setTrackMenuType("")}>{icon("close")}</button>
+                    </div>
+                    <div className="divide-y divide-white/10">
+                        {trackMenuType === "text" && <button
+                            type="button"
+                            className="flex w-full items-center gap-3 rounded px-2 py-3 text-left text-sm text-white hover:bg-white/5"
+                            onClick={() => {
+                                nativeBridge.selectNativeVideoTrack?.("text", -1, -1);
+                                setNativeCaptionLines([]);
+                                setCaptionsOn(false);
+                                setTrackMenuType("");
+                            }}
+                        >
+                            <span className="min-w-0 flex-1">Off</span>
+                            {!nativeTracks.text.some((track) => track.selected) && icon("check", 16)}
+                        </button>}
+                        {(nativeTracks[trackMenuType] || []).map((track) => (
+                            <button
+                                type="button"
+                                key={track.id}
+                                disabled={!track.supported}
+                                title={!track.supported ? "This track is present in the file but this device cannot decode it." : track.label}
+                                className="flex w-full items-center gap-3 rounded px-2 py-3 text-left text-sm text-white transition-colors hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-45"
+                                onClick={() => {
+                                    if (!track.supported) return;
+                                    nativeBridge.selectNativeVideoTrack?.(trackMenuType, Number(track.groupIndex), Number(track.trackIndex));
+                                    if (trackMenuType === "text") setCaptionsOn(true);
+                                    setTrackMenuType("");
+                                }}
+                            >
+                                <span className="min-w-0 flex-1">
+                                    <span className="block break-words">{track.label || track.language || "Unknown track"}</span>
+                                    {!track.supported && <span className="mt-0.5 block text-[11px] text-[#ffb1b5]">Not supported on this device</span>}
+                                    {track.codec && <span className="mt-0.5 block text-[10px] text-white/45">{track.codec}</span>}
+                                </span>
+                                {track.selected && icon("check", 16)}
+                            </button>
+                        ))}
+                        {!(nativeTracks[trackMenuType] || []).length && <p className="px-2 py-4 text-xs text-white/55">No tracks were discovered in this video.</p>}
+                    </div>
+                </div>
+            </div>}
             {showShortcuts && <div className="ytp-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowShortcuts(false); }}>
                 <div className="ytp-modal" role="dialog" aria-modal="true" aria-labelledby="ytp-shortcuts-title">
                     <div className="ytp-modal-header"><div id="ytp-shortcuts-title" className="ytp-modal-title">Keyboard shortcuts</div><button type="button" className="ytp-button" aria-label="Close keyboard shortcuts" onClick={() => setShowShortcuts(false)}>{icon("close")}</button></div>

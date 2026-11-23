@@ -39,7 +39,7 @@ import kotlin.math.roundToInt
  * video surface, progressive demuxing, playback state, and track selection.
  * The Media3 controller UI is deliberately not used.
  */
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class NativeMedia3Controller(
     private val activity: Activity,
     private val contentRoot: FrameLayout,
@@ -496,12 +496,12 @@ internal class NativeMedia3Controller(
     private fun dispatchEvent(name: String, payload: String) {
         val quoted = JSONObject.quote(payload)
         webView.post {
-            if (!webView.isDestroyed) {
+            runCatching {
                 webView.evaluateJavascript(
                     "window.dispatchEvent(new CustomEvent('$name',{detail:JSON.parse($quoted)}));",
                     null,
                 )
-            }
+            }.onFailure { error -> Log.w(TAG, "Could not dispatch native video event '$name'", error) }
         }
     }
 

@@ -267,6 +267,7 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-11-24:** Fixed the browser upload dialog's render-time crash by defining the missing upload-method option style constants in `frontend/src/pages/dashboard/components/UploadModal.jsx`. Keep these constants defined (or import them explicitly) whenever the file/link method selector is rendered.
 - **2026-11-24:** Created this guide after reviewing the current `main` branch README, runtime entry points, build orchestration, Android configuration, and local-secret handling. Discord is the sole remote storage backend; `core/utils/env.py` remains local-only.
 
 ## 11. Git and change-management rules

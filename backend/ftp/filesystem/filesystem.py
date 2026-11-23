@@ -17,7 +17,7 @@ from backend.ftp.filesystem.download import FTPDownloadFile
 from backend.ftp.filesystem.upload import FTPUploadFile
 from backend.ftp.filesystem.utils import FilesystemUtils
 from core.config import TRANSFER_PATH
-from core.data_center import Database
+from core.storage import Database
 from core.utils import get_file_mime_type, write_log
 
 if TYPE_CHECKING:
@@ -271,7 +271,6 @@ class StoreLimitlessFS(AbstractedFS, FilesystemUtils):
                 size=0,
                 modified_at=datetime.now(timezone.utc),
                 links=[],
-                data_center=getattr(self.user, "data_center", None) or "Discord",
                 username=self.user.username
             )
             transfer_path: Path = self.get_transfer_path(file)

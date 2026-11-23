@@ -19,7 +19,7 @@ from backend.server.jwt_handler import OAuth2_scheme, get_current_user
 from backend.server.security import create_public_directory_share_id, create_public_share_id, create_public_stream_token, create_public_zip_token, create_session_bound_stream_token
 from backend.server.utils import perform_validation
 from core.config import TRANSFER_PATH
-from core.data_center import Database
+from core.storage import Database
 from core.transfer import file_upload
 from core.utils import write_log
 
@@ -665,7 +665,6 @@ async def get_file_metadata(fid: int, user: User = Depends(get_current_user)) ->
         "name": file.name,
         "type": file.type,
         "size": max(0, int(file.size or 0)),
-        "data_center": file.data_center,
     }
 
 

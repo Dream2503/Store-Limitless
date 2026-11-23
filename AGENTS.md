@@ -150,6 +150,7 @@ When investigating a feature, use repository-wide search to find all references 
 - Cancellation must be safe against in-flight work and database finalization. Do not leave a partial file record or orphaned temporary state.
 - For remote imports, inspect the source-specific downloader and its integration with the common upload path.
 - For streaming changes, inspect byte-range parsing, seeking, cache behavior, Discord reads, HTTP response headers, browser player behavior, and Android playback separately. Do not infer Android behavior from desktop browser behavior.
+- For HTTP directory imports, inspect `core/utils/http_directory.py`, `core/utils/playwright_runtime.py`, the Playwright startup check in `core/main.py`, and `storelimitless-backend.spec`. PyInstaller must collect the Playwright Python package and its bundled Node driver; Chromium itself is downloaded into the target user's persistent cache at executable startup. On Linux, dependency validation must inspect both the full Chromium executable and the separate `chromium_headless_shell` executable that headless launches use. If launch validation fails despite a clean `ldd` check, retry Playwright's host dependency installer once and run a fresh headless launch check. Keep this setup optional to ordinary API startup, but surface detailed failure diagnostics and retry it when an HTTP directory is imported.
 - A UI progress change is not complete unless the underlying API/job state supports it reliably.
 
 ## 6. Frontend and API contract rules
@@ -158,6 +159,7 @@ When investigating a feature, use repository-wide search to find all references 
 - Keep API request/response shapes, authentication headers, error semantics, and frontend types/assumptions aligned.
 - Inspect all API consumers before changing a route or payload. Search for route strings and field names across the repository.
 - Preserve account scoping, loading/empty/error states, keyboard/touch behavior, and responsive layouts when modifying dashboard or upload UI.
+- In `DashboardWorkspace.jsx`, the desktop file-table header and file rows must use the same CSS grid column template in the same order. When adding, removing, or resizing a column, update both templates together; otherwise headings drift away from their row values.
 - Avoid duplicating backend business rules in the browser. The server remains responsible for authorization, validation, and durable mutations.
 - If a change affects the public/stable proxy path, inspect both `backend/storelimitlessbackend/` and the FastAPI/tunnel registration and discovery flow.
 - Avoid exposing internal service credentials or private upstream URLs in browser bundles or client-visible logs.
@@ -276,6 +278,7 @@ Required maintenance procedure:
 ### Recent implementation notes
 
 - **2026-11-24:** Reworked Android Media3 playback to render behind the original React player controls instead of launching a separate player Activity. The shared UI now drives Media3 playback and exposes compact audio/video/subtitle track menus; track enumeration includes unsupported formats so they remain visible rather than disappearing from counts. The WebView/document background is made transparent only during native video playback so the TextureView can show through; native fullscreen state is synchronized with React and Android Back exits fullscreen first. React retains ownership of saved playback speed while Media3 handles temporary 2× gestures, republishes tracks on UI reconnect, and holds a screen-on flag only during active playback. Updated Android video architecture documentation and removed the obsolete standalone player Activity.
+- **2026-11-24:** Fixed Playwright's Linux runtime validation for HTTP directory imports by checking the separate headless-shell binary as well as the full Chromium executable, installing host dependencies after a failed headless launch, and retrying browser startup. The Playwright setup remains part of executable startup and can retry when a directory import is requested. Aligned DashboardWorkspace's desktop file-table header grid with its row grid so Size, Date Modified, and Total Parts headings line up with their values.
 - **2026-11-24:** Fixed the browser upload dialog's render-time crash by defining the missing upload-method option style constants in `frontend/src/pages/dashboard/components/UploadModal.jsx`. Keep these constants defined (or import them explicitly) whenever the file/link method selector is rendered.
 - **2026-11-24:** Created this guide after reviewing the current `main` branch README, runtime entry points, build orchestration, Android configuration, and local-secret handling. Discord is the sole remote storage backend; `core/utils/env.py` remains local-only.
 

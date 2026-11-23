@@ -290,7 +290,7 @@ class NativeVideoPlayerActivity : Activity() {
     }
 
     override fun onDestroy() {
-        playerView.player = null
+        if (::playerView.isInitialized) playerView.player = null
         player?.release()
         player = null
         window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

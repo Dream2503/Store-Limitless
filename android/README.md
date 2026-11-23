@@ -94,9 +94,11 @@ service has an Android implementation yet:
   manager, and desktop Redis server are not bundled. They are not required for
   local WebView access to the API and ordinary file uploads/downloads. Playwright's
   managed Chromium binaries target desktop operating systems; this APK uses
-  Android's native WebView instead. JavaScript-rendered Bhadoo GDIndex imports
-  therefore remain desktop-only. Standard HTTP directory indexes continue to
-  use the Android-compatible HTTP parser.
+  Android's native System WebView instead. JavaScript-rendered Bhadoo GDIndex
+  folders are rendered by a hidden native WebView, including the site's
+  JavaScript-driven pagination. The rendered DOM is then passed to the same
+  Python row parser and folder-import pipeline used by desktop builds.
+  Standard HTTP directory indexes continue to use the Android-compatible parser.
 - Android background scheduling keeps the app process eligible while
   transfers are active. A WebView upload still owns browser File handles, so a
   force-stop or process death can interrupt an in-flight upload. This build

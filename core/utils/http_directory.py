@@ -381,13 +381,32 @@ def _browser_executable() -> str | None:
 def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
     """Render Bhadoo's real page in Chromium and extract its client-populated file rows."""
 
+    from core.utils.playwright_runtime import ensure_playwright_chromium
+
+    setup_error: Exception | None = None
+    try:
+        ensure_playwright_chromium()
+    except Exception as error:
+        setup_error = error
+        if os.environ.get("STORELIMITLESS_ANDROID_RUNTIME") == "1" or "ANDROID_ARGUMENT" in os.environ:
+            raise RuntimeError(
+                "JavaScript-rendered Bhadoo directory imports are not available in the Android app. "
+                "Android uses its native WebView; Playwright's managed Chromium browser is supported by "
+                "the Linux and Windows desktop servers."
+            ) from error
+        if _browser_executable() is None:
+            raise RuntimeError(
+                "StoreLimitless tried to install Playwright Chromium automatically but could not make it ready. "
+                f"Check the server log and network connection. Details: {error}"
+            ) from error
+
     try:
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
         from playwright.sync_api import sync_playwright
     except ImportError as error:
         raise RuntimeError(
-            "Bhadoo directory links need the Playwright browser renderer. Install the project requirements "
-            "and run 'python -m playwright install chromium'."
+            "The desktop server build is missing the Playwright Python package. "
+            "Rebuild it with the current requirements and PyInstaller spec."
         ) from error
 
     requested = _clean_http_url(link)
@@ -412,13 +431,15 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
         system_executable = _browser_executable()
         launch_options: dict[str, object] = {"headless": True, "args": browser_args}
         # Prefer Playwright's browser revision to avoid DevTools protocol mismatches.
-        if not os.path.isfile(managed_executable):
+        if setup_error is not None and system_executable:
+            launch_options["executable_path"] = system_executable
+        elif not os.path.isfile(managed_executable):
             if system_executable:
                 launch_options["executable_path"] = system_executable
             else:
                 raise RuntimeError(
-                    "No Chromium browser is installed. Run 'python -m playwright install chromium' "
-                    "or install Chromium/Google Chrome on the server."
+                    "Playwright Chromium could not be installed automatically and no system Chromium was found. "
+                    f"Details: {setup_error or 'managed Chromium executable is missing'}"
                 )
 
         try:
@@ -427,7 +448,8 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
             executable = str(launch_options.get("executable_path") or managed_executable)
             raise RuntimeError(
                 f"Could not start the Chromium browser at {executable!r}. "
-                "Install Chromium or run 'python -m playwright install chromium'."
+                "StoreLimitless installs the managed browser automatically; check the server log for "
+                "missing Linux system libraries or a browser installation error."
             ) from error
 
         try:

@@ -7,6 +7,8 @@ plugins {
 }
 
 val repositoryRoot = rootProject.projectDir.parentFile
+val appVersionCode = providers.gradleProperty("storelimitlessVersionCode").orNull?.toIntOrNull() ?: 4
+val appVersionName = providers.gradleProperty("storelimitlessVersionName").orNull ?: "0.3.3"
 val frontendDirectory = repositoryRoot.resolve("frontend")
 val generatedPythonDirectory = layout.buildDirectory.dir("generated/chaquopy")
 val generatedMobileAssets = layout.buildDirectory.dir("generated/mobile-assets")
@@ -19,8 +21,10 @@ android {
         applicationId = "com.storelimitless.mobile"
         minSdk = 24
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.2"
+        // android/build_android.py supplies a monotonically increasing build number
+        // so Android accepts every APK published to the single GitHub release.
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         ndk {
             // ARM64 is the first supported device target. x86_64 is retained
@@ -87,6 +91,7 @@ chaquopy {
 }
 
 dependencies {
+    implementation("androidx.core:core:1.15.0")
     implementation("androidx.webkit:webkit:1.18.0")
 }
 

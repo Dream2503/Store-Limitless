@@ -233,8 +233,12 @@ internal class NativeMedia3Controller(
         }
 
         val density = activity.resources.displayMetrics.density
-        val left = (x * density).roundToInt()
-        val top = (y * density).roundToInt()
+        // getBoundingClientRect() is relative to the WebView content viewport,
+        // while FrameLayout child margins are relative to the parent's padded
+        // content area. Add the current system-bar insets to keep the native
+        // texture aligned with the React player on edge-to-edge Android layouts.
+        val left = contentRoot.paddingLeft + (x * density).roundToInt()
+        val top = contentRoot.paddingTop + (y * density).roundToInt()
         val pixelWidth = (width * density).roundToInt().coerceAtLeast(1)
         val pixelHeight = (height * density).roundToInt().coerceAtLeast(1)
         val params = (container.layoutParams as? FrameLayout.LayoutParams)

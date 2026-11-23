@@ -36,6 +36,7 @@ internal class AndroidBhadooRenderer {
     private val renderLock = ReentrantLock()
     @Volatile private var activityReference: WeakReference<Activity>? = null
     private var rendererView: WebView? = null
+    private var activeCompletion: ((JSONObject) -> Unit)? = null
 
     fun attach(activity: Activity) {
         activityReference = WeakReference(activity)
@@ -51,6 +52,8 @@ internal class AndroidBhadooRenderer {
 
     private fun detachOnMainThread(activity: Activity) {
         if (activityReference?.get() !== activity) return
+        activeCompletion?.invoke(errorResult("The app screen closed while rendering the directory page."))
+        activeCompletion = null
         rendererView?.let { view ->
             (view.parent as? ViewGroup)?.removeView(view)
             view.stopLoading()
@@ -94,6 +97,7 @@ internal class AndroidBhadooRenderer {
                     val activity = activityReference?.get()
                         ?: throw IllegalStateException("The Android app screen is not available to render the directory.")
                     val view = getOrCreateView(activity)
+                    activeCompletion = ::complete
                     var mainFrameStatus = 0
                     var javascriptStarted = false
 

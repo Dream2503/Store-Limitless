@@ -180,7 +180,7 @@ def resolve_android_version() -> tuple[int, str]:
     if not version_name or "\n" in version_name or "\r" in version_name:
         raise SystemExit("ANDROID_VERSION_NAME must be a non-empty single-line string.")
 
-    state_file.write_text(f"{version_code}\\n", encoding="ascii")
+    state_file.write_text(f"{version_code}\n", encoding="ascii")
     return version_code, version_name
 
 

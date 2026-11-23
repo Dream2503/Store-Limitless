@@ -811,8 +811,15 @@ function VideoPlayer({file, streamUrl, active = true}) {
 
     if (typeof window.AndroidTransfers?.openNativeVideo === "function") {
         return (
-            <div className="flex h-full min-h-48 items-center justify-center rounded-lg bg-black px-5 text-center text-sm text-white/70">
-                Opening native StoreLimitless player…
+            <div className="flex h-full min-h-48 flex-col items-center justify-center gap-3 rounded-lg bg-black px-5 text-center text-sm text-white/70">
+                <span>StoreLimitless native player</span>
+                <button
+                    type="button"
+                    onClick={() => window.AndroidTransfers.openNativeVideo(streamUrl, file?.name || "Video")}
+                    className="rounded-md border border-[#3ecf8e]/50 bg-[#17643d] px-5 py-2 text-xs font-semibold text-white hover:bg-[#1d794a]"
+                >
+                    Open video
+                </button>
             </div>
         );
     }

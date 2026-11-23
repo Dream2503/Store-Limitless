@@ -270,9 +270,20 @@ class NativeVideoPlayerActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    private var resumeAfterStop = false
+
     override fun onStop() {
-        super.onStop()
+        resumeAfterStop = player?.isPlaying == true
         player?.pause()
+        super.onStop()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (resumeAfterStop) {
+            resumeAfterStop = false
+            player?.play()
+        }
     }
 
     override fun onDestroy() {

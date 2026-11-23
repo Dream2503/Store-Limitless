@@ -1,6 +1,7 @@
 # Android-only embedded StoreLimitless server dependencies.
 # Deliberately excludes desktop-only psycopg, Redis server, Playwright, pyftpdlib,
-# asyncssh and Python libtorrent. Android uses pg8000 + SQLiteRedisClient.
+# asyncssh and Python libtorrent. Android uses pg8000 + SQLiteRedisClient and
+# the native Android WebView; Playwright's desktop Chromium binaries cannot run here.
 fastapi==0.103.2
 uvicorn==0.23.2
 pydantic==1.10.24

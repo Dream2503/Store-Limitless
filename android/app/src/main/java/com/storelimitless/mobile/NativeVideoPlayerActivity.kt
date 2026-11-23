@@ -19,6 +19,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 
@@ -36,6 +37,7 @@ class NativeVideoPlayerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
         window.decorView.systemUiVisibility =
@@ -134,7 +136,20 @@ class NativeVideoPlayerActivity : Activity() {
         val mediaItem = MediaItem.Builder()
             .setUri(url)
             .build()
-        val exo = ExoPlayer.Builder(this).build()
+        val loadControl = DefaultLoadControl.Builder()
+            // Start without waiting for a huge download, then keep a useful
+            // reserve for variable mobile/Wi-Fi throughput.
+            .setBufferDurationsMs(
+                15_000, // minimum buffer
+                90_000, // maximum buffer
+                2_500,  // initial playback
+                6_000   // playback after rebuffer
+            )
+            .build()
+        val exo = ExoPlayer.Builder(this)
+            .setLoadControl(loadControl)
+            .build()
+        exo.setHandleAudioBecomingNoisy(true)
         player = exo
         playerView.player = exo
         exo.addListener(object : Player.Listener {
@@ -197,11 +212,12 @@ class NativeVideoPlayerActivity : Activity() {
             if (subtitle) add("Off")
             choices.forEach { add(it.label) }
         }.toTypedArray()
-        val selectedIndex = if (subtitle && exo.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) {
-            0
-        } else {
-            choices.indexOfFirst { it.group.isTrackSelected(it.trackIndex) }
-                .let { if (it < 0) if (subtitle) 0 else 0 else it + if (subtitle) 1 else 0 }
+        val selectedChoiceIndex = choices.indexOfFirst { it.group.isTrackSelected(it.trackIndex) }
+        val selectedIndex = when {
+            subtitle && exo.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) -> 0
+            selectedChoiceIndex >= 0 -> selectedChoiceIndex + if (subtitle) 1 else 0
+            subtitle -> 0
+            else -> -1
         }
 
         AlertDialog.Builder(this)
@@ -262,6 +278,7 @@ class NativeVideoPlayerActivity : Activity() {
         playerView.player = null
         player?.release()
         player = null
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onDestroy()
     }
 

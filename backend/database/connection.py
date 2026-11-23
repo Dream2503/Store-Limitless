@@ -198,36 +198,6 @@ try:
 
             DROP TABLE IF EXISTS public_links;
 
-            -- Remove the legacy storage selector only after every existing file
-            -- points to Discord. Legacy non-Discord message references cannot be read by the Discord
-            -- downloader, so refuse a destructive migration that would strand files.
-            DO $remove_legacy_storage_selector$
-            DECLARE
-                has_non_discord_files BOOLEAN := FALSE;
-            BEGIN
-                IF EXISTS (
-                    SELECT 1
-                    FROM information_schema.columns
-                    WHERE table_schema = 'public'
-                      AND table_name = 'files'
-                      AND column_name = 'data_center'
-                ) THEN
-                    EXECUTE
-                        'SELECT EXISTS (
-                            SELECT 1 FROM public.files
-                            WHERE data_center IS DISTINCT FROM ''Discord''
-                        )'
-                    INTO has_non_discord_files;
-
-                    IF has_non_discord_files THEN
-                        RAISE EXCEPTION
-                            'Cannot remove files.data_center: legacy non-Discord files still exist. Export or migrate those files to Discord, then rerun StoreLimitless.';
-                    END IF;
-
-                    ALTER TABLE public.files DROP COLUMN data_center;
-                END IF;
-            END;
-            $remove_legacy_storage_selector$;
             """
         )
         connection.commit()

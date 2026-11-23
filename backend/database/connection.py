@@ -76,7 +76,6 @@ try:
                 type         TEXT        NOT NULL,
                 size         BIGINT      NOT NULL,
                 modified_at  TIMESTAMPTZ NOT NULL,
-                data_center  TEXT        NOT NULL,
                 links        JSONB       NOT NULL DEFAULT '[]'::jsonb,
                 deleted_at   TIMESTAMPTZ,
                 public_slug  TEXT        NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', ''),
@@ -198,6 +197,10 @@ try:
                 CHECK (length(public_slug) = 32 AND public_slug ~ '^[0-9a-f]+$');
 
             DROP TABLE IF EXISTS public_links;
+
+            -- Every stored chunk now belongs to the single Discord storage backend.
+            -- Remove the legacy provider selector from existing installations.
+            ALTER TABLE files DROP COLUMN IF EXISTS data_center;
             """
         )
         connection.commit()

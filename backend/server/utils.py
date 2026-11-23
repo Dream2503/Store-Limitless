@@ -5,9 +5,8 @@ from urllib.parse import ParseResult, urlparse
 
 from fastapi import HTTPException
 
-from core.config import AVAILABLE_DATACENTERS
 
-ValueType: TypeAlias = Literal["data_center", "directory", "file_name", "link"]
+ValueType: TypeAlias = Literal["directory", "file_name", "link"]
 
 
 def perform_validation(value: str, value_type: ValueType) -> str:
@@ -16,10 +15,6 @@ def perform_validation(value: str, value_type: ValueType) -> str:
     value = value.strip()
 
     match value_type:
-        case "data_center":
-            if value not in AVAILABLE_DATACENTERS:
-                raise HTTPException(status_code=400, detail="Invalid data center")
-
         case "directory":
             value = "/" + value.strip("/") if value.strip("/") else "/"
             parts: list[str] = value.split("/")[1:]

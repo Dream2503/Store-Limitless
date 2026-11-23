@@ -24,11 +24,10 @@ from backend.database.redis_server import Redis
 from backend.server.jwt_handler import get_current_user
 from backend.server.security import create_public_zip_token, resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
 from backend.server.zip_stream import VirtualZip64Archive, ZipStreamEntry, stream_zip64
-from core.data_center import Database
+from core.storage import Database
 from core.stream import Stream
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.discord_ import Discord
-from core.utils.telegram_ import Telegram
 from core.utils.progress import Progress
 from .upload_state import get_upload_job_metadata
 
@@ -39,7 +38,7 @@ router: APIRouter = APIRouter()
 async def ready() -> JSONResponse:
     """Report whether at least one configured storage provider is connected."""
 
-    return JSONResponse({"ready": Discord.ready or Telegram.ready})
+    return JSONResponse({"ready": Discord.ready})
 
 
 @router.get("/upload/{job_id}/status")
@@ -780,7 +779,6 @@ def _record_zip_file_identity(archive_identity: list[dict[str, object]], entry_n
         "id": file.id,
         "size": max(0, int(file.size or 0)),
         "modified_at": file.modified_at.isoformat(),
-        "data_center": file.data_center,
         "links": file.links,
     })
 
@@ -905,7 +903,7 @@ def _public_folder_zip_records_sync(
         directory_ids = [int(row["id"]) for row in valid_rows.values()]
         file_rows = connection.execute(
             """
-            SELECT id, directory_id, name, type, size, modified_at, data_center,
+            SELECT id, directory_id, name, type, size, modified_at,
                    links, deleted_at, username, public_slug
             FROM files
             WHERE username = %s
@@ -954,7 +952,6 @@ def _public_folder_zip_records_sync(
             size=max(0, int(row["size"] or 0)),
             modified_at=row["modified_at"],
             deleted_at=None,
-            data_center=str(row["data_center"]),
             links=links,
             username=username,
             public_slug=str(row["public_slug"]),

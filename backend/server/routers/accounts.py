@@ -25,7 +25,8 @@ from backend.database.redis_server import Redis
 from backend.server.jwt_handler import OAuth2_scheme, create_access_token, get_current_user, register_session, revoke_session, verify_token
 from backend.server.security import hash_password, verify_password
 from core.config import TRANSFER_PATH
-from core.data_center import DataCenter, Database
+from core.storage import Database
+from core.utils.discord_ import Discord
 from core.transfer import file_upload
 from core.utils import write_log
 
@@ -141,7 +142,6 @@ async def get_metadata(user: User = Depends(get_current_user)) -> JSONResponse:
 # The clipboard is one hidden JSON text file per account in /home. Each
 # entry is an object with its own UUID and timestamp, so create/copy/delete
 # operations rewrite the same stored file instead of creating database rows.
-CLIPBOARD_DATA_CENTER = "Discord"
 CLIPBOARD_IMAGE_MIME_TYPES = {
     "image/png": b"\x89PNG\r\n\x1a\n",
     "image/jpeg": b"\xff\xd8\xff",
@@ -201,7 +201,7 @@ def _get_clipboard_file_sync(username: str) -> File | None:
         row = connection.execute(
             """
             SELECT f.id, f.directory_id, f.name, f.type, f.size, f.modified_at,
-                   f.deleted_at, f.data_center, f.links, f.username, f.public_slug
+                   f.deleted_at, f.links, f.username, f.public_slug
             FROM files AS f
             INNER JOIN directories AS d
                 ON d.id = f.directory_id AND d.username = f.username
@@ -218,8 +218,8 @@ def _get_clipboard_file_sync(username: str) -> File | None:
     return File(**row) if row is not None else None
 
 
-def _get_clipboard_home_sync(username: str) -> tuple[int, str]:
-    """Return the user's home directory ID and preferred existing storage provider."""
+def _get_clipboard_home_sync(username: str) -> int:
+    """Return the user's home directory ID for the clipboard document."""
 
     with POOL.connection() as connection:
         directory = connection.execute(
@@ -231,38 +231,21 @@ def _get_clipboard_home_sync(username: str) -> tuple[int, str]:
             """,
             (username,),
         ).fetchone()
-        provider = connection.execute(
-            """
-            SELECT data_center
-            FROM files
-            WHERE username = %s
-              AND deleted_at IS NULL
-              AND name <> %s
-              AND data_center IN ('Discord', 'Telegram')
-            ORDER BY modified_at DESC, id DESC
-            LIMIT 1;
-            """,
-            (username, SYSTEM_CLIPBOARD_FILE_NAME),
-        ).fetchone()
 
     if directory is None:
         raise RuntimeError("The user's home directory could not be found")
 
-    return int(directory["id"]), str(provider["data_center"]) if provider else CLIPBOARD_DATA_CENTER
+    return int(directory["id"])
 
 
 async def _read_clipboard_document(file: File) -> list[dict[str, str]]:
-    """Download and decode the one JSON clipboard file from its configured storage provider."""
-
-    provider = DataCenter(file.data_center)
-    if provider is None:
-        raise RuntimeError("The clipboard file uses an unavailable storage provider")
+    """Download and decode the account's clipboard document from Discord storage."""
 
     parts: list[bytes] = []
-    chunk_size = int(provider.MAX_SIZE)
+    chunk_size = int(Discord.MAX_SIZE)
     for part_index in range(len(file.links)):
         expected_size = min(chunk_size, max(0, int(file.size or 0) - part_index * chunk_size))
-        parts.append(await file.download_part(part_index, provider, expected_size))
+        parts.append(await file.download_part(part_index, expected_size))
     raw = b"".join(parts)
 
     if len(raw) != int(file.size or 0):
@@ -338,7 +321,7 @@ async def _write_clipboard_document(username: str, items: list[dict[str, str]], 
             await output.write(payload)
 
         if file is None:
-            directory_id, data_center = await to_thread(_get_clipboard_home_sync, username)
+            directory_id = await to_thread(_get_clipboard_home_sync, username)
             file = File(
                 directory_id=directory_id,
                 name=SYSTEM_CLIPBOARD_FILE_NAME,
@@ -346,7 +329,6 @@ async def _write_clipboard_document(username: str, items: list[dict[str, str]], 
                 size=0,
                 modified_at=datetime.now(timezone.utc),
                 links=[],
-                data_center=data_center,
                 username=username,
             )
             async with aclosing(file_upload(

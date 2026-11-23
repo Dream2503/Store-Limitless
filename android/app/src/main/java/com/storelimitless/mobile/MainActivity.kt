@@ -922,6 +922,33 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun openNativeVideo(streamUrl: String, filename: String) {
+            val uri = runCatching { Uri.parse(streamUrl) }.getOrNull()
+            if (
+                uri == null ||
+                uri.scheme != "http" ||
+                uri.host !in setOf("127.0.0.1", "localhost") ||
+                !uri.path.orEmpty().startsWith("/public/stream/")
+            ) {
+                runOnUiThread { showMessage("This video link cannot be played by StoreLimitless.") }
+                return
+            }
+
+            runOnUiThread {
+                try {
+                    startActivity(
+                        Intent(this@MainActivity, NativeVideoPlayerActivity::class.java)
+                            .putExtra(NativeVideoPlayerActivity.EXTRA_STREAM_URL, streamUrl)
+                            .putExtra(NativeVideoPlayerActivity.EXTRA_FILENAME, filename.take(512))
+                    )
+                } catch (error: Exception) {
+                    Log.e(TAG, "Could not open native video player", error)
+                    showMessage("The native video player could not be opened.")
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun openVideoExternally(streamUrl: String) {
             val uri = runCatching { Uri.parse(streamUrl) }.getOrNull()
             if (

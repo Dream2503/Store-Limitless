@@ -370,7 +370,8 @@ internal class AndroidBhadooRenderer {
                     window.__storeLimitlessBhadooResult = JSON.stringify({
                         url: location.href,
                         title: document.title || '',
-                        html: document.documentElement.outerHTML || ''
+                        html: document.documentElement.outerHTML || '',
+                        pages: renderedPages
                     });
                 } catch (error) {
                     window.__storeLimitlessBhadooResult = JSON.stringify({

@@ -92,7 +92,11 @@ service has an Android implementation yet:
   Android-ABI libtorrent build and bridge are still required.
 - The desktop FTP server, Playwright/browser automation, Cloudflare Tunnel
   manager, and desktop Redis server are not bundled. They are not required for
-  local WebView access to the API and ordinary file uploads/downloads.
+  local WebView access to the API and ordinary file uploads/downloads. Playwright's
+  managed Chromium binaries target desktop operating systems; this APK uses
+  Android's native WebView instead. JavaScript-rendered Bhadoo GDIndex imports
+  therefore remain desktop-only. Standard HTTP directory indexes continue to
+  use the Android-compatible HTTP parser.
 - Android background scheduling keeps the app process eligible while
   transfers are active. A WebView upload still owns browser File handles, so a
   force-stop or process death can interrupt an in-flight upload. This build

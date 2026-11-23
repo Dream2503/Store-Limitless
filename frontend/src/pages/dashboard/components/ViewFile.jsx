@@ -556,6 +556,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
     }, [isNativeMedia3, nativeBridge]);
 
     const handleSurfacePointerDown = useCallback((event) => {
+        if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
         if (event.pointerType !== "touch") return;
 
         window.clearTimeout(longPressTimerRef.current);
@@ -637,6 +638,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
     }, [isNativeMedia3, restoreLongPressSpeed, revealControls, seekBy]);
 
     const handleVideoClick = useCallback((event) => {
+        if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
         // Clicking the video surface explicitly gives the player keyboard focus,
         // so left/right seek it until focus moves elsewhere.
         wrapRef.current?.focus({preventScroll: true});
@@ -654,9 +656,10 @@ function VideoPlayer({file, streamUrl, active = true}) {
         window.clearTimeout(clickTimerRef.current);
         clickTimerRef.current = null;
         revealControls();
-    }, [revealControls]);
+    }, [isNativeMedia3, revealControls]);
 
-    const handleVideoDoubleClick = useCallback(() => {
+    const handleVideoDoubleClick = useCallback((event) => {
+        if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
         window.clearTimeout(clickTimerRef.current);
         clickTimerRef.current = null;
 
@@ -665,7 +668,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
         if (Date.now() - lastTouchPointerAtRef.current < 800) return;
 
         void toggleFullscreen();
-    }, [toggleFullscreen]);
+    }, [isNativeMedia3, toggleFullscreen]);
 
     const setProgressFromPointer = useCallback((event) => {
         const bar = progressRef.current;
@@ -758,7 +761,8 @@ function VideoPlayer({file, streamUrl, active = true}) {
         if (event.ctrlKey || event.metaKey || event.altKey) return;
 
         if (key === "Escape") {
-            if (showShortcuts) { event.preventDefault(); setShowShortcuts(false); }
+            if (trackMenuType) { event.preventDefault(); setTrackMenuType(""); }
+            else if (showShortcuts) { event.preventDefault(); setShowShortcuts(false); }
             else if (fullscreen || document.fullscreenElement) { event.preventDefault(); void toggleFullscreen(); }
             return;
         }
@@ -849,7 +853,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
         if (key === "," && livePaused) { event.preventDefault(); seekBy(-1 / 30, false); return; }
         if (key === "." && livePaused) event.preventDefault(), seekBy(1 / 30, false);
     }, [
-        active, captionsOn, changeVolume, duration, fullscreen, isNativeMedia3, jumpChapter, muted,
+        active, captionsOn, changeVolume, duration, fullscreen, isNativeMedia3, jumpChapter, muted, trackMenuType,
         nativeBridge, playbackRate, playing, revealControls, seekBy, seekTo, showShortcuts, showCenterFeedback,
         textTracks.length, toggleCaptions, toggleFullscreen, toggleMute, togglePlayback, volume,
     ]);

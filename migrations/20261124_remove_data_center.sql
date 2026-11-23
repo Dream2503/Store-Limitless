@@ -1,6 +1,7 @@
 -- One-time migration after every existing file has been verified as Discord-backed.
 -- Run the diagnostic query below first:
 -- SELECT data_center, COUNT(*) FROM public.files GROUP BY data_center;
+-- SELECT id, name, size, data_center FROM public.files WHERE data_center IS DISTINCT FROM 'Discord';
 --
 -- This intentionally refuses to drop the column while any non-Discord row exists.
 -- Such rows contain message references that the Discord-only application cannot read.

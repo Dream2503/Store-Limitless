@@ -19,7 +19,6 @@ class Storage:
     """Storage interface and owner of the shared chunk cache."""
 
     NAME: str
-    USES_CDN: bool = False
     TOKEN: str
     FILE_DUMP_ID: int
     MAX_SIZE: int = 10 * 1024 * 1024
@@ -110,12 +109,8 @@ class Storage:
             chunk: bytes,
             filename: str,
             progress: Progress,
-    ) -> str | tuple[str, str | None]:
-        """Upload a chunk and return its message reference, optionally with a CDN URL.
-
-        The Discord storage client returns a
-        (message_reference, cdn_url) pair from the same upload operation.
-        """
+    ) -> tuple[str, str]:
+        """Upload a chunk and return its Discord message reference and CDN URL."""
 
         raise NotImplementedError("Storage implementations must implement upload().")
 

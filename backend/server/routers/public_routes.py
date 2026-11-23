@@ -222,7 +222,8 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
     # that response, or the browser reports a content-length mismatch on a normal
     # preload/seek cancellation. Explicit byte ranges remain length-delimited, and
     # attachment downloads retain Content-Length for download progress/resume.
-    if partial or attachment or head_only:
+    native_media_player = request.headers.get("x-storelimitless-player", "").casefold() == "media3"
+    if partial or attachment or head_only or native_media_player:
         headers["Content-Length"] = str(length)
 
     if partial:

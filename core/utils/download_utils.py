@@ -35,7 +35,7 @@ from yt_dlp import YoutubeDL
 
 from backend.database.models import Directory, File
 from core.config import TRANSFER_PATH
-from core.data_center import DataCenter
+from core.utils.discord_ import Discord
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.progress import Progress
 from core.utils.upload_manager import (
@@ -992,9 +992,7 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
 
     from core.transfer import file_upload
 
-    data_center: type[DataCenter] | None = DataCenter(file.data_center)
-    if data_center is None:
-        raise ValueError(f"Unsupported data center: {file.data_center}")
+    storage = Discord
 
     base_directory: Directory | None = await Directory.get(file.username, did=file.directory_id)
     if base_directory is None or base_directory.id is None:
@@ -1174,7 +1172,6 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
                         size=actual_size,
                         modified_at=datetime.now(timezone.utc),
                         links=[],
-                        data_center=file.data_center,
                         username=file.username,
                     )
                     async with aclosing(
@@ -1234,7 +1231,7 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
                     })
                     write_log(
                         "INFO",
-                        data_center,
+                        storage,
                         "GOOGLE DRIVE",
                         file.username,
                         f"Imported folder file index={index} path={relative_path!r} size={actual_size}",
@@ -1248,7 +1245,7 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
                 })
                 write_log(
                     "ERROR",
-                    data_center,
+                    storage,
                     "GOOGLE DRIVE",
                     file.username,
                     f"Failed to import folder entry {item.get('path')}: {sanitize_sensitive_urls(str(error))}",
@@ -1381,7 +1378,7 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
         yield progress
         write_log(
             "INFO" if not failures else "WARNING",
-            data_center,
+            storage,
             "GOOGLE DRIVE",
             file.username,
             f"Folder import finished for {root_name}: {len(items) - failures} succeeded, {failures} failed",
@@ -1405,10 +1402,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
 
     from core.transfer import file_upload
 
-    data_center: type[DataCenter] | None = DataCenter(file.data_center)
-
-    if data_center is None:
-        raise ValueError(f"Unsupported data center: {file.data_center}")
+    storage = Discord
 
     base_directory: Directory | None = await Directory.get(file.username, did=file.directory_id)
 
@@ -1449,7 +1443,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             raise RuntimeError("Torrent returned an invalid piece length")
 
         file_offset = int(torrent_files.file_offset(index))
-        chunk_size = max(1, int(data_center.MAX_SIZE))
+        chunk_size = max(1, int(storage.MAX_SIZE))
         available = 0
 
         while available < local_size:
@@ -1570,7 +1564,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             })
             write_log(
                 "INFO",
-                data_center,
+                storage,
                 "TORRENT",
                 file.username,
                 f"Uploaded streamed torrent file {sequence}: {relative_name}",
@@ -1626,7 +1620,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             )
 
     try:
-        write_log("INFO", data_center, "TORRENT", file.username, f"Starting magnet download: {safe_link}")
+        write_log("INFO", storage, "TORRENT", file.username, f"Starting magnet download: {safe_link}")
         torrent_session = cast("TorrentSession", libtorrent.session({
             "listen_interfaces": "0.0.0.0:0",
             "enable_dht": True,
@@ -1852,7 +1846,6 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         size=0,
                         modified_at=datetime.now(timezone.utc),
                         links=[],
-                        data_center=file.data_center,
                         username=file.username,
                     )
 
@@ -1905,7 +1898,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     local_size,
                     producer,
                 ) = context
-                first_upload_size = min(max(1, int(data_center.MAX_SIZE)), local_size)
+                first_upload_size = min(max(1, int(storage.MAX_SIZE)), local_size)
                 if stream_safe_bytes.get(index, 0) < first_upload_size:
                     continue
 
@@ -1921,7 +1914,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 })
                 write_log(
                     "INFO",
-                    data_center,
+                    storage,
                     "TORRENT",
                     file.username,
                     f"Starting streamed upload {scheduled_count}/{len(selected_order)}: {relative_display_path}",
@@ -1961,7 +1954,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     processed_indices.add(index)
                     write_log(
                         "ERROR",
-                        data_center,
+                        storage,
                         "TORRENT",
                         file.username,
                         f"Failed to stream torrent file {item.get('name')!r}: {sanitize_sensitive_urls(str(error))}",
@@ -2160,7 +2153,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
         final_progress.torrent_items = [dict(item) for item in tray_items]
         write_log(
             "INFO" if not failed_count else "WARNING",
-            data_center,
+            storage,
             "TORRENT",
             file.username,
             f"Torrent download with concurrent chunk uploads finished: {saved_count} succeeded, {failed_count} failed, {total_upload_bytes} bytes selected",
@@ -2169,7 +2162,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
 
     except Exception as error:
         details: str = sanitize_sensitive_urls(f"{error}\n{format_exc()}")
-        write_log("ERROR", data_center, "TORRENT", file.username, f"Torrent import failed: {details}")
+        write_log("ERROR", storage, "TORRENT", file.username, f"Torrent import failed: {details}")
         raise
 
     finally:

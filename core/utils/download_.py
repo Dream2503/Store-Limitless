@@ -17,7 +17,7 @@ from requests import Response, get
 
 from backend.database.models import File
 from core.config import TRANSFER_PATH
-from core.data_center import DataCenter
+from core.utils.discord_ import Discord
 from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.binaries import get_ffmpeg_path
 from core.utils.download_utils import (
@@ -101,10 +101,7 @@ async def download_unprocessed_link(
 ) -> AsyncGenerator[Progress]:
     """Download a direct HTTP(S)/Google Drive file and upload its growing data under one transfer slot."""
 
-    data_center: type[DataCenter] | None = DataCenter(file.data_center)
-
-    if data_center is None:
-        raise ValueError(f"Unsupported data center: {file.data_center}")
+    storage = Discord
 
     parsed = urlparse(link)
 
@@ -172,7 +169,7 @@ async def download_unprocessed_link(
 
         ticket = await enqueue_ingestion_upload(file.name, file.username)
         write_log(
-            "INFO", data_center, "UPLOAD", file.username,
+            "INFO", storage, "UPLOAD", file.username,
             f"Queued direct-link transfer name={file.name!r} "
             f"source_host={urlparse(link).hostname!r}; source download will start after a slot is acquired.",
         )
@@ -256,7 +253,7 @@ async def download_unprocessed_link(
             async for progress_value in upload_growing_file(
                 file,
                 output,
-                data_center,
+                storage,
                 progress,
                 download_task,
                 total_size,
@@ -273,13 +270,13 @@ async def download_unprocessed_link(
         file.type = get_file_mime_type(file.name, response_type or file.type or "application/octet-stream")
         file.modified_at = datetime.now(timezone.utc)
         write_log(
-            "INFO", data_center, "UPLOAD", file.username,
+            "INFO", storage, "UPLOAD", file.username,
             f"Direct-link original chunks uploaded name={file.name!r} size={file.size}.",
         )
 
     except Exception as error:
         write_log(
-            "ERROR", data_center, "UPLOAD", file.username,
+            "ERROR", storage, "UPLOAD", file.username,
             f"Remote download/upload failed name={file.name!r}: "
             f"{sanitize_sensitive_urls(str(error) + chr(10) + format_exc())}",
         )

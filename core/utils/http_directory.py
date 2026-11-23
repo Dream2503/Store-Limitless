@@ -19,7 +19,7 @@ from typing import Any
 from requests import Response, get
 
 from backend.database.models import Directory, File
-from core.data_center import DataCenter
+from core.utils.discord_ import Discord
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.download_utils import ensure_torrent_directory, safe_torrent_component, torrent_relative_parts
 from core.utils.progress import Progress
@@ -905,9 +905,7 @@ async def download_http_directory(
 ) -> AsyncGenerator[Progress]:
     """Download every indexed file and store it beneath a new directory in StoreLimitless."""
 
-    data_center = DataCenter(file.data_center)
-    if data_center is None:
-        raise ValueError(f"Unsupported data center: {file.data_center}")
+    storage = Discord
 
     base_directory = await Directory.get(file.username, did=file.directory_id)
     if base_directory is None or base_directory.id is None:
@@ -1099,7 +1097,6 @@ async def download_http_directory(
                 size=entry.size,
                 modified_at=datetime.now(timezone.utc),
                 links=[],
-                data_center=file.data_center,
                 username=file.username,
             )
 
@@ -1207,7 +1204,7 @@ async def download_http_directory(
                     "message": "Completed",
                 })
                 write_log(
-                    "INFO", data_center, "HTTP DIRECTORY", file.username,
+                    "INFO", storage, "HTTP DIRECTORY", file.username,
                     f"Imported HTTP directory file index={index} path={final_path!r} size={final_size}",
                 )
             except Exception as error:
@@ -1216,7 +1213,7 @@ async def download_http_directory(
                     "message": f"Download/upload failed: {sanitize_sensitive_urls(str(error))[:180]}",
                 })
                 write_log(
-                    "ERROR", data_center, "HTTP DIRECTORY", file.username,
+                    "ERROR", storage, "HTTP DIRECTORY", file.username,
                     f"Failed to import HTTP directory entry {target_path!r}: {sanitize_sensitive_urls(str(error))}",
                 )
             finally:
@@ -1257,7 +1254,7 @@ async def download_http_directory(
         yield progress
         write_log(
             "INFO" if not failures else "WARNING",
-            data_center,
+            storage,
             "HTTP DIRECTORY",
             file.username,
             f"HTTP directory import finished for {listing.root_name!r}: "

@@ -172,6 +172,9 @@ function VideoPlayer({file, streamUrl, active = true}) {
     const [playbackError, setPlaybackError] = useState("");
     const [showShortcuts, setShowShortcuts] = useState(false);
     const [textTracks, setTextTracks] = useState([]);
+    const [nativeTracks, setNativeTracks] = useState({audio: [], video: [], text: []});
+    const [trackMenuType, setTrackMenuType] = useState("");
+    const [nativeCaptionLines, setNativeCaptionLines] = useState([]);
     const [captionsOn, setCaptionsOn] = useState(false);
     const [captionFontSize, setCaptionFontSize] = useState(16);
     const [bufferedPercent, setBufferedPercent] = useState(0);
@@ -180,17 +183,103 @@ function VideoPlayer({file, streamUrl, active = true}) {
     const [seekFeedback, setSeekFeedback] = useState(null);
     const [holdSpeedActive, setHoldSpeedActive] = useState(false);
     const [activeSource, setActiveSource] = useState(streamUrl);
-    const nativeLaunchUrlRef = useRef("");
+    const nativeBridge = window.AndroidTransfers;
+    const isNativeMedia3 = typeof nativeBridge?.openNativeVideo === "function";
 
-    // Android uses Media3 for progressive container demuxing. Desktop browsers
-    // continue using the existing HTMLMediaElement implementation below.
+    // The Android Media3 engine supplies video frames and the timeline. React
+    // remains responsible for the visible player controls and track menus.
     useEffect(() => {
-        const bridge = window.AndroidTransfers;
-        if (!active || typeof bridge?.openNativeVideo !== "function" || !streamUrl) return;
-        if (nativeLaunchUrlRef.current === streamUrl) return;
-        nativeLaunchUrlRef.current = streamUrl;
-        bridge.openNativeVideo(streamUrl, file?.name || "Video");
-    }, [active, file?.name, streamUrl]);
+        if (!isNativeMedia3 || !active || !streamUrl) return undefined;
+
+        const handleNativeState = (event) => {
+            const state = event.detail || {};
+            if (Number.isFinite(Number(state.currentTime))) setCurrentTime(Math.max(0, Number(state.currentTime)));
+            if (Number.isFinite(Number(state.duration))) setDuration(Math.max(0, Number(state.duration)));
+            if (Number.isFinite(Number(state.bufferedPercent))) setBufferedPercent(Math.max(0, Math.min(100, Number(state.bufferedPercent))));
+            if (typeof state.playing === "boolean") setPlaying(state.playing);
+            if (typeof state.buffering === "boolean") setBuffering(state.buffering);
+            if (Number.isFinite(Number(state.volume))) setVolume(Math.max(0, Math.min(1, Number(state.volume))));
+            if (typeof state.muted === "boolean") setMuted(state.muted);
+            if (Number.isFinite(Number(state.playbackRate))) setPlaybackRate(Number(state.playbackRate));
+            if (state.ended) setControlsVisible(true);
+        };
+        const handleNativeTracks = (event) => {
+            const tracks = event.detail || {};
+            const normalized = {
+                audio: Array.isArray(tracks.audio) ? tracks.audio : [],
+                video: Array.isArray(tracks.video) ? tracks.video : [],
+                text: Array.isArray(tracks.text) ? tracks.text : [],
+            };
+            setNativeTracks(normalized);
+            setTextTracks(normalized.text);
+            setCaptionsOn(normalized.text.some((track) => track.selected));
+        };
+        const handleNativeCaptions = (event) => {
+            const lines = event.detail?.lines;
+            setNativeCaptionLines(Array.isArray(lines) ? lines.filter((line) => typeof line === "string" && line.trim()) : []);
+        };
+        const handleNativeError = (event) => {
+            setBuffering(false);
+            setPlaybackError(String(event.detail?.message || "Native video playback failed."));
+        };
+
+        window.addEventListener("storelimitless:native-video-state", handleNativeState);
+        window.addEventListener("storelimitless:native-video-tracks", handleNativeTracks);
+        window.addEventListener("storelimitless:native-video-captions", handleNativeCaptions);
+        window.addEventListener("storelimitless:native-video-error", handleNativeError);
+        nativeBridge.openNativeVideo(streamUrl, file?.name || "Video");
+        nativeBridge.setNativeVideoVolume?.(volume, muted);
+        nativeBridge.setNativeVideoPlaybackRate?.(playbackRate);
+
+        return () => {
+            window.removeEventListener("storelimitless:native-video-state", handleNativeState);
+            window.removeEventListener("storelimitless:native-video-tracks", handleNativeTracks);
+            window.removeEventListener("storelimitless:native-video-captions", handleNativeCaptions);
+            window.removeEventListener("storelimitless:native-video-error", handleNativeError);
+            nativeBridge.closeNativeVideo?.();
+        };
+    }, [active, file?.name, isNativeMedia3, streamUrl]);
+
+    useEffect(() => {
+        if (!isNativeMedia3) return;
+        nativeBridge.setNativeVideoVolume?.(volume, muted);
+    }, [isNativeMedia3, muted, nativeBridge, volume]);
+
+    useEffect(() => {
+        if (!isNativeMedia3) return;
+        nativeBridge.setNativeVideoPlaybackRate?.(playbackRate);
+    }, [isNativeMedia3, nativeBridge, playbackRate]);
+
+    useEffect(() => {
+        if (!isNativeMedia3 || !active) return undefined;
+        const updateBounds = () => {
+            const bounds = wrapRef.current?.getBoundingClientRect();
+            if (!bounds || bounds.width <= 0 || bounds.height <= 0) {
+                nativeBridge.setNativeVideoBounds?.(0, 0, 0, 0);
+                return;
+            }
+            nativeBridge.setNativeVideoBounds?.(bounds.left, bounds.top, bounds.width, bounds.height);
+        };
+        let frame = 0;
+        const scheduleBoundsUpdate = () => {
+            window.cancelAnimationFrame(frame);
+            frame = window.requestAnimationFrame(updateBounds);
+        };
+        const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleBoundsUpdate) : null;
+        if (wrapRef.current) observer?.observe(wrapRef.current);
+        window.addEventListener("resize", scheduleBoundsUpdate);
+        window.addEventListener("scroll", scheduleBoundsUpdate, true);
+        const interval = window.setInterval(scheduleBoundsUpdate, 500);
+        scheduleBoundsUpdate();
+        return () => {
+            observer?.disconnect();
+            window.removeEventListener("resize", scheduleBoundsUpdate);
+            window.removeEventListener("scroll", scheduleBoundsUpdate, true);
+            window.clearInterval(interval);
+            window.cancelAnimationFrame(frame);
+            nativeBridge.setNativeVideoBounds?.(0, 0, 0, 0);
+        };
+    }, [active, fullscreen, isNativeMedia3, nativeBridge, streamUrl]);
 
     const formatTime = (value) => {
         if (!Number.isFinite(value) || value < 0) return "0:00";
@@ -202,11 +291,12 @@ function VideoPlayer({file, streamUrl, active = true}) {
 
     const updateBuffered = useCallback(() => {
         const video = videoRef.current;
+        if (isNativeMedia3) return;
         if (!video || !Number.isFinite(video.duration) || video.duration <= 0) { setBufferedPercent(0); return; }
         let end = 0;
         for (let index = 0; index < video.buffered.length; index += 1) end = Math.max(end, video.buffered.end(index));
         setBufferedPercent(Math.max(0, Math.min(100, (end / video.duration) * 100)));
-    }, []);
+    }, [isNativeMedia3]);
 
     const showCenterFeedback = useCallback((kind, label = "") => {
         setCenterFeedback({kind, label});
@@ -223,15 +313,30 @@ function VideoPlayer({file, streamUrl, active = true}) {
     const revealControls = useCallback(() => {
         setControlsVisible(true);
         window.clearTimeout(controlsTimerRef.current);
-        if (videoRef.current && !videoRef.current.paused && !showShortcuts) {
+        const currentlyPlaying = isNativeMedia3 ? playing : Boolean(videoRef.current && !videoRef.current.paused);
+        if (currentlyPlaying && !showShortcuts) {
             controlsTimerRef.current = window.setTimeout(() => {
-                if (videoRef.current && !videoRef.current.paused && !showShortcuts) setControlsVisible(false);
+                const stillPlaying = isNativeMedia3 ? playing : Boolean(videoRef.current && !videoRef.current.paused);
+                if (stillPlaying && !showShortcuts) setControlsVisible(false);
             }, 3000);
         }
-    }, [showShortcuts]);
+    }, [isNativeMedia3, playing, showShortcuts]);
 
     const togglePlayback = useCallback(() => {
         const video = videoRef.current;
+        if (isNativeMedia3) {
+            setPlaybackError("");
+            if (playing) {
+                nativeBridge.pauseNativeVideo?.();
+                showCenterFeedback("pause");
+            } else {
+                setBuffering(true);
+                nativeBridge.playNativeVideo?.();
+                showCenterFeedback("play");
+            }
+            revealControls();
+            return;
+        }
         if (!video) return;
         if (video.paused || video.ended) {
             setPlaybackError("");
@@ -251,54 +356,83 @@ function VideoPlayer({file, streamUrl, active = true}) {
             showCenterFeedback("pause");
         }
         revealControls();
-    }, [revealControls, showCenterFeedback]);
+    }, [isNativeMedia3, nativeBridge, playing, revealControls, showCenterFeedback]);
 
     // Keep hidden persistent viewers silent while the dashboard view is active.
     useEffect(() => {
         if (!active) {
-            videoRef.current?.pause();
+            if (isNativeMedia3) {
+                nativeBridge.pauseNativeVideo?.();
+                nativeBridge.setNativeVideoBounds?.(0, 0, 0, 0);
+            } else {
+                videoRef.current?.pause();
+            }
             setControlsVisible(true);
         }
-    }, [active]);
+    }, [active, isNativeMedia3, nativeBridge]);
 
     const seekTo = useCallback((time) => {
+        if (isNativeMedia3) {
+            if (!Number.isFinite(duration) || duration <= 0) return false;
+            const next = Math.max(0, Math.min(duration, time));
+            nativeBridge.seekNativeVideo?.(next);
+            setCurrentTime(next);
+            return true;
+        }
         const video = videoRef.current;
         if (!video || !Number.isFinite(video.duration)) return false;
         video.currentTime = Math.max(0, Math.min(video.duration, time));
         setCurrentTime(video.currentTime);
         updateBuffered();
         return true;
-    }, [updateBuffered]);
+    }, [duration, isNativeMedia3, nativeBridge, updateBuffered]);
 
     const seekBy = useCallback((seconds, feedback = true) => {
+        if (isNativeMedia3) {
+            if (!Number.isFinite(duration) || duration <= 0) return;
+            const next = Math.max(0, Math.min(duration, currentTime + seconds));
+            nativeBridge.seekNativeVideo?.(next);
+            setCurrentTime(next);
+            if (feedback) showSeekFeedback(seconds);
+            return;
+        }
         const video = videoRef.current;
         if (!video || !Number.isFinite(video.duration)) return;
         const next = Math.max(0, Math.min(video.duration, video.currentTime + seconds));
         video.currentTime = next;
         setCurrentTime(next);
         if (feedback) showSeekFeedback(seconds);
-    }, [showSeekFeedback]);
+    }, [currentTime, duration, isNativeMedia3, nativeBridge, showSeekFeedback]);
 
     const changeVolume = useCallback((nextVolume, feedback = true) => {
         const video = videoRef.current;
         const next = Math.max(0, Math.min(1, Math.round(nextVolume * 100) / 100));
         setVolume(next);
-        if (video) { video.volume = next; video.muted = next === 0; }
+        if (isNativeMedia3) nativeBridge.setNativeVideoVolume?.(next, next === 0);
+        else if (video) { video.volume = next; video.muted = next === 0; }
         setMuted(next === 0);
         if (feedback) showCenterFeedback("volume", Math.round(next * 100) + "%");
-    }, [showCenterFeedback]);
+    }, [isNativeMedia3, nativeBridge, showCenterFeedback]);
 
     const toggleMute = useCallback(() => {
         const video = videoRef.current;
-        const nextMuted = video ? !video.muted : !muted;
-        if (video) video.muted = nextMuted;
+        const nextMuted = isNativeMedia3 ? !muted : video ? !video.muted : !muted;
+        if (isNativeMedia3) nativeBridge.setNativeVideoVolume?.(volume, nextMuted);
+        else if (video) video.muted = nextMuted;
         setMuted(nextMuted);
         showCenterFeedback(nextMuted ? "muted" : "volume", nextMuted ? "Muted" : Math.round((video?.volume ?? volume) * 100) + "%");
-    }, [muted, showCenterFeedback, volume]);
+    }, [isNativeMedia3, muted, nativeBridge, showCenterFeedback, volume]);
 
     const toggleFullscreen = useCallback(async () => {
         const target = wrapRef.current;
         if (!target) return;
+        if (isNativeMedia3) {
+            const nextFullscreen = !fullscreen;
+            setFullscreen(nextFullscreen);
+            nativeBridge.setNativeVideoFullscreen?.(nextFullscreen);
+            revealControls();
+            return;
+        }
         try {
             if (document.fullscreenElement) await document.exitFullscreen();
             else if (target.requestFullscreen) await target.requestFullscreen();
@@ -306,9 +440,13 @@ function VideoPlayer({file, streamUrl, active = true}) {
         } catch {
             // Fullscreen can be unavailable in embedded or permission-restricted browsers.
         }
-    }, []);
+    }, [fullscreen, isNativeMedia3, nativeBridge, revealControls]);
 
     const toggleCaptions = useCallback(() => {
+        if (isNativeMedia3) {
+            setTrackMenuType("text");
+            return;
+        }
         const video = videoRef.current;
         if (!video?.textTracks) return;
         const tracks = Array.from(video.textTracks).filter((track) => track.kind === "captions" || track.kind === "subtitles");
@@ -316,7 +454,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
         const nextOn = !tracks.some((track) => track.mode === "showing");
         tracks.forEach((track, index) => { track.mode = nextOn && index === 0 ? "showing" : "disabled"; });
         setCaptionsOn(nextOn);
-    }, []);
+    }, [isNativeMedia3]);
 
     const updateTrackState = useCallback(() => {
         const tracks = Array.from(videoRef.current?.textTracks || []).filter((track) => track.kind === "captions" || track.kind === "subtitles");
@@ -367,6 +505,12 @@ function VideoPlayer({file, streamUrl, active = true}) {
     }, [activeSource]);
 
     const retryPlayback = useCallback(() => {
+        if (isNativeMedia3) {
+            setPlaybackError("");
+            setBuffering(true);
+            nativeBridge.retryNativeVideo?.();
+            return;
+        }
         const video = videoRef.current;
         if (!video) return;
         setPlaybackError("");
@@ -385,7 +529,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
             setBuffering(false);
             setPlaybackError(`Playback could not restart: ${error?.message || "unknown media error"}`);
         }
-    }, []);
+    }, [isNativeMedia3, nativeBridge]);
 
     const openWithAnotherPlayer = useCallback(() => {
         const bridge = window.AndroidTransfers;
@@ -401,14 +545,15 @@ function VideoPlayer({file, streamUrl, active = true}) {
         if (wasActive) {
             const video = videoRef.current;
             const originalRate = longPressOriginalRateRef.current;
-            if (video && Number.isFinite(originalRate)) video.playbackRate = originalRate;
+            if (isNativeMedia3 && Number.isFinite(originalRate)) nativeBridge.setNativeVideoPlaybackRate?.(originalRate);
+            else if (video && Number.isFinite(originalRate)) video.playbackRate = originalRate;
             longPressActiveRef.current = false;
             longPressOriginalRateRef.current = null;
             setHoldSpeedActive(false);
         }
         longPressPointerIdRef.current = null;
         return wasActive;
-    }, []);
+    }, [isNativeMedia3, nativeBridge]);
 
     const handleSurfacePointerDown = useCallback((event) => {
         if (event.pointerType !== "touch") return;
@@ -419,21 +564,27 @@ function VideoPlayer({file, streamUrl, active = true}) {
         longPressPointerIdRef.current = event.pointerId;
 
         longPressTimerRef.current = window.setTimeout(() => {
+            if (isNativeMedia3 && !playing) {
+                longPressPointerIdRef.current = null;
+                longPressTimerRef.current = null;
+                return;
+            }
             const video = videoRef.current;
-            if (!video || video.paused || video.ended) {
+            if (!isNativeMedia3 && (!video || video.paused || video.ended)) {
                 longPressPointerIdRef.current = null;
                 longPressTimerRef.current = null;
                 return;
             }
 
-            longPressOriginalRateRef.current = video.playbackRate;
+            longPressOriginalRateRef.current = isNativeMedia3 ? playbackRate : video.playbackRate;
             longPressActiveRef.current = true;
-            video.playbackRate = 2;
+            if (isNativeMedia3) nativeBridge.setNativeVideoPlaybackRate?.(2);
+            else video.playbackRate = 2;
             setHoldSpeedActive(true);
             revealControls();
             longPressTimerRef.current = null;
         }, 500);
-    }, [revealControls]);
+    }, [isNativeMedia3, nativeBridge, playbackRate, playing, revealControls]);
 
     // A release outside the video surface must still cancel the temporary speed.
     useEffect(() => {
@@ -452,9 +603,11 @@ function VideoPlayer({file, streamUrl, active = true}) {
     const handleSurfacePointerUp = useCallback((event) => {
         const longPressed = restoreLongPressSpeed();
         if (event.pointerType !== "touch") return;
+        if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
         const video = videoRef.current;
-        if (!video) return;
-        const bounds = video.getBoundingClientRect();
+        const surface = isNativeMedia3 ? wrapRef.current : video;
+        if (!surface) return;
+        const bounds = surface.getBoundingClientRect();
         if (!bounds.width) return;
         const x = (event.clientX - bounds.left) / bounds.width;
         const side = x < 1 / 3 ? "left" : x > 2 / 3 ? "right" : "center";
@@ -481,7 +634,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
             seekBy(side === "right" ? 10 : -10);
             lastTouchTapRef.current = {side: "", time: 0};
         } else lastTouchTapRef.current = {side, time: now};
-    }, [restoreLongPressSpeed, revealControls, seekBy]);
+    }, [isNativeMedia3, restoreLongPressSpeed, revealControls, seekBy]);
 
     const handleVideoClick = useCallback((event) => {
         // Clicking the video surface explicitly gives the player keyboard focus,
@@ -568,15 +721,15 @@ function VideoPlayer({file, streamUrl, active = true}) {
         if (spaceHoldActiveRef.current) {
             const video = videoRef.current;
             const originalRate = spaceHoldOriginalRateRef.current;
-            if (video && Number.isFinite(originalRate)) video.playbackRate = originalRate;
+            if (isNativeMedia3 && Number.isFinite(originalRate)) nativeBridge.setNativeVideoPlaybackRate?.(originalRate);
+            else if (video && Number.isFinite(originalRate)) video.playbackRate = originalRate;
             spaceHoldActiveRef.current = false;
             spaceHoldOriginalRateRef.current = null;
             setHoldSpeedActive(false);
         } else if (toggleQuickPress && active) {
-            // A quick Space press keeps its familiar play/pause behavior.
             togglePlayback();
         }
-    }, [active, togglePlayback]);
+    }, [active, isNativeMedia3, nativeBridge, togglePlayback]);
 
     const handleKeyboardShortcut = useCallback((event) => {
         if (!active) return;
@@ -592,7 +745,11 @@ function VideoPlayer({file, streamUrl, active = true}) {
         revealControls();
         const lower = key.toLowerCase();
         const video = videoRef.current;
-        if (!video) return;
+        if (!video && !isNativeMedia3) return;
+        const liveDuration = isNativeMedia3 ? duration : video.duration;
+        const livePaused = isNativeMedia3 ? !playing : video.paused;
+        const liveVolume = isNativeMedia3 ? volume : video.volume;
+        const liveMuted = isNativeMedia3 ? muted : video.muted;
 
         if (event.ctrlKey && !event.metaKey && !event.altKey) {
             if ((key === "ArrowLeft" || key === "ArrowRight") && jumpChapter(key === "ArrowLeft" ? -1 : 1)) event.preventDefault();
@@ -616,7 +773,8 @@ function VideoPlayer({file, streamUrl, active = true}) {
             const index = PLAYER_SPEED_OPTIONS.indexOf(playbackRate);
             const next = PLAYER_SPEED_OPTIONS[Math.max(0, index - 1)];
             setPlaybackRate(next);
-            video.playbackRate = next;
+            if (isNativeMedia3) nativeBridge.setNativeVideoPlaybackRate?.(next);
+            else video.playbackRate = next;
             showCenterFeedback("speed", next + "×");
             return;
         }
@@ -625,7 +783,8 @@ function VideoPlayer({file, streamUrl, active = true}) {
             const index = PLAYER_SPEED_OPTIONS.indexOf(playbackRate);
             const next = PLAYER_SPEED_OPTIONS[Math.min(PLAYER_SPEED_OPTIONS.length - 1, index < 0 ? 0 : index + 1)];
             setPlaybackRate(next);
-            video.playbackRate = next;
+            if (isNativeMedia3) nativeBridge.setNativeVideoPlaybackRate?.(next);
+            else video.playbackRate = next;
             showCenterFeedback("speed", next + "×");
             return;
         }
@@ -647,14 +806,15 @@ function VideoPlayer({file, streamUrl, active = true}) {
                 window.clearTimeout(spaceHoldTimerRef.current);
                 spaceHoldTimerRef.current = window.setTimeout(() => {
                     const currentVideo = videoRef.current;
-                    if (!currentVideo || currentVideo.paused || currentVideo.ended) {
+                    if (isNativeMedia3 ? !playing : !currentVideo || currentVideo.paused || currentVideo.ended) {
                         spaceHoldTimerRef.current = null;
                         return;
                     }
 
-                    spaceHoldOriginalRateRef.current = currentVideo.playbackRate;
+                    spaceHoldOriginalRateRef.current = isNativeMedia3 ? playbackRate : currentVideo.playbackRate;
                     spaceHoldActiveRef.current = true;
-                    currentVideo.playbackRate = 2;
+                    if (isNativeMedia3) nativeBridge.setNativeVideoPlaybackRate?.(2);
+                    else currentVideo.playbackRate = 2;
                     setHoldSpeedActive(true);
                     revealControls();
                     spaceHoldTimerRef.current = null;
@@ -667,8 +827,8 @@ function VideoPlayer({file, streamUrl, active = true}) {
         if (lower === "l") { event.preventDefault(); seekBy(10); return; }
         if (key === "ArrowLeft") { event.preventDefault(); seekBy(-5); return; }
         if (key === "ArrowRight") { event.preventDefault(); seekBy(5); return; }
-        if (key === "ArrowUp") { event.preventDefault(); changeVolume((video.muted ? 0 : video.volume) + 0.05); return; }
-        if (key === "ArrowDown") { event.preventDefault(); changeVolume((video.muted ? 0 : video.volume) - 0.05); return; }
+        if (key === "ArrowUp") { event.preventDefault(); changeVolume((liveMuted ? 0 : liveVolume) + 0.05); return; }
+        if (key === "ArrowDown") { event.preventDefault(); changeVolume((liveMuted ? 0 : liveVolume) - 0.05); return; }
         if (lower === "m") { event.preventDefault(); toggleMute(); return; }
         if (lower === "f") { event.preventDefault(); void toggleFullscreen(); return; }
         if (lower === "c") {
@@ -681,17 +841,17 @@ function VideoPlayer({file, streamUrl, active = true}) {
         if (!digit && /^Numpad[0-9]$/.test(event.code)) digit = event.code.slice(-1);
         if (digit) {
             event.preventDefault();
-            if (Number.isFinite(video.duration) && video.duration > 0) seekTo((Number(digit) / 10) * video.duration);
+            if (Number.isFinite(liveDuration) && liveDuration > 0) seekTo((Number(digit) / 10) * liveDuration);
             return;
         }
         if (key === "Home") { event.preventDefault(); seekTo(0); return; }
-        if (key === "End") { event.preventDefault(); seekTo(duration || video.duration || 0); return; }
-        if (key === "," && video.paused) { event.preventDefault(); seekBy(-1 / 30, false); return; }
-        if (key === "." && video.paused) event.preventDefault(), seekBy(1 / 30, false);
+        if (key === "End") { event.preventDefault(); seekTo(duration || liveDuration || 0); return; }
+        if (key === "," && livePaused) { event.preventDefault(); seekBy(-1 / 30, false); return; }
+        if (key === "." && livePaused) event.preventDefault(), seekBy(1 / 30, false);
     }, [
-        active, captionsOn, changeVolume, duration, fullscreen, jumpChapter, playbackRate,
-        revealControls, seekBy, seekTo, showShortcuts, showCenterFeedback,
-        textTracks.length, toggleCaptions, toggleFullscreen, toggleMute, togglePlayback,
+        active, captionsOn, changeVolume, duration, fullscreen, isNativeMedia3, jumpChapter, muted,
+        nativeBridge, playbackRate, playing, revealControls, seekBy, seekTo, showShortcuts, showCenterFeedback,
+        textTracks.length, toggleCaptions, toggleFullscreen, toggleMute, togglePlayback, volume,
     ]);
 
     useEffect(() => {
@@ -719,7 +879,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
 
     useEffect(() => {
         const tracks = videoRef.current?.textTracks;
-        if (!tracks) return undefined;
+        if (!tracks || isNativeMedia3) return undefined;
         tracks.addEventListener?.("addtrack", updateTrackState);
         tracks.addEventListener?.("removetrack", updateTrackState);
         tracks.addEventListener?.("change", updateTrackState);
@@ -729,7 +889,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
             tracks.removeEventListener?.("removetrack", updateTrackState);
             tracks.removeEventListener?.("change", updateTrackState);
         };
-    }, [activeSource, updateTrackState]);
+    }, [activeSource, isNativeMedia3, updateTrackState]);
 
 
     useEffect(() => {
@@ -754,14 +914,15 @@ function VideoPlayer({file, streamUrl, active = true}) {
         if (playing && !showShortcuts) {
             window.clearTimeout(controlsTimerRef.current);
             controlsTimerRef.current = window.setTimeout(() => {
-                if (videoRef.current && !videoRef.current.paused && !showShortcuts) setControlsVisible(false);
+                const stillPlaying = isNativeMedia3 ? playing : Boolean(videoRef.current && !videoRef.current.paused);
+                if (stillPlaying && !showShortcuts) setControlsVisible(false);
             }, 3000);
         } else {
             window.clearTimeout(controlsTimerRef.current);
             if (!playing) setControlsVisible(true);
         }
         return () => window.clearTimeout(controlsTimerRef.current);
-    }, [playing, showShortcuts]);
+    }, [isNativeMedia3, playing, showShortcuts]);
 
     useEffect(() => {
         const videoElement = videoRef.current;
@@ -773,17 +934,19 @@ function VideoPlayer({file, streamUrl, active = true}) {
             window.clearTimeout(ignoreClickTimerRef.current);
             window.clearTimeout(longPressTimerRef.current);
             window.clearTimeout(spaceHoldTimerRef.current);
-            if (spaceHoldActiveRef.current && videoElement && Number.isFinite(spaceHoldOriginalRateRef.current)) {
-                videoElement.playbackRate = spaceHoldOriginalRateRef.current;
+            if (spaceHoldActiveRef.current && Number.isFinite(spaceHoldOriginalRateRef.current)) {
+                if (isNativeMedia3) nativeBridge.setNativeVideoPlaybackRate?.(spaceHoldOriginalRateRef.current);
+                else if (videoElement) videoElement.playbackRate = spaceHoldOriginalRateRef.current;
             }
-            if (longPressActiveRef.current && videoElement && Number.isFinite(longPressOriginalRateRef.current)) {
-                videoElement.playbackRate = longPressOriginalRateRef.current;
+            if (longPressActiveRef.current && Number.isFinite(longPressOriginalRateRef.current)) {
+                if (isNativeMedia3) nativeBridge.setNativeVideoPlaybackRate?.(longPressOriginalRateRef.current);
+                else if (videoElement) videoElement.playbackRate = longPressOriginalRateRef.current;
             }
             spaceHoldActiveRef.current = false;
             spaceKeyDownRef.current = false;
             longPressActiveRef.current = false;
         };
-    }, []);
+    }, [isNativeMedia3, nativeBridge]);
 
     useEffect(() => { setActiveSource(streamUrl); }, [streamUrl]);
 

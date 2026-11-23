@@ -17,6 +17,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -28,6 +29,7 @@ import androidx.media3.ui.PlayerView
  * HTTP and demuxes samples as they arrive; StoreLimitless never creates
  * temporary audio/video/subtitle files.
  */
+@OptIn(UnstableApi::class)
 class NativeVideoPlayerActivity : Activity() {
     private var player: ExoPlayer? = null
     private lateinit var playerView: PlayerView

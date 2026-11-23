@@ -525,8 +525,19 @@ class MainActivity : Activity() {
                         Log.i(TAG, "StoreLimitless is up to date.")
                     AppUpdateCheckResult.NoReleaseAsset ->
                         Log.i(TAG, "No StoreLimitless.apk asset was found in the configured GitHub release.")
-                    is AppUpdateCheckResult.Failed ->
+                    is AppUpdateCheckResult.Failed -> {
                         Log.w(TAG, "Automatic update check failed: ${result.reason}")
+                        val reason = result.reason
+                        if (
+                            reason.contains("versionCode", ignoreCase = true) ||
+                            reason.contains("signing key", ignoreCase = true) ||
+                            reason.contains("SHA-256", ignoreCase = true) ||
+                            reason.contains("Android package", ignoreCase = true) ||
+                            reason.contains("belongs to", ignoreCase = true)
+                        ) {
+                            showMessage("StoreLimitless update was downloaded but could not be installed: $reason")
+                        }
+                    }
                 }
             }
         )

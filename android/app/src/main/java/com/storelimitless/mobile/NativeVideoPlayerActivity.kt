@@ -10,6 +10,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -157,8 +158,9 @@ class NativeVideoPlayerActivity : Activity() {
             .build()
         val exo = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
+            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setHandleAudioBecomingNoisy(true)
             .build()
-        exo.setHandleAudioBecomingNoisy(true)
         player = exo
         playerView.player = exo
         exo.addListener(object : Player.Listener {
@@ -169,7 +171,12 @@ class NativeVideoPlayerActivity : Activity() {
             override fun onPlayerError(error: PlaybackException) {
                 Log.e(TAG, "Native playback failed: code=${error.errorCodeName}", error)
                 statusText.visibility = View.VISIBLE
-                statusText.text = "Playback error: ${error.errorCodeName}. This container or codec may not be supported."
+                statusText.text = "Playback error: ${error.errorCodeName}. Tap here to retry."
+                statusText.isClickable = true
+                statusText.setOnClickListener {
+                    exo.prepare()
+                    exo.playWhenReady = true
+                }
             }
         })
         // The signed localhost URL authorizes the stream. Explicitly configure

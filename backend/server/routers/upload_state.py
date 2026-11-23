@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 from backend.database.models import File
 from backend.database.redis_server import Redis
-from core.data_center import Database
+from core.storage import Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.transfer import file_upload
 from core.utils.progress import Progress
@@ -430,7 +430,6 @@ async def register_upload_batch(batch_id: str, *, username: str, name: str, kind
             for item in items
             if str(item.get("directory") or directory)
         } | {directory}),
-        "data_center": data_center,
         "appendable": kind == "file",
         "items": [dict(item, status=str(item.get("status") or "queued"), message=str(item.get("message") or "Queued")) for item in items],
         "total_items": len(items),
@@ -1313,7 +1312,6 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
             "kind": str(metadata.get("kind") or "file"),
             "directory": str(metadata.get("directory") or "/home"),
             "directories": [str(value) for value in metadata.get("directories", []) if str(value)],
-            "data_center": str(metadata.get("data_center") or ""),
             "items": items,
             "torrent_files": metadata.get("torrent_files", []) if isinstance(metadata.get("torrent_files", []), list) else [],
             "ingestion_type": ingestion_type,

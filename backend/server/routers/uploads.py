@@ -1770,7 +1770,6 @@ async def upload_link(
         name=link_name,
         kind="link",
         directory=str(directory_obj.path),
-        data_center=data_center,
         batch_id=batch_id,
     )
     import_kind: str = "torrent" if is_magnet else "youtube" if is_youtube else "http-link"

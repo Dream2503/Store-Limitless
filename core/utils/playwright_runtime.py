@@ -39,8 +39,43 @@ def _playwright_executable() -> Path:
         return Path(playwright.chromium.executable_path)
 
 
-def _linux_missing_shared_libraries(executable: Path) -> list[str]:
-    """Return missing shared libraries reported by ldd for the browser executables."""
+def _linux_browser_runtime_targets(executable: Path, browser_cache: Path) -> list[Path]:
+    """Return the full Chromium binary and the headless shell used by Playwright."""
+    targets = [executable]
+
+    # Since Playwright split the headless shell into its own browser package,
+    # chromium.executable_path alone is not enough to inspect runtime libraries.
+    # Both packages use the same revision suffix (chromium-XXXX and
+    # chromium_headless_shell-XXXX).
+    revision = executable.parent.parent.name.removeprefix("chromium-")
+    if revision != executable.parent.parent.name:
+        targets.extend((
+            browser_cache / f"chromium_headless_shell-{revision}" / "chrome-linux" / "headless_shell",
+            browser_cache / f"chromium_headless_shell-{revision}" / "chrome-headless-shell-linux64" / "chrome-headless-shell",
+            executable.parent.parent / "chrome-headless-shell-linux64" / "chrome-headless-shell",
+        ))
+
+    # Retain compatibility with revisions whose browser package used a different
+    # subdirectory layout. Only check candidates inside the managed cache.
+    for pattern in (
+        "chromium_headless_shell-*/chrome-linux/headless_shell",
+        "chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell",
+        "chromium-*/chrome-headless-shell-linux64/chrome-headless-shell",
+    ):
+        targets.extend(browser_cache.glob(pattern))
+
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for target in targets:
+        key = str(target)
+        if key not in seen and target.is_file():
+            seen.add(key)
+            unique.append(target)
+    return unique
+
+
+def _linux_missing_shared_libraries(executable: Path, browser_cache: Path) -> list[str]:
+    """Return missing shared libraries for every Chromium binary Playwright may launch."""
     if not sys.platform.startswith("linux"):
         return []
 
@@ -48,17 +83,8 @@ def _linux_missing_shared_libraries(executable: Path) -> list[str]:
     if ldd is None:
         return []
 
-    # Playwright may launch the headless-shell binary rather than the full
-    # Chrome binary. Check both when the current browser revision contains it.
-    targets = [executable]
-    headless_shell = executable.parent.parent / "chrome-headless-shell-linux64" / "chrome-headless-shell"
-    if headless_shell.is_file():
-        targets.append(headless_shell)
-
     missing: set[str] = set()
-    for target in targets:
-        if not target.is_file():
-            continue
+    for target in _linux_browser_runtime_targets(executable, browser_cache):
         try:
             result = subprocess.run(
                 [ldd, str(target)],
@@ -147,15 +173,15 @@ def _install_linux_chromium_dependencies(browser_cache: Path) -> None:
 
 
 def _ensure_linux_chromium_dependencies(executable: Path, browser_cache: Path) -> None:
-    """Install missing Linux libraries and verify that the browser can resolve them."""
-    missing = _linux_missing_shared_libraries(executable)
+    """Install missing Linux libraries for both Chromium and its headless shell."""
+    missing = _linux_missing_shared_libraries(executable, browser_cache)
     if not missing:
         return
 
-    print(f"Missing Chromium system libraries: {', '.join(missing)}", flush=True)
+    print(f"Missing Chromium runtime libraries: {', '.join(missing)}", flush=True)
     _install_linux_chromium_dependencies(browser_cache)
 
-    remaining = _linux_missing_shared_libraries(executable)
+    remaining = _linux_missing_shared_libraries(executable, browser_cache)
     if remaining:
         raise RuntimeError(
             "Chromium still has unresolved Linux shared libraries after dependency installation: "
@@ -285,12 +311,39 @@ def ensure_playwright_chromium() -> Path:
 
         try:
             _launch_check(executable)
-        except Exception as error:
-            raise RuntimeError(
-                "Chromium was downloaded, but StoreLimitless could not start it. "
-                "On Linux, check that the host has Chromium's required system libraries and that the "
-                f"browser can run in headless mode. Browser path: {executable}. Details: {error}"
-            ) from error
+        except Exception as first_error:
+            if not sys.platform.startswith("linux"):
+                raise RuntimeError(
+                    "Chromium was downloaded, but StoreLimitless could not start it. "
+                    f"Browser path: {executable}. Details: {first_error}"
+                ) from first_error
+
+            # ldd cannot report every runtime problem (for example a library
+            # loaded dynamically by headless_shell). On Linux, repair the complete
+            # Playwright dependency set once after a failed launch, then retry the
+            # actual browser process. This is important on hosted runtimes such as
+            # Colab, where the build machine's packages are not present at runtime.
+            try:
+                print(
+                    "Chromium was downloaded but its first headless launch failed. "
+                    "Repairing Playwright's Linux dependencies and retrying...",
+                    flush=True,
+                )
+                _install_linux_chromium_dependencies(browser_cache)
+                remaining = _linux_missing_shared_libraries(executable, browser_cache)
+                if remaining:
+                    raise RuntimeError(
+                        "Chromium still has unresolved Linux shared libraries: " + ", ".join(remaining)
+                    )
+                _launch_check(executable)
+            except Exception as repair_error:
+                raise RuntimeError(
+                    "Chromium was downloaded, but StoreLimitless could not start it even after "
+                    "repairing the host's Playwright dependencies. "
+                    f"Browser path: {executable}. "
+                    f"First launch error: {first_error}. "
+                    f"Dependency repair/retry error: {repair_error}"
+                ) from repair_error
 
         _READY_EXECUTABLE = executable
         return executable

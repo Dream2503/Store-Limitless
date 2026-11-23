@@ -273,7 +273,7 @@ class NativeVideoPlayerActivity : Activity() {
     private var resumeAfterStop = false
 
     override fun onStop() {
-        resumeAfterStop = player?.isPlaying == true
+        resumeAfterStop = player?.playWhenReady == true
         player?.pause()
         super.onStop()
     }

@@ -756,7 +756,6 @@ Directory paths are unique per username. Directory moves/renames must update des
 The file record points to remote bytes; it is not the full file content itself. Keep the link-pair array ordered and consistent with the part size and
 recorded file size.
 
-Legacy databases can apply `migrations/20261124_remove_legacy_storage_selector.sql` to remove the old selector column. StoreLimitless runs the same guarded migration during startup. It refuses to remove the column while any existing file is not marked as Discord-backed, because those references must be exported and re-uploaded to Discord first.
 
 ### PostgreSQL and Redis roles
 

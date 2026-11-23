@@ -299,7 +299,7 @@ export default function DashboardWorkspace(props) {
                             }}
                         >
                             <div className="min-w-0 sm:min-w-[1040px]">
-                                <div className="hidden sm:grid sm:grid-cols-[64px_minmax(360px,3fr)_110px_120px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                <div className="hidden sm:grid sm:grid-cols-[64px_minmax(360px,3fr)_110px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                     <div className="text-xs font-medium text-[#898989]">ID</div>
                                     {[
                                         ["name", "Name"],

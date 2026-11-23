@@ -360,8 +360,9 @@ internal class AndroidBhadooRenderer {
                             const currentList = document.querySelector('#list');
                             if (!currentList || !window.jQuery) return false;
                             const current = window.jQuery(currentList);
+                            const next = current.data('nextPageToken');
                             return Number(current.data('curPageIndex') ?? 0) > currentPage ||
-                                current.data('nextPageToken') === null;
+                                next === null || typeof next === 'undefined' || next === '';
                         }, 20000, 'Bhadoo stopped responding while loading the next directory page.');
 
                         await waitFor(

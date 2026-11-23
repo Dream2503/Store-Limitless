@@ -201,6 +201,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
             if (Number.isFinite(Number(state.volume))) setVolume(Math.max(0, Math.min(1, Number(state.volume))));
             if (typeof state.muted === "boolean") setMuted(state.muted);
             if (Number.isFinite(Number(state.playbackRate))) setPlaybackRate(Number(state.playbackRate));
+            if (typeof state.fullscreen === "boolean") setFullscreen(state.fullscreen);
             if (state.ended) setControlsVisible(true);
         };
         const handleNativeTracks = (event) => {

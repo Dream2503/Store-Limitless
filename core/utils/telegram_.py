@@ -34,6 +34,9 @@ class Telegram(DataCenter, metaclass=ConfigMeta):
     async def upload(chunk: bytes, filename: str, progress: Progress) -> str:
         """Upload a chunk as a Telegram document and report transfer progress."""
 
+        if not Telegram.ready:
+            raise ConnectionError("Telegram storage is unavailable because its client is not connected")
+
         last: int = 0
 
         def progress_callback(current: int, total: int) -> None:
@@ -59,6 +62,9 @@ class Telegram(DataCenter, metaclass=ConfigMeta):
     async def download(flink: str) -> bytes:
         """Download the document attached to a Telegram message ID, retrying RPC failures."""
 
+        if not Telegram.ready:
+            raise ConnectionError("Telegram storage is unavailable because its client is not connected")
+
         for attempt in range(5):
             try:
                 message: Message | None = cast("Message | None", await Telegram.FILE_DUMP.get_messages(Telegram.FILE_DUMP_ID, ids=int(flink)))
@@ -83,22 +89,59 @@ class Telegram(DataCenter, metaclass=ConfigMeta):
 
     @staticmethod
     async def main() -> None:
-        """Start the Telegram bot client and log its connected identity."""
+        """Connect the Telegram bot with retries without making app startup depend on Telegram."""
+        Telegram.ready = False
+        last_error: Exception | None = None
 
-        try:
-            Telegram.FILE_DUMP = TelegramClient(str(TELEGRAM_SESSION), Telegram.API_ID, Telegram.API_HASH)
-            await Telegram.FILE_DUMP.start(bot_token=Telegram.TOKEN)
-            me = await Telegram.FILE_DUMP.get_me()
+        # Colab and other hosted runtimes can have transient Telegram DC/network
+        # failures. Telethon already retries an RPC internally; retry the complete
+        # connection handshake a few times before leaving Telegram offline.
+        for attempt in range(3):
+            client: TelegramClient | None = None
+            try:
+                client = TelegramClient(str(TELEGRAM_SESSION), Telegram.API_ID, Telegram.API_HASH)
+                Telegram.FILE_DUMP = client
+                await client.start(bot_token=Telegram.TOKEN)
+                me = await client.get_me()
 
-            if me is None:
-                raise RuntimeError("Telegram returned no account identity after connecting")
+                if me is None:
+                    raise RuntimeError("Telegram returned no account identity after connecting")
 
-            Telegram.ready = True
-            write_log("INFO", Telegram, "INIT", me.username or str(me.id), f"Bot is online. Logged in (id={me.id})")
+                Telegram.ready = True
+                write_log("INFO", Telegram, "INIT", me.username or str(me.id), f"Bot is online. Logged in (id={me.id})")
+                return
 
-        except Exception as error:
-            write_log("ERROR", Telegram, "INIT", "", f"Initialization failure: {error}")
-            raise
+            except Exception as error:
+                last_error = error
+                Telegram.ready = False
+                if client is not None:
+                    try:
+                        await client.disconnect()
+                    except Exception:
+                        pass
+
+                if attempt < 2:
+                    delay = 2 ** (attempt + 1)
+                    write_log(
+                        "WARNING",
+                        Telegram,
+                        "INIT",
+                        "",
+                        f"Telegram connection attempt {attempt + 1}/3 failed: {type(error).__name__}: {error}. Retrying in {delay}s.",
+                    )
+                    await sleep(delay)
+
+        # Telegram is an optional storage provider. A Telegram outage or a
+        # blocked/unstable hosted network must not terminate the API, frontend,
+        # Discord provider, or the entire PyInstaller process.
+        write_log(
+            "ERROR",
+            Telegram,
+            "INIT",
+            "",
+            "Telegram is offline; StoreLimitless will continue without Telegram storage. "
+            f"Last connection error: {type(last_error).__name__}: {last_error}",
+        )
 
     @staticmethod
     async def exit() -> None:

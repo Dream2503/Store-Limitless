@@ -144,6 +144,11 @@ def ensure_playwright_chromium() -> Path:
             ) from error
 
         if not executable.is_file():
+            print(
+                "Playwright Chromium is missing. Downloading the managed browser into "
+                f"{browser_cache} (first launch only)...",
+                flush=True,
+            )
             _install_chromium(browser_cache)
             executable = _playwright_executable()
 

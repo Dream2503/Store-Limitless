@@ -1,4 +1,4 @@
-"""Provision Playwright's Chromium browser automatically for desktop server builds."""
+"""Provision Playwright's Chromium browser and Linux runtime dependencies."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from shutil import which
 from threading import Lock
-
 
 _INSTALL_LOCK = Lock()
 _READY_EXECUTABLE: Path | None = None
@@ -37,6 +37,130 @@ def _playwright_executable() -> Path:
 
     with sync_playwright() as playwright:
         return Path(playwright.chromium.executable_path)
+
+
+def _linux_missing_shared_libraries(executable: Path) -> list[str]:
+    """Return missing shared libraries reported by ldd for the browser executables."""
+    if not sys.platform.startswith("linux"):
+        return []
+
+    ldd = which("ldd")
+    if ldd is None:
+        return []
+
+    # Playwright may launch the headless-shell binary rather than the full
+    # Chrome binary. Check both when the current browser revision contains it.
+    targets = [executable]
+    headless_shell = executable.parent.parent / "chrome-headless-shell-linux64" / "chrome-headless-shell"
+    if headless_shell.is_file():
+        targets.append(headless_shell)
+
+    missing: set[str] = set()
+    for target in targets:
+        if not target.is_file():
+            continue
+        try:
+            result = subprocess.run(
+                [ldd, str(target)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+
+        for line in (result.stdout or "").splitlines():
+            if "=> not found" in line:
+                missing.add(line.split("=>", maxsplit=1)[0].strip())
+
+    return sorted(missing)
+
+
+def _install_linux_chromium_dependencies(browser_cache: Path) -> None:
+    """Install Playwright's OS packages on the machine that will run Chromium."""
+    try:
+        from playwright._impl._driver import compute_driver_executable, get_driver_env
+    except ImportError as error:
+        raise RuntimeError(
+            "The Playwright Python package is not included in this StoreLimitless build. "
+            "Rebuild the desktop server with the current requirements and PyInstaller spec."
+        ) from error
+
+    node_executable, cli_path = compute_driver_executable()
+    environment = get_driver_env()
+    environment["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_cache)
+    installer = [node_executable, cli_path, "install-deps", "chromium"]
+
+    # System packages need administrator rights. Use the desktop authorization
+    # prompt where available, otherwise use sudo. A non-interactive service must
+    # never hang waiting for a password it cannot receive.
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        command = installer
+    elif which("pkexec") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        command = [which("pkexec") or "pkexec", *installer]
+    elif which("sudo"):
+        sudo = which("sudo") or "sudo"
+        command = [sudo, *installer] if sys.stdin.isatty() else [sudo, "-n", *installer]
+    else:
+        raise RuntimeError(
+            "Chromium is missing Linux system libraries, but StoreLimitless cannot obtain administrator "
+            "permissions to install them. Run StoreLimitless once with administrator privileges, or install "
+            "the Playwright Chromium dependencies with your Linux distribution's package manager."
+        )
+
+    print(
+        "Chromium is missing Linux system libraries. Installing Playwright's Chromium dependencies "
+        "on this machine...",
+        flush=True,
+    )
+    try:
+        result = subprocess.run(
+            command,
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=900,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(
+            "Installing Chromium's Linux system dependencies timed out after 15 minutes. "
+            "Check the package-manager/network connection and restart StoreLimitless."
+        ) from error
+    except OSError as error:
+        raise RuntimeError(f"Could not start the Linux Chromium dependency installer: {error}") from error
+
+    if result.returncode != 0:
+        details = (result.stdout or "").strip()[-5000:]
+        raise RuntimeError(
+            "Playwright could not install Chromium's Linux system dependencies. "
+            "Run StoreLimitless with administrator privileges or install the dependencies manually."
+            + (f" Installer output: {details}" if details else "")
+        )
+
+
+def _ensure_linux_chromium_dependencies(executable: Path, browser_cache: Path) -> None:
+    """Install missing Linux libraries and verify that the browser can resolve them."""
+    missing = _linux_missing_shared_libraries(executable)
+    if not missing:
+        return
+
+    print(f"Missing Chromium system libraries: {', '.join(missing)}", flush=True)
+    _install_linux_chromium_dependencies(browser_cache)
+
+    remaining = _linux_missing_shared_libraries(executable)
+    if remaining:
+        raise RuntimeError(
+            "Chromium still has unresolved Linux shared libraries after dependency installation: "
+            + ", ".join(remaining)
+        )
 
 
 def _launch_check(executable: Path) -> None:
@@ -89,9 +213,6 @@ def _install_chromium(browser_cache: Path) -> None:
             check=False,
         )
     except subprocess.TimeoutExpired as error:
-        output = error.stdout or ""
-        if isinstance(output, bytes):
-            output = output.decode("utf-8", errors="replace")
         raise RuntimeError(
             "Automatic Chromium installation timed out after 20 minutes. "
             "Check the network connection and available disk space, then restart StoreLimitless."
@@ -113,8 +234,10 @@ def ensure_playwright_chromium() -> Path:
     Ensure the Playwright version bundled with this server has a working Chromium.
 
     Linux and Windows executables download the browser on first startup into a
-    persistent user cache. Subsequent starts reuse it. The browser is launched
-    briefly as a health check; actual browser sessions are created for imports.
+    persistent user cache. On Linux, missing shared libraries are detected and
+    Playwright's OS dependencies are installed on the target machine when
+    administrator authorization is available. Subsequent starts reuse the
+    ready browser. The browser is launched briefly as a health check.
     """
     global _READY_EXECUTABLE
 
@@ -157,13 +280,16 @@ def ensure_playwright_chromium() -> Path:
                 f"Chromium installation finished, but the expected browser is still missing: {executable}"
             )
 
+        if sys.platform.startswith("linux"):
+            _ensure_linux_chromium_dependencies(executable, browser_cache)
+
         try:
             _launch_check(executable)
         except Exception as error:
             raise RuntimeError(
                 "Chromium was downloaded, but StoreLimitless could not start it. "
-                "On Linux, the host may be missing Chromium system libraries. "
-                f"Browser path: {executable}. Details: {error}"
+                "On Linux, check that the host has Chromium's required system libraries and that the "
+                f"browser can run in headless mode. Browser path: {executable}. Details: {error}"
             ) from error
 
         _READY_EXECUTABLE = executable

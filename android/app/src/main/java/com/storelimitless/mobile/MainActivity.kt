@@ -226,7 +226,7 @@ class MainActivity : Activity() {
                     Log.e(
                         TAG,
                         "Video stream network error code=${error.errorCode} " +
-                            "description=${error.description} url=${request.url.path}"
+                            "description=${error.description}"
                     )
                 }
             }
@@ -240,7 +240,7 @@ class MainActivity : Activity() {
                     Log.e(
                         TAG,
                         "Video stream HTTP error status=${response.statusCode} " +
-                            "reason=${response.reasonPhrase} url=${request.url.path}"
+                            "reason=${response.reasonPhrase}"
                     )
                 }
             }

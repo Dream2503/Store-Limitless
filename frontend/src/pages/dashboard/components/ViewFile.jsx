@@ -200,7 +200,8 @@ function VideoPlayer({file, streamUrl, active = true}) {
             if (typeof state.buffering === "boolean") setBuffering(state.buffering);
             if (Number.isFinite(Number(state.volume))) setVolume(Math.max(0, Math.min(1, Number(state.volume))));
             if (typeof state.muted === "boolean") setMuted(state.muted);
-            if (Number.isFinite(Number(state.playbackRate))) setPlaybackRate(Number(state.playbackRate));
+            // Playback speed is React-owned. Do not copy Media3's temporary
+            // long-press 2× rate back into the user's persistent speed setting.
             if (typeof state.fullscreen === "boolean") setFullscreen(state.fullscreen);
             if (state.ended) setControlsVisible(true);
         };
@@ -223,6 +224,12 @@ function VideoPlayer({file, streamUrl, active = true}) {
             setBuffering(false);
             setPlaybackError(String(event.detail?.message || "Native video playback failed."));
         };
+
+        setNativeTracks({audio: [], video: [], text: []});
+        setTextTracks([]);
+        setNativeCaptionLines([]);
+        setCaptionsOn(false);
+        setTrackMenuType("");
 
         window.addEventListener("storelimitless:native-video-state", handleNativeState);
         window.addEventListener("storelimitless:native-video-tracks", handleNativeTracks);

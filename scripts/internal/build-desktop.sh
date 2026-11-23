@@ -472,6 +472,7 @@ if [[ "$BUILD_LINUX" == "1" ]]; then
     python3 -m venv "$LINUX_VENV"
     "$LINUX_VENV/bin/python" -m pip install --upgrade pip
     "$LINUX_VENV/bin/python" -m pip install -r "$REQUIREMENTS"
+    "$LINUX_VENV/bin/python" -c 'from pathlib import Path; from playwright._impl._driver import compute_driver_executable; node, cli = compute_driver_executable(); assert Path(node).is_file() and Path(cli).is_file(), "Playwright Node driver is incomplete"; print("Playwright Python and bundled Node driver are ready.")'
     "$LINUX_VENV/bin/python" -m pip install pyinstaller
 
     for host in LOCAL CLOUD; do
@@ -605,6 +606,7 @@ if [[ "$BUILD_WINDOWS" == "1" ]]; then
     "$WINE_BIN" "$WINDOWS_PYTHON" -m pip install --upgrade pip
     WINDOWS_REQUIREMENTS="$(winepath -w "$REQUIREMENTS")"
     "$WINE_BIN" "$WINDOWS_PYTHON" -m pip install -r "$WINDOWS_REQUIREMENTS"
+    "$WINE_BIN" "$WINDOWS_PYTHON" -c 'from pathlib import Path; from playwright._impl._driver import compute_driver_executable; node, cli = compute_driver_executable(); assert Path(node).is_file() and Path(cli).is_file(), "Playwright Node driver is incomplete"; print("Playwright Python and bundled Node driver are ready.")'
     # libtorrent on Windows dynamically loads OpenSSL DLLs that are not part of
     # the main wheel. Install the companion DLL package before freezing.
     "$WINE_BIN" "$WINDOWS_PYTHON" -m pip install libtorrent-windows-dll

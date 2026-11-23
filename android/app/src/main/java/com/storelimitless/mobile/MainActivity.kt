@@ -21,7 +21,6 @@ import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.ConsoleMessage
-import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -78,6 +77,14 @@ class MainActivity : Activity() {
     }
 
     private fun configureWebView() {
+        val webViewPackage = WebView.getCurrentWebViewPackage()
+        Log.i(
+            TAG,
+            "Android media runtime SDK=${Build.VERSION.SDK_INT} " +
+                "device=${Build.MANUFACTURER} ${Build.MODEL} " +
+                "WebView=${webViewPackage?.versionName ?: "unknown"}"
+        )
+
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true

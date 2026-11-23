@@ -475,6 +475,15 @@ if [[ "$BUILD_LINUX" == "1" ]]; then
     "$LINUX_VENV/bin/python" -c 'from pathlib import Path; from playwright._impl._driver import compute_driver_executable; node, cli = compute_driver_executable(); assert Path(node).is_file() and Path(cli).is_file(), "Playwright Node driver is incomplete"; print("Playwright Python and bundled Node driver are ready.")'
     "$LINUX_VENV/bin/python" -m pip install pyinstaller
 
+    # Playwright's Chromium needs host shared libraries in addition to the
+    # browser files downloaded on first server startup. Prepare them on
+    # Debian/Ubuntu build hosts so the generated Linux executable can launch
+    # its managed browser without a separate manual dependency step.
+    if command -v apt-get >/dev/null 2>&1; then
+        echo "==> Installing/verifying Playwright Chromium system dependencies"
+        "$LINUX_VENV/bin/python" -m playwright install-deps chromium
+    fi
+
     for host in LOCAL CLOUD; do
         if [[ "$DEFAULT_CLOUD_ONLY" == "1" && "$host" != "CLOUD" ]]; then
             continue

@@ -12,6 +12,7 @@
     <application
         android:name="com.chaquo.python.android.PyApplication"
         android:allowBackup="false"
+        android:hardwareAccelerated="true"
         android:label="StoreLimitless"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
@@ -21,6 +22,7 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true"
+            android:hardwareAccelerated="true"
             android:screenOrientation="unspecified">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

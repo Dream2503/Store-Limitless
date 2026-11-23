@@ -180,6 +180,17 @@ function VideoPlayer({file, streamUrl, active = true}) {
     const [seekFeedback, setSeekFeedback] = useState(null);
     const [holdSpeedActive, setHoldSpeedActive] = useState(false);
     const [activeSource, setActiveSource] = useState(streamUrl);
+    const nativeLaunchUrlRef = useRef("");
+
+    // Android uses Media3 for progressive container demuxing. Desktop browsers
+    // continue using the existing HTMLMediaElement implementation below.
+    useEffect(() => {
+        const bridge = window.AndroidTransfers;
+        if (!active || typeof bridge?.openNativeVideo !== "function" || !streamUrl) return;
+        if (nativeLaunchUrlRef.current === streamUrl) return;
+        nativeLaunchUrlRef.current = streamUrl;
+        bridge.openNativeVideo(streamUrl, file?.name || "Video");
+    }, [active, file?.name, streamUrl]);
 
     const formatTime = (value) => {
         if (!Number.isFinite(value) || value < 0) return "0:00";
@@ -797,6 +808,14 @@ function VideoPlayer({file, streamUrl, active = true}) {
         }
         return <svg {...attrs}>{shape}</svg>;
     };
+
+    if (typeof window.AndroidTransfers?.openNativeVideo === "function") {
+        return (
+            <div className="flex h-full min-h-48 items-center justify-center rounded-lg bg-black px-5 text-center text-sm text-white/70">
+                Opening native StoreLimitless player…
+            </div>
+        );
+    }
 
     return (
         <div

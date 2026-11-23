@@ -3,33 +3,74 @@ import {Link} from "react-router-dom";
 import {ThemeToggle} from "../ThemeContext.jsx";
 
 const features = [{
-    icon: "upload_file",
-    title: "Straightforward uploads",
-    description: "Add files through the upload interface and follow their status as the work progresses.",
+    icon: "cloud_upload",
+    title: "Flexible uploads and imports",
+    description: "Upload local files and nested folders, or import from supported HTTP, Google Drive, YouTube, torrent, and Telegram sources.",
+    guide: "/guide/uploads",
+}, {
+    icon: "sync_alt",
+    title: "A transfer tray that explains itself",
+    description: "Follow queued work, source downloads, provider uploads, file-level progress, and task outcomes in one place.",
+    guide: "/guide/transfers",
 }, {
     icon: "folder_open",
-    title: "Files and folders",
-    description: "Keep content organized with directories, breadcrumbs, and familiar file-management actions.",
+    title: "A real file workspace",
+    description: "Browse your home directory, search, create folders, rename, move, select in bulk, and recover items from Trash.",
+    guide: "/guide/workspace",
 }, {
-    icon: "download", title: "Access your files", description: "Browse stored content and download files when you need them.",
+    icon: "archive",
+    title: "Single downloads and ZIP archives",
+    description: "Download individual files or bundle folders, several files, and mixed selections into a named ZIP.",
+    guide: "/guide/downloads",
 }, {
-    icon: "movie", title: "Supported media previews", description: "Play supported video files in the built-in viewer without leaving the app.",
+    icon: "share",
+    title: "Share files and read-only folders",
+    description: "Create links for a file or folder so recipients can view and download only the content you chose to share.",
+    guide: "/guide/downloads",
 }, {
-    icon: "manage_search", title: "Find things faster", description: "Search across your files and move through folders without losing your place.",
+    icon: "content_paste",
+    title: "Cross-device clipboard",
+    description: "Save text and supported images to your account, then retrieve them when you sign in on another device.",
+    guide: "/guide/clipboard-media",
 }, {
-    icon: "shield_lock",
-    title: "Account-based access",
-    description: "Sign in to use the protected dashboard and the file tools associated with your account.",
+    icon: "movie",
+    title: "Built-in media and document previews",
+    description: "Preview supported video, audio, PDF, Markdown, and common text formats without leaving the workspace.",
+    guide: "/guide/clipboard-media",
+}, {
+    icon: "delete_sweep",
+    title: "Trash and recovery",
+    description: "Move items to Trash, restore them when needed, or permanently remove trashed records.",
+    guide: "/guide/workspace",
+}, {
+    icon: "lan",
+    title: "FTP access to the same file tree",
+    description: "Connect an FTP client using your account and work with the same virtual home directory.",
+    guide: "/guide/access",
+}, {
+    icon: "database",
+    title: "Configured storage destinations",
+    description: "Choose the available Discord or Telegram destination when uploading, while StoreLimitless tracks the file tree and storage references.",
+    guide: "/guide/access",
 },];
 
+const chaptersGuide = [
+    {icon: "folder_open", eyebrow: "Organize", title: "Workspace and Trash", description: "Browse, search, move, rename, and restore.", to: "/guide/workspace"},
+    {icon: "cloud_upload", eyebrow: "Bring content in", title: "Uploads and imports", description: "Local folders, remote links, and source requirements.", to: "/guide/uploads"},
+    {icon: "monitoring", eyebrow: "Stay informed", title: "Transfer tray", description: "Read progress, pause, resume, and cancel tasks.", to: "/guide/transfers"},
+    {icon: "shield_lock", eyebrow: "Know the boundaries", title: "Access and permissions", description: "Your account, public links, storage, and platforms.", to: "/guide/access"},
+];
+
 const steps = [{
-    number: "01", icon: "person_add", title: "Create your account", description: "Register through the existing StoreLimitless sign-up flow."
+    number: "01", icon: "person_add", title: "Create your account", description: "Register or sign in to open your own virtual home workspace."
 }, {
-    number: "02", icon: "cloud_upload", title: "Upload your files", description: "Add files from the upload interface and keep an eye on progress."
+    number: "02", icon: "cloud_upload", title: "Choose what to add", description: "Select local files or folders, or submit one supported remote source per import task."
 }, {
-    number: "03", icon: "folder_copy", title: "Organize your space", description: "Create folders, search your content, and manage your files."
+    number: "03", icon: "monitoring", title: "Follow the transfer", description: "Watch the Upload tray as files are downloaded, uploaded, completed, or reported with an error."
 }, {
-    number: "04", icon: "play_circle", title: "Get to your content", description: "Open, download, or preview supported media from your dashboard."
+    number: "04", icon: "folder_copy", title: "Organize your space", description: "Search, create folders, move and rename items, and use Trash to recover mistakes."
+}, {
+    number: "05", icon: "play_circle", title: "Preview, download, or share", description: "Open supported files, make ZIP downloads, and create links for content you choose to share."
 },];
 
 function Brand({light = false}) {
@@ -156,7 +197,8 @@ export default function Landing() {
                     <a href="#how-it-works"
                        className="rounded-sm text-sm text-[#a6b0aa] transition-colors hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#3ecf8e]">How
                         it works</a>
-                    <a href="https://github.com/Dream2503" target="_blank" rel="noopener noreferrer"
+                    <Link to="/guide" className="rounded-sm text-sm text-[#a6b0aa] transition-colors hover:text-[#3ecf8e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#3ecf8e]">User guide</Link>
+                    <a href="https://github.com/Dream2503/Store-Limitless" target="_blank" rel="noopener noreferrer"
                        className="inline-flex items-center gap-1.5 rounded-sm text-sm text-[#a6b0aa] transition-colors hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#3ecf8e]"><span
                         className="material-symbols-outlined text-[17px]" aria-hidden="true">code</span>GitHub</a>
                 </nav>
@@ -189,7 +231,8 @@ export default function Landing() {
                     <a onClick={closeMenu} href="#how-it-works"
                        className="rounded-lg px-3 py-3 text-sm text-[#bac4be] transition-colors hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#3ecf8e]">How
                         it works</a>
-                    <a onClick={closeMenu} href="https://github.com/Dream2503" target="_blank" rel="noopener noreferrer"
+                    <Link onClick={closeMenu} to="/guide" className="rounded-lg px-3 py-3 text-sm text-[#bac4be] transition-colors hover:bg-white/5 hover:text-[#3ecf8e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#3ecf8e]">User guide</Link>
+                    <a onClick={closeMenu} href="https://github.com/Dream2503/Store-Limitless" target="_blank" rel="noopener noreferrer"
                        className="rounded-lg px-3 py-3 text-sm text-[#bac4be] transition-colors hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#3ecf8e]">GitHub
                         profile ↗</a>
                     <div className="mt-2 grid grid-cols-2 gap-2 border-t border-white/[0.07] pt-4"><Link onClick={closeMenu} to="/login"
@@ -221,15 +264,17 @@ export default function Landing() {
                             files.<br/>Your space.<br/><span
                                 className="bg-gradient-to-r from-[#3ecf8e] via-[#7ce6b2] to-[#9ac8ff] bg-clip-text text-transparent">Your control.</span>
                         </h1>
-                        <p className="mt-7 max-w-xl text-base leading-7 text-[#a3afa7] sm:text-lg sm:leading-8">StoreLimitless gives you a
-                            straightforward place to upload, organize, find, and access your files through one clean interface.</p>
-                        <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center">
+                        <p className="mt-7 max-w-xl text-base leading-7 text-[#a3afa7] sm:text-lg sm:leading-8">StoreLimitless brings file uploads, remote imports, folder management, progress tracking, previews, downloads, sharing, and a cross-device clipboard into one account-based workspace.</p>
+                        <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
                             <Link to="/signup"
                                   className="inline-flex min-h-12 items-center justify-center gap-2 rounded-lg bg-[#3ecf8e] px-5 py-3 text-sm font-semibold text-[#07130d] shadow-[0_7px_30px_rgba(62,207,142,0.13)] transition duration-200 hover:-translate-y-0.5 hover:bg-[#66dca8] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3ecf8e]">Get
                                 started <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_forward</span></Link>
                             <Link to="/login"
                                   className="inline-flex min-h-12 items-center justify-center gap-2 rounded-lg border border-white/10 bg-white/[0.025] px-5 py-3 text-sm font-medium text-[#e4eae6] transition duration-200 hover:border-white/20 hover:bg-white/[0.06] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3ecf8e] motion-reduce:transition-none">Log
                                 in to your account <span className="material-symbols-outlined text-[17px]" aria-hidden="true">login</span></Link>
+                            <Link to="/guide" className="inline-flex min-h-12 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-[#9de7bf] transition-colors hover:bg-[#3ecf8e]/[0.07] hover:text-white">
+                                Explore the user guide <span className="material-symbols-outlined text-[17px]" aria-hidden="true">menu_book</span>
+                            </Link>
                         </div>
                         <div className="mt-9 flex flex-wrap items-center gap-x-5 gap-y-3 text-xs text-[#87938b]"><span
                             className="inline-flex items-center gap-2"><span className="material-symbols-outlined text-[17px] text-[#3ecf8e]"
@@ -276,6 +321,9 @@ export default function Landing() {
                             className="relative mt-2.5 text-sm leading-6 text-[#8f9b93]">{feature.description}</p>
                             <div className="relative mt-5 h-px w-10 bg-[#3ecf8e]/35 transition-all group-hover:w-16 group-hover:bg-[#3ecf8e]/80"
                                  aria-hidden="true"/>
+                            <Link to={feature.guide} className="relative mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-[#3ecf8e] transition-colors hover:text-[#83e7b7]">
+                                Explore this feature <span className="material-symbols-outlined text-[15px] transition-transform group-hover:translate-x-1" aria-hidden="true">arrow_forward</span>
+                            </Link>
                         </article>)}
                     </div>
                 </div>
@@ -305,6 +353,35 @@ export default function Landing() {
                 </div>
             </section>
 
+            <section id="user-guide" className="scroll-mt-24 px-5 py-20 sm:px-8 sm:py-24 lg:px-10 lg:py-28">
+                <div className="mx-auto max-w-7xl">
+                    <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+                        <div className="max-w-2xl">
+                            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#3ecf8e]">Explore the guide</p>
+                            <h2 className="mt-4 text-3xl font-semibold tracking-[-0.04em] text-white sm:text-4xl">A manual for the whole workspace.</h2>
+                            <p className="mt-4 text-sm leading-7 text-[#96a29a] sm:text-base">Learn how each workflow works, what happens behind the scenes, what a shared link allows, and where browser and Android behaviour differ.</p>
+                        </div>
+                        <Link to="/guide" className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 self-start rounded-lg border border-[#3ecf8e]/25 bg-[#3ecf8e]/[0.06] px-4 py-2.5 text-sm font-semibold text-[#8ee4b8] transition-colors hover:border-[#3ecf8e]/45 hover:bg-[#3ecf8e]/[0.11] lg:self-auto">
+                            Open the user manual <span className="material-symbols-outlined text-[17px]" aria-hidden="true">arrow_forward</span>
+                        </Link>
+                    </div>
+                    <div className="mt-10 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        {chaptersGuide.map((item) => <Link key={item.title} to={item.to}
+                            className="group rounded-xl border border-[#26332b] bg-[#101512] p-4 transition duration-200 hover:-translate-y-0.5 hover:border-[#3ecf8e]/30 hover:bg-[#131a16]">
+                            <div className="flex items-center gap-2 text-[#3ecf8e]"><span className="material-symbols-outlined text-[19px]" aria-hidden="true">{item.icon}</span><span className="text-[10px] font-semibold uppercase tracking-[0.13em]">{item.eyebrow}</span></div>
+                            <h3 className="mt-3 text-sm font-semibold text-[#e7eee9]">{item.title}</h3>
+                            <p className="mt-1.5 text-xs leading-5 text-[#8f9b93]">{item.description}</p>
+                            <span className="mt-3 inline-flex items-center gap-1 text-[11px] font-semibold text-[#3ecf8e]">Read more <span className="material-symbols-outlined text-[14px] transition-transform group-hover:translate-x-1" aria-hidden="true">arrow_forward</span></span>
+                        </Link>)}
+                    </div>
+                    <div className="mt-5 grid gap-3 md:grid-cols-3">
+                        <div className="rounded-xl border border-white/[0.07] bg-white/[0.018] p-4"><p className="text-xs font-semibold text-[#dce5df]">Your account</p><p className="mt-1.5 text-xs leading-5 text-[#85928a]">Protected actions belong to the signed-in account. Public links are separate and should be shared carefully.</p></div>
+                        <div className="rounded-xl border border-white/[0.07] bg-white/[0.018] p-4"><p className="text-xs font-semibold text-[#dce5df]">Your storage</p><p className="mt-1.5 text-xs leading-5 text-[#85928a]">The available destination and practical capacity depend on the configured storage provider and server.</p></div>
+                        <div className="rounded-xl border border-white/[0.07] bg-white/[0.018] p-4"><p className="text-xs font-semibold text-[#dce5df]">Your device</p><p className="mt-1.5 text-xs leading-5 text-[#85928a]">Some previews and imports depend on browser codecs, mobile WebView support, and server-side integrations.</p></div>
+                    </div>
+                </div>
+            </section>
+
             <section className="px-5 py-20 sm:px-8 sm:py-24 lg:px-10 lg:py-28">
                 <div
                     className="light-theme-card relative mx-auto max-w-7xl overflow-hidden rounded-3xl border border-[#3ecf8e]/20 bg-[#101813] px-6 py-12 text-center sm:px-12 sm:py-16 lg:px-20">
@@ -318,8 +395,7 @@ export default function Landing() {
                         className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-[#3ecf8e]/20 bg-[#3ecf8e]/10 text-[#3ecf8e]"><span
                         className="material-symbols-outlined text-[25px]" aria-hidden="true">cloud_done</span></span><h2
                         className="mt-6 text-3xl font-semibold tracking-[-0.04em] text-white sm:text-4xl">Ready to take control of your
-                        files?</h2><p className="mx-auto mt-4 max-w-xl text-sm leading-7 text-[#9ba9a0] sm:text-base">Get started with
-                        StoreLimitless and make managing your files simpler.</p>
+                        files?</h2><p className="mx-auto mt-4 max-w-xl text-sm leading-7 text-[#9ba9a0] sm:text-base">Get started with StoreLimitless, or explore the guide to understand how the workspace, transfers, sharing, and previews fit together.</p>
                         <div className="mt-8 flex flex-col justify-center gap-3 sm:flex-row"><Link to="/signup"
                                                                                                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-lg bg-[#3ecf8e] px-5 py-3 text-sm font-semibold text-[#07130d] transition duration-200 hover:bg-[#66dca8] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3ecf8e] motion-reduce:transition-none">Create
                             an account <span className="material-symbols-outlined text-[17px]" aria-hidden="true">arrow_forward</span></Link><Link
@@ -341,7 +417,7 @@ export default function Landing() {
                     className="rounded-sm transition hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#3ecf8e]">How
                     it works</a><Link to="/login"
                                       className="rounded-sm transition hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#3ecf8e]">Log
-                    in</Link><a href="https://github.com/Dream2503" target="_blank" rel="noopener noreferrer"
+                    in</Link><Link to="/guide" className="rounded-sm transition hover:text-[#3ecf8e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#3ecf8e]">User guide</Link><a href="https://github.com/Dream2503/Store-Limitless" target="_blank" rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1.5 rounded-sm transition hover:text-[#3ecf8e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#3ecf8e]"><span
                     className="material-symbols-outlined text-[16px]" aria-hidden="true">code</span>GitHub profile</a></div>
             </div>

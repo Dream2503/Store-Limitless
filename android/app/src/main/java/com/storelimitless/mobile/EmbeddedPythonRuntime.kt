@@ -1,5 +1,6 @@
 package com.storelimitless.mobile
 
+import android.app.Activity
 import android.content.Context
 import android.util.Log
 import com.chaquo.python.android.AndroidPlatform
@@ -18,6 +19,7 @@ internal object EmbeddedPythonRuntime {
     private const val FRONTEND_DIR = "frontend-dist"
     private const val FRONTEND_ASSET_REVISION = "9"
     @Volatile private var module: PyObject? = null
+    @Volatile private var directoryRenderer: AndroidBhadooRenderer? = null
 
     @Synchronized
     fun start(context: Context): PyObject {
@@ -40,6 +42,14 @@ internal object EmbeddedPythonRuntime {
         val pythonModule = module ?: Python.getInstance().getModule("mobile_runtime").also {
             module = it
         }
+
+        val activity = context as? Activity
+            ?: throw IllegalArgumentException("Android's Activity context is required for WebView directory rendering.")
+        val nativeDirectoryRenderer = directoryRenderer ?: AndroidBhadooRenderer().also {
+            directoryRenderer = it
+        }
+        nativeDirectoryRenderer.attach(activity)
+        pythonModule.callAttr("set_android_directory_renderer", nativeDirectoryRenderer)
         // Use the same visible layout as desktop data/: transfer/, logs.log,
         // logs.lock and Telegram session files. Android's app-specific external
         // media directory is visible to file managers without broad permissions.
@@ -95,6 +105,11 @@ internal object EmbeddedPythonRuntime {
     @Synchronized
     fun statusText(context: Context): String {
         return start(context).callAttr("status_text").toString()
+    }
+
+    @Synchronized
+    fun detachDirectoryRenderer(activity: Activity) {
+        directoryRenderer?.detach(activity)
     }
 
     @Synchronized

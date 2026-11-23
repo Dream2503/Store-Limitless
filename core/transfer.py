@@ -1,4 +1,4 @@
-"""Coordinate file uploads and remote-link downloads through storage providers."""
+"""Coordinate file uploads and remote-link downloads through Discord storage."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ async def file_upload(
         write_log(
             "INFO", storage, "UPLOAD", file.username,
             f"Starting original upload name={file.name!r} size={max(0, int(file.size or 0))} "
-            f"storage=Discord.NAME intermediate={intermediate}.",
+            f"storage={storage.NAME} intermediate={intermediate}.",
         )
 
 

@@ -1,4 +1,4 @@
-"""Serve seekable HTTP byte ranges from files split across a remote data center."""
+"""Serve seekable HTTP byte ranges from Discord-stored file chunks."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ class Stream:
         return cls(file, range_header)
 
     def __init__(self, file: File, range_header: str | None = None) -> None:
-        """Build provider-sized chunk offsets and parse an optional single HTTP byte range."""
+        """Build Discord-sized chunk offsets and parse an optional single HTTP byte range."""
 
         self.file: File = file
         self.storage = Discord
@@ -122,9 +122,6 @@ class Stream:
             data = None
 
         if data is None:
-            if self.provider is None:
-                raise ValueError(f"Unsupported data center: {self.file.data_center}")
-
             for attempt in range(5):
                 try:
                     data = await wait_for(
@@ -150,7 +147,7 @@ class Stream:
         return data
 
     async def stream(self) -> AsyncGenerator[bytes]:
-        """Yield bytes in order while prefetching within the source provider's limit."""
+        """Yield bytes in order while prefetching within Discord download limits."""
 
         from core.utils.download_manager import ordered_parallel_downloads
 

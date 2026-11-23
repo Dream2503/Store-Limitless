@@ -189,7 +189,7 @@ def register_vercel_backend_tunnel(api_url: str) -> None:
     proxy or its registry is offline.
     """
 
-    from core.data_center import BackEnd
+    from core.storage import BackEnd
 
     payload: bytes = json.dumps({"url": api_url.rstrip("/")}).encode("utf-8")
     request: URLRequest = URLRequest(

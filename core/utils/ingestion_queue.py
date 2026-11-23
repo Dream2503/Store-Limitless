@@ -2,7 +2,7 @@
 
 Tickets are admitted in FIFO order. Up to UPLOAD_CONCURRENCY tickets may hold
 leases at once, allowing independent files to upload concurrently while keeping
-provider-level chunk concurrency in each DataCenter implementation.
+Discord storage chunk concurrency is configured by the Discord client.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from collections.abc import AsyncIterator
 from uuid import uuid4
 
 from backend.database.redis_server import Redis
-from core.data_center import Database
+from core.storage import Database
 from core.utils import write_log
 
 _QUEUE: Final[str] = "ingestion:upload:queue"

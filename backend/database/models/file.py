@@ -13,7 +13,7 @@ from backend.database.postgres_types import Jsonb
 
 from backend.database.connection import POOL
 from backend.database.redis_server import Redis
-from core.data_center import Database
+from core.storage import Database
 from core.utils import write_log
 
 
@@ -233,7 +233,6 @@ class File(StoreLimitlessModel):
                         self.size,
                         self.modified_at,
                         self.deleted_at,
-                        self.data_center,
                         Jsonb(self.links),
                         self.id,
                     ),

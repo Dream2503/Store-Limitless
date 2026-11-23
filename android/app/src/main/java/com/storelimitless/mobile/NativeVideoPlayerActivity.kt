@@ -53,7 +53,13 @@ class NativeVideoPlayerActivity : Activity() {
             return
         }
         buildPlayerUi(filename)
-        initializePlayer(streamUrl!!)
+        try {
+            initializePlayer(streamUrl!!)
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not initialize native media playback", error)
+            statusText.visibility = View.VISIBLE
+            statusText.text = "Could not start playback: ${error.message ?: error.javaClass.simpleName}"
+        }
     }
 
     private fun buildPlayerUi(filename: String) {

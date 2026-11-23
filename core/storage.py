@@ -1,4 +1,4 @@
-"""Data-center provider factory and bounded on-disk cache for remote file chunks."""
+"""Discord storage interface and bounded on-disk cache for remote file chunks."""
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ if TYPE_CHECKING:
     from core.utils.progress import Progress
 
 
-class DataCenter:
-    """Factory base for storage providers and owner of the shared chunk cache."""
+class Storage:
+    """Storage interface and owner of the shared chunk cache."""
 
     NAME: str
     USES_CDN: bool = False
@@ -29,26 +29,11 @@ class DataCenter:
     # Keep up to 2 GiB of recently fetched provider chunks on local SSD.
     CACHE_LIMIT: int = 2 * 1024 * 1024 * 1024
 
-    def __new__(cls, name: str) -> type[DataCenter] | None:
-        """Resolve a configured provider name to its provider class."""
-
-        from core.utils.discord_ import Discord
-        from core.utils.telegram_ import Telegram
-
-        providers: dict[str, type[DataCenter]] = {
-            Discord.NAME: Discord,
-            Telegram.NAME: Telegram,
-            Database.NAME: Database,
-            BackEnd.NAME: BackEnd,
-            Binaries.NAME: Binaries,
-        }
-        return providers.get(name)
-
     @staticmethod
     async def cache_part(fid: str, part: int, data: bytes) -> Path:
         """Atomically write a downloaded part and account for it in the LRU cache."""
 
-        path: Path = part_path(DataCenter.CACHE_DIR, fid, part)
+        path: Path = part_path(Storage.CACHE_DIR, fid, part)
         path.parent.mkdir(parents=True, exist_ok=True)
         temp: Path = path.with_name(f"{path.name}.{uuid4().hex}.tmp")
 
@@ -59,47 +44,47 @@ class DataCenter:
         finally:
             temp.unlink(missing_ok=True)
 
-        await update_cache_entry(str(path), len(data), DataCenter.CACHE_LIMIT)
+        await update_cache_entry(str(path), len(data), Storage.CACHE_LIMIT)
         return path
 
     @staticmethod
     async def get_cached_part(fid: str, part: int) -> bytes | None:
         """Read a cached part and refresh its recency in the LRU index."""
 
-        path: Path = part_path(DataCenter.CACHE_DIR, fid, part)
+        path: Path = part_path(Storage.CACHE_DIR, fid, part)
 
         try:
             stat_result = await to_thread(path.stat)
 
         except FileNotFoundError:
-            await DataCenter.touch_cache(str(path))
+            await Storage.touch_cache(str(path))
             return None
 
         if stat_result.st_size <= 0:
-            await DataCenter.touch_cache(str(path))
+            await Storage.touch_cache(str(path))
             return None
 
         try:
             data: bytes = await to_thread(path.read_bytes)
 
         except FileNotFoundError:
-            await DataCenter.touch_cache(str(path))
+            await Storage.touch_cache(str(path))
             return None
 
-        await update_cache_entry(str(path), len(data), DataCenter.CACHE_LIMIT)
+        await update_cache_entry(str(path), len(data), Storage.CACHE_LIMIT)
         return data
 
     @staticmethod
     async def has_cached_part(fid: str, part: int) -> bool:
         """Return whether a non-empty cached part exists and refresh its recency."""
 
-        path: Path = part_path(DataCenter.CACHE_DIR, fid, part)
+        path: Path = part_path(Storage.CACHE_DIR, fid, part)
 
         if not path.is_file() or path.stat().st_size <= 0:
-            await DataCenter.touch_cache(str(path))
+            await Storage.touch_cache(str(path))
             return False
 
-        return await DataCenter.touch_cache(str(path))
+        return await Storage.touch_cache(str(path))
 
     @staticmethod
     async def touch_cache(path: str) -> bool:
@@ -108,17 +93,17 @@ class DataCenter:
         cache_path: Path = Path(path)
 
         if not cache_path.is_file():
-            await update_cache_entry(path, None, DataCenter.CACHE_LIMIT)
+            await update_cache_entry(path, None, Storage.CACHE_LIMIT)
             return False
 
-        await update_cache_entry(path, cache_path.stat().st_size, DataCenter.CACHE_LIMIT)
+        await update_cache_entry(path, cache_path.stat().st_size, Storage.CACHE_LIMIT)
         return cache_path.is_file()
 
     @staticmethod
     async def initialize_cache() -> None:
         """Restore chunk-cache bookkeeping while preserving reusable cached parts."""
 
-        await restore_cache_index(DataCenter.CACHE_DIR, DataCenter.CACHE_LIMIT)
+        await restore_cache_index(Storage.CACHE_DIR, Storage.CACHE_LIMIT)
 
     @staticmethod
     async def upload(
@@ -132,13 +117,13 @@ class DataCenter:
         (message_reference, cdn_url) pair from the same upload operation.
         """
 
-        raise NotImplementedError("DataCenter subclasses must implement upload().")
+        raise NotImplementedError("Storage implementations must implement upload().")
 
     @staticmethod
     async def download(flink: str) -> bytes:
         """Download one chunk by its provider-specific message reference."""
 
-        raise NotImplementedError("DataCenter subclasses must implement download().")
+        raise NotImplementedError("Storage implementations must implement download().")
 
     @classmethod
     async def download_with_cdn(
@@ -175,7 +160,7 @@ class ConfigMeta(type):
         return cls.__name__
 
 
-class Database(DataCenter, metaclass=ConfigMeta):
+class Database(Storage, metaclass=ConfigMeta):
     """Marker provider representing database-backed storage operations."""
 
     NAME: str = "Database"

@@ -11,13 +11,13 @@ from aiohttp import ClientConnectionError, ClientPayloadError, ClientSession, Cl
 from discord import Intents, Message, TextChannel
 from discord.ext.commands import Bot
 
-from core.data_center import ConfigMeta, DataCenter
+from core.storage import ConfigMeta, Storage
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.env import DISCORD_FILE_DUMP_ID, DISCORD_TOKEN
 from core.utils.progress import Progress, ProgressStream
 
 
-class Discord(DataCenter, metaclass=ConfigMeta):
+class Discord(Storage, metaclass=ConfigMeta):
     """Send and retrieve storage chunks through a configured Discord text channel."""
 
     NAME: str = "Discord"

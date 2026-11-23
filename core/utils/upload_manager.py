@@ -1,8 +1,7 @@
 """Public upload-manager interface for the shared Redis FIFO upload queue.
 
 Every ingestion source must use this interface so whole-file transfers share the
-same bounded concurrency across processes. Provider-level chunk concurrency
-remains configured independently by each DataCenter implementation.
+same bounded concurrency across processes. Discord chunk concurrency is configured centrally by its storage implementation.
 """
 
 from core.utils.ingestion_queue import (

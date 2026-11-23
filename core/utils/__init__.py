@@ -14,7 +14,7 @@ JsonObject: TypeAlias = dict[str, object]
 
 
 if TYPE_CHECKING:
-    from core.data_center import DataCenter
+    from core.storage import Storage
 
 
 _REQUEST_ID: ContextVar[str] = ContextVar("storelimitless_request_id", default="")
@@ -32,7 +32,7 @@ def reset_log_context(token: Token[str]) -> None:
     _REQUEST_ID.reset(token)
 
 
-def write_log(level: str, data_center: type[DataCenter] | DataCenter, func: str, user: str, message: str) -> None:
+def write_log(level: str, data_center: type[Storage] | Storage, func: str, user: str, message: str) -> None:
     """Write and flush a timestamped, lock-protected application log record."""
 
     from core.config import LOG_HANDLER, LOCK

@@ -58,10 +58,6 @@ LOG_DIR: Path = Path(
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_PATH: Path = LOG_DIR / "logs.log"
 LOG_LOCK_PATH: Path = LOG_DIR / "logs.lock"
-TELEGRAM_SESSION: Path = BASE_DIR / "telegram_bot"
-
-AVAILABLE_DATACENTERS: frozenset[str] = frozenset({"Discord", "Telegram"})
-
 LOG_HANDLER: TextIO = open(LOG_PATH, "a", encoding="utf-8")
 # Android runs the embedded backend in one application process. A thread lock
 # is sufficient there and avoids POSIX flock(), which Android shared storage
@@ -70,6 +66,5 @@ LOCK = RLock() if IS_ANDROID else FileLock(LOG_LOCK_PATH)
 
 basicConfig(level=INFO, filename=LOG_PATH, filemode="a", format="[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s")
 getLogger("httpx").setLevel(WARNING)
-getLogger("telethon").setLevel(WARNING)
 getLogger("discord.client").setLevel(WARNING)
 getLogger("discord.gateway").setLevel(WARNING)

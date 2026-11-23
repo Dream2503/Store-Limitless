@@ -1397,6 +1397,14 @@ The Windows LOCAL filename intentionally uses an underscore before the version. 
 
 The desktop builder writes its executables under `releases/linux/` and `releases/windows/`; Android writes `releases/android/StoreLimitless.apk`. Reusable toolchains, virtual environments, Wine state, Gradle/Android SDK state, and PyInstaller caches remain under their configured cache/build locations. The unified transcript is retained in `build.log`.
 
+### Android automatic updates
+
+The Android app checks the existing GitHub release `v0.1.0` when it starts and looks for the exact `StoreLimitless.apk` asset. It compares the installed APK's SHA-256 with the digest returned by GitHub. When the APK differs, the app downloads it in the background, verifies the checksum, package ID, increasing Android versionCode, and signing certificate, then offers the update for installation.
+
+Android still requires user approval in its package installer; the app cannot silently replace itself on an ordinary device. On Android 8.0 and newer, the user must also allow StoreLimitless to install apps from this source the first time.
+
+Every build made through `./build.sh` receives an increasing Android `versionCode`. You can optionally set `ANDROID_VERSION_NAME` to change the displayed version name. Keep the Android signing key stable between builds. The current release configuration uses the build machine's standard debug keystore, so future APKs must be built with that same keystore; do not delete `~/.android/debug.keystore` or move release builds to another machine without first configuring a permanent signing key.
+
 ### How HOST is set for each build
 
 The script expects `core/config.py` to contain the following setting:

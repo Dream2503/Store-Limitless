@@ -45,6 +45,7 @@ import java.util.concurrent.Executors
 class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var contentRoot: FrameLayout
+    private lateinit var nativeMedia3Controller: NativeMedia3Controller;
     private val startupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var appUpdater: AppUpdater? = null
     private var updateProgressDialog: ProgressDialog? = null
@@ -76,10 +77,12 @@ class MainActivity : Activity() {
         createContentRoot()
 
         webView = WebView(this)
-        // Keep the WebView compositor on the hardware path. HTML5 video frames
-        // are rendered through Android's platform media surface/codec pipeline.
+        // The WebView is transparent so Media3 can render behind the existing
+        // React player without replacing its controls or visual styling.
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        webView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         configureWebView()
+        nativeMedia3Controller = NativeMedia3Controller(this, contentRoot, webView)
 
         startLocalBackend()
 
@@ -923,31 +926,57 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun openNativeVideo(streamUrl: String, filename: String) {
-            val uri = runCatching { Uri.parse(streamUrl) }.getOrNull()
-            if (
-                uri == null ||
-                uri.scheme != "http" ||
-                uri.host !in setOf("127.0.0.1", "localhost") ||
-                uri.port != 8000 ||
-                uri.userInfo != null ||
-                !uri.path.orEmpty().startsWith("/public/stream/")
-            ) {
-                runOnUiThread { showMessage("This video link cannot be played by StoreLimitless.") }
-                return
-            }
+            nativeMedia3Controller.open(streamUrl, filename.take(512))
+        }
 
-            runOnUiThread {
-                try {
-                    startActivity(
-                        Intent(this@MainActivity, NativeVideoPlayerActivity::class.java)
-                            .putExtra(NativeVideoPlayerActivity.EXTRA_STREAM_URL, streamUrl)
-                            .putExtra(NativeVideoPlayerActivity.EXTRA_FILENAME, filename.take(512))
-                    )
-                } catch (error: Exception) {
-                    Log.e(TAG, "Could not open native video player", error)
-                    showMessage("The native video player could not be opened.")
-                }
-            }
+        @JavascriptInterface
+        fun closeNativeVideo() {
+            nativeMedia3Controller.close()
+        }
+
+        @JavascriptInterface
+        fun playNativeVideo() {
+            nativeMedia3Controller.play()
+        }
+
+        @JavascriptInterface
+        fun pauseNativeVideo() {
+            nativeMedia3Controller.pause()
+        }
+
+        @JavascriptInterface
+        fun seekNativeVideo(seconds: Double) {
+            nativeMedia3Controller.seekTo(seconds)
+        }
+
+        @JavascriptInterface
+        fun setNativeVideoVolume(volume: Float, muted: Boolean) {
+            nativeMedia3Controller.setVolume(volume, muted)
+        }
+
+        @JavascriptInterface
+        fun setNativeVideoPlaybackRate(rate: Float) {
+            nativeMedia3Controller.setPlaybackRate(rate)
+        }
+
+        @JavascriptInterface
+        fun retryNativeVideo() {
+            nativeMedia3Controller.retry()
+        }
+
+        @JavascriptInterface
+        fun setNativeVideoBounds(x: Float, y: Float, width: Float, height: Float) {
+            nativeMedia3Controller.updateBounds(x, y, width, height)
+        }
+
+        @JavascriptInterface
+        fun setNativeVideoFullscreen(enabled: Boolean) {
+            nativeMedia3Controller.setFullscreen(enabled)
+        }
+
+        @JavascriptInterface
+        fun selectNativeVideoTrack(type: String, groupIndex: Int, trackIndex: Int) {
+            nativeMedia3Controller.selectTrack(type, groupIndex, trackIndex)
         }
 
         @JavascriptInterface
@@ -1032,6 +1061,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         if (fullscreenCustomView != null) hideFullscreenCustomView()
+        if (::nativeMedia3Controller.isInitialized) nativeMedia3Controller.release()
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = null
         EmbeddedPythonRuntime.detachDirectoryRenderer(this)

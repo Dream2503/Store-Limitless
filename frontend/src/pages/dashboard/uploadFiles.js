@@ -7,7 +7,7 @@ export const getFilesFromDrop = async (dataTransfer) => {
     const items = Array.from(dataTransfer?.items || []);
     const entries = items.map((item) => item.webkitGetAsEntry?.()).filter(Boolean);
 
-    if (!entries.length) return Array.from(dataTransfer?.files || []);
+    if (!entries.length) return sortUploadFiles(Array.from(dataTransfer?.files || []));
 
     /**
      * Convert a FileSystemEntry into files while retaining its relative path.
@@ -40,7 +40,7 @@ export const getFilesFromDrop = async (dataTransfer) => {
     };
 
     const files = await Promise.all(entries.map((entry) => readEntry(entry)));
-    return files.flat();
+    return sortUploadFiles(files.flat());
 };
 
 /**
@@ -52,3 +52,29 @@ export const getUploadRelativePath = (file) => {
     const path = file.storeLimitlessRelativePath || file.webkitRelativePath || file.name;
     return String(path).replace(/\\/g, "/").split("/").filter((part) => part && part !== "." && part !== "..").join("/");
 };
+
+/**
+ * Compare relative upload paths in natural, case-insensitive alphabetical order.
+ * Numeric collation keeps names such as "2.mkv" before "10.mkv".
+ * @param {File} left
+ * @param {File} right
+ * @returns {number}
+ */
+const uploadPathCollator = new Intl.Collator(undefined, {
+    numeric: true,
+    sensitivity: "base",
+});
+
+export const compareUploadFiles = (left, right) => {
+    const leftPath = getUploadRelativePath(left);
+    const rightPath = getUploadRelativePath(right);
+    return uploadPathCollator.compare(leftPath, rightPath)
+        || leftPath.localeCompare(rightPath, undefined, {numeric: true, sensitivity: "variant"});
+};
+
+/**
+ * Return a new file array sorted by relative path without mutating React state.
+ * @param {File[]} files
+ * @returns {File[]}
+ */
+export const sortUploadFiles = (files) => Array.from(files || []).sort(compareUploadFiles);

@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from "react";
 import {useNavigate, useSearchParams} from "react-router-dom";
-import {getFilesFromDrop, getUploadRelativePath} from "../uploadFiles.js";
+import {getFilesFromDrop, getUploadRelativePath, sortUploadFiles} from "../uploadFiles.js";
 import {formatFileSize} from "../utils.js";
 import {API_URL, getDirectUploadApiUrl} from "../../../api.js";
 
@@ -69,7 +69,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
 
     // Upload states
     /** @type {[File[], import("react").Dispatch<import("react").SetStateAction<File[]>>]} */
-    const [files, setFiles] = useState(() => Array.from(initialFiles || []));
+    const [files, setFiles] = useState(() => sortUploadFiles(initialFiles || []));
     const [link, setLink] = useState("");
     // One non-empty line is one import; the current upload loop processes them in order.
     const links = link.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
@@ -368,7 +368,9 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             return;
         }
 
-        const filesWithPaths = uploadMode === "file" ? files.map((selectedFile) => ({
+        // Sort the final queue independently of the browser/filesystem enumeration order.
+        // This is the order used by the sequential upload worker below.
+        const filesWithPaths = uploadMode === "file" ? sortUploadFiles(files).map((selectedFile) => ({
             file: selectedFile, relativePath: getUploadRelativePath(selectedFile),
         })) : [];
         const queueItems = uploadMode === "file" ? filesWithPaths.map(({file, relativePath}) => ({
@@ -1278,7 +1280,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
 
         try {
             const droppedFiles = await getFilesFromDrop(event.dataTransfer);
-            if (droppedFiles.length) setFiles((current) => [...current, ...droppedFiles]);
+            if (droppedFiles.length) setFiles((current) => sortUploadFiles([...current, ...droppedFiles]));
         } catch (error) {
             setMessage(error instanceof Error ? error.message : "Could not read the dropped files or folders.");
             setStatus("error");
@@ -1329,7 +1331,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
 
             await walkDirectory(directoryHandle);
             if (selectedFiles.length) {
-                setFiles((current) => [...current, ...selectedFiles]);
+                setFiles((current) => sortUploadFiles([...current, ...selectedFiles]));
             } else {
                 setMessage("The selected folder contains no files.");
                 setStatus("error");
@@ -1531,7 +1533,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                 disabled={status === "uploading"}
                                 onChange={(event) => {
                                     const selectedFiles = Array.from(event.target.files || []);
-                                    if (selectedFiles.length) setFiles((current) => [...current, ...selectedFiles]);
+                                    if (selectedFiles.length) setFiles((current) => sortUploadFiles([...current, ...selectedFiles]));
                                     event.target.value = "";
                                 }}
                             />
@@ -1552,7 +1554,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                 disabled={status === "uploading"}
                                 onChange={(event) => {
                                     const selectedFiles = applyNativeFolderPaths(Array.from(event.target.files || []));
-                                    if (selectedFiles.length) setFiles((current) => [...current, ...selectedFiles]);
+                                    if (selectedFiles.length) setFiles((current) => sortUploadFiles([...current, ...selectedFiles]));
                                     event.target.value = "";
                                 }}
                             />

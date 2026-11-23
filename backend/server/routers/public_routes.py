@@ -217,11 +217,11 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
     length = end - start + 1
     partial = range_header is not None
 
-    # Inline media players commonly cancel an initial full-file 200 response after
-    # reading only the metadata. Do not advertise a full-body Content-Length for
-    # that response, or the browser reports a content-length mismatch on a normal
-    # preload/seek cancellation. Explicit byte ranges remain length-delimited, and
-    # attachment downloads retain Content-Length for download progress/resume.
+    # Browser media elements commonly cancel an initial full-file 200 response
+    # after reading metadata. Omitting Content-Length avoids browser mismatch
+    # errors on that normal preload/seek cancellation. Native Media3 opts in to
+    # the full length because its progressive extractor uses it for seekability;
+    # explicit byte ranges and attachment downloads are length-delimited too.
     native_media_player = request.headers.get("x-storelimitless-player", "").casefold() == "media3"
     if partial or attachment or head_only or native_media_player:
         headers["Content-Length"] = str(length)

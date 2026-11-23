@@ -168,6 +168,14 @@ class NativeVideoPlayerActivity : Activity() {
                 refreshTrackButtons(tracks)
             }
 
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    statusText.visibility = View.GONE
+                    statusText.isClickable = false
+                    statusText.setOnClickListener(null)
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 Log.e(TAG, "Native playback failed: code=${error.errorCodeName}", error)
                 statusText.visibility = View.VISIBLE

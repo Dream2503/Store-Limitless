@@ -214,7 +214,6 @@ class NativeVideoPlayerActivity : Activity() {
         }.toTypedArray()
         val selectedChoiceIndex = choices.indexOfFirst { it.group.isTrackSelected(it.trackIndex) }
         val selectedIndex = when {
-            subtitle && exo.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) -> 0
             selectedChoiceIndex >= 0 -> selectedChoiceIndex + if (subtitle) 1 else 0
             subtitle -> 0
             else -> -1
@@ -264,6 +263,8 @@ class NativeVideoPlayerActivity : Activity() {
         val uri = runCatching { android.net.Uri.parse(value) }.getOrNull() ?: return false
         return uri.scheme == "http" &&
             uri.host in setOf("127.0.0.1", "localhost") &&
+            uri.port == 8000 &&
+            uri.userInfo == null &&
             uri.path.orEmpty().startsWith("/public/stream/")
     }
 

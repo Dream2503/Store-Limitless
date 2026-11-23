@@ -275,7 +275,7 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
-- **2026-11-24:** Reworked Android Media3 playback to render behind the original React player controls instead of launching a separate player Activity. The shared UI now drives Media3 playback and exposes compact audio/video/subtitle track menus; track enumeration includes unsupported formats so they remain visible rather than disappearing from counts. Updated Android video architecture documentation and removed the obsolete standalone player Activity.
+- **2026-11-24:** Reworked Android Media3 playback to render behind the original React player controls instead of launching a separate player Activity. The shared UI now drives Media3 playback and exposes compact audio/video/subtitle track menus; track enumeration includes unsupported formats so they remain visible rather than disappearing from counts. The WebView/document background is made transparent only during native video playback so the TextureView can show through; native fullscreen state is synchronized with React and Android Back exits fullscreen first. Updated Android video architecture documentation and removed the obsolete standalone player Activity.
 - **2026-11-24:** Fixed the browser upload dialog's render-time crash by defining the missing upload-method option style constants in `frontend/src/pages/dashboard/components/UploadModal.jsx`. Keep these constants defined (or import them explicitly) whenever the file/link method selector is rendered.
 - **2026-11-24:** Created this guide after reviewing the current `main` branch README, runtime entry points, build orchestration, Android configuration, and local-secret handling. Discord is the sole remote storage backend; `core/utils/env.py` remains local-only.
 

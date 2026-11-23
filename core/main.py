@@ -184,6 +184,30 @@ async def main() -> None:
         frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
         await to_thread(ensure_frontend_dependencies, cast("Path", frontend_dir))
 
+    # Playwright's Python runtime is packaged into Linux/Windows server builds.
+    # Chromium is downloaded once into a persistent user cache on first launch.
+    # This feature is optional, so an offline browser download must not prevent
+    # the ordinary storage API from starting.
+    try:
+        from core.utils.playwright_runtime import ensure_playwright_chromium
+
+        chromium_path = await to_thread(ensure_playwright_chromium)
+        write_log(
+            "INFO",
+            Database,
+            "PLAYWRIGHT",
+            "server",
+            f"Playwright Chromium is ready: {chromium_path}",
+        )
+    except Exception as error:
+        write_log(
+            "WARNING",
+            Database,
+            "PLAYWRIGHT",
+            "server",
+            f"Automatic Chromium setup is not ready yet; it will retry when needed: {type(error).__name__}: {error}",
+        )
+
     redis_process: Popen[bytes] | None = start_redis_server()
     frontend_process: Popen[bytes] | None = None
     frontend_log_path: Path = Path(gettempdir()) / "storelimitless-vite.log"

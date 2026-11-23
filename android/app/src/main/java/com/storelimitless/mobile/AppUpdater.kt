@@ -66,7 +66,13 @@ internal class AppUpdater(context: Context) {
     private fun checkAndDownload(onProgress: (Int) -> Unit): AppUpdateCheckResult {
         val asset = fetchReleaseAsset() ?: return AppUpdateCheckResult.NoReleaseAsset
         val packageManager = appContext.packageManager
-        val installedPackage = packageManager.getPackageInfo(appContext.packageName, 0)
+        val signatureFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val installedPackage = packageManager.getPackageInfo(appContext.packageName, signatureFlags)
         val installedApkPath = installedPackage.applicationInfo?.sourceDir
             ?: throw IllegalStateException("Android could not locate the installed APK.")
         val installedApk = File(installedApkPath)
@@ -104,12 +110,6 @@ internal class AppUpdater(context: Context) {
             return AppUpdateCheckResult.UpToDate
         }
 
-        val signatureFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_SIGNING_CERTIFICATES
-        } else {
-            @Suppress("DEPRECATION")
-            PackageManager.GET_SIGNATURES
-        }
         val candidatePackage = packageManager.getPackageArchiveInfo(downloadedApk.absolutePath, signatureFlags)
             ?: throw IllegalStateException("GitHub's APK is not a valid Android package.")
 

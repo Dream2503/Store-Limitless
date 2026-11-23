@@ -169,6 +169,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
     const [controlsVisible, setControlsVisible] = useState(true);
     const [volumeExpanded, setVolumeExpanded] = useState(false);
     const [buffering, setBuffering] = useState(false);
+    const [playbackError, setPlaybackError] = useState("");
     const [showShortcuts, setShowShortcuts] = useState(false);
     const [textTracks, setTextTracks] = useState([]);
     const [captionsOn, setCaptionsOn] = useState(false);
@@ -222,7 +223,18 @@ function VideoPlayer({file, streamUrl, active = true}) {
         const video = videoRef.current;
         if (!video) return;
         if (video.paused || video.ended) {
-            void video.play().then(() => showCenterFeedback("play")).catch(() => {});
+            setPlaybackError("");
+            setBuffering(true);
+            void video.play()
+                .then(() => showCenterFeedback("play"))
+                .catch((error) => {
+                    setBuffering(false);
+                    setPlaybackError(
+                        error?.name === "NotAllowedError"
+                            ? "Android blocked playback. Tap Retry to start the video again."
+                            : `Playback could not start: ${error?.message || error?.name || "unknown media error"}`
+                    );
+                });
         } else {
             video.pause();
             showCenterFeedback("pause");
@@ -303,6 +315,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
 
     const handleLoadedMetadata = useCallback((event) => {
         const video = event.currentTarget;
+        setPlaybackError("");
         setDuration(Number.isFinite(video.duration) ? video.duration : 0);
         setCurrentTime(video.currentTime || 0);
         video.volume = volume;
@@ -317,6 +330,57 @@ function VideoPlayer({file, streamUrl, active = true}) {
             if (pending.playing) void video.play().catch(() => {});
         }
     }, [muted, playbackRate, updateBuffered, updateTrackState, volume]);
+
+    const handleVideoError = useCallback((event) => {
+        const video = event.currentTarget;
+        const code = video.error?.code || 0;
+        const messages = {
+            1: "Video playback was interrupted before it finished loading.",
+            2: "The video stream could not be downloaded. Check the connection and try again.",
+            3: "This device could not decode the video stream. Its hardware codecs may not support this file.",
+            4: "This Android WebView does not support this video's container or codec.",
+        };
+        const message = messages[code] || "The video could not be played on this device.";
+        const diagnostic = {
+            code,
+            message: video.error?.message || "",
+            source: video.currentSrc || activeSource,
+            readyState: video.readyState,
+            networkState: video.networkState,
+            userAgent: navigator.userAgent,
+        };
+        console.error("StoreLimitless video playback failed:", diagnostic);
+        setBuffering(false);
+        setPlaying(false);
+        setPlaybackError(message);
+    }, [activeSource]);
+
+    const retryPlayback = useCallback(() => {
+        const video = videoRef.current;
+        if (!video) return;
+        setPlaybackError("");
+        setBuffering(true);
+        try {
+            video.load();
+            void video.play().catch((error) => {
+                setBuffering(false);
+                setPlaybackError(
+                    error?.name === "NotAllowedError"
+                        ? "Android blocked playback. Tap Play to start the video."
+                        : `Playback could not start: ${error?.message || error?.name || "unknown media error"}`
+                );
+            });
+        } catch (error) {
+            setBuffering(false);
+            setPlaybackError(`Playback could not restart: ${error?.message || "unknown media error"}`);
+        }
+    }, []);
+
+    const openWithAnotherPlayer = useCallback(() => {
+        const bridge = window.AndroidTransfers;
+        if (typeof bridge?.openVideoExternally !== "function" || !activeSource) return;
+        bridge.openVideoExternally(activeSource);
+    }, [activeSource]);
 
     const restoreLongPressSpeed = useCallback(() => {
         window.clearTimeout(longPressTimerRef.current);
@@ -772,6 +836,8 @@ function VideoPlayer({file, streamUrl, active = true}) {
                 onDoubleClick={handleVideoDoubleClick}
                 onContextMenu={(event) => event.preventDefault()}
                 onLoadedMetadata={handleLoadedMetadata}
+                onError={handleVideoError}
+                onEmptied={() => { setBuffering(false); setPlaybackError(""); }}
                 onDurationChange={(event) => {
                     if (Number.isFinite(event.currentTarget.duration)) setDuration(event.currentTarget.duration);
                     updateBuffered();
@@ -798,7 +864,15 @@ function VideoPlayer({file, streamUrl, active = true}) {
                 }}
             />
 
-            {buffering && <div className="ytp-spinner" role="status" aria-label="Buffering video" />}
+            {buffering && !playbackError && <div className="ytp-spinner" role="status" aria-label="Buffering video" />}
+            {playbackError && <div className="absolute inset-0 z-[18] flex flex-col items-center justify-center gap-3 bg-black/90 px-5 text-center">
+                <span className="material-symbols-outlined text-[38px] text-[#ff767d]" aria-hidden="true">play_disabled</span>
+                <p className="max-w-lg text-sm leading-6 text-white">{playbackError}</p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button type="button" onClick={retryPlayback} className="rounded-md border border-[#3ecf8e]/50 bg-[#17643d] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d794a]">Retry playback</button>
+                    {typeof window.AndroidTransfers?.openVideoExternally === "function" && <button type="button" onClick={openWithAnotherPlayer} className="rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15">Open with another player</button>}
+                </div>
+            </div>}
             {holdSpeedActive && <div className="pointer-events-none absolute left-1/2 top-4 z-[13] flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-black/75 px-4 py-2 text-sm font-semibold text-white shadow-lg backdrop-blur-sm" aria-live="polite">2× speed</div>}
             {centerFeedback && <div className="ytp-feedback" aria-live="polite">{icon(centerFeedback.kind === "play" ? "play" : centerFeedback.kind === "pause" ? "pause" : centerFeedback.kind === "muted" ? "muted" : centerFeedback.kind === "speed" ? "speed" : "volume", 32)}{centerFeedback.label && <span>{centerFeedback.label}</span>}</div>}
             {seekFeedback && <div className={"ytp-seek " + seekFeedback.side} aria-live="polite">{icon(seekFeedback.side === "left" ? "back" : "forward", 28)}<span>{seekFeedback.label}</span></div>}

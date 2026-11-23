@@ -132,7 +132,7 @@ class Stream:
                     break
 
                 except Exception as error:
-                    # Retry transient provider failures quietly. The stream logs one
+                    # Retry transient Discord read failures quietly. The stream logs one
                     # terminal error only if all attempts for a chunk fail.
                     if attempt == 4:
                         raise OSError(

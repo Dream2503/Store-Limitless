@@ -165,7 +165,7 @@ def stream_response(
     """Stream an HTTP response to disk, resuming interrupted transfers with byte ranges.
 
     The output is appended only after the source confirms the requested Range offset.
-    This matters because completed chunks may already be uploading to the storage provider.
+    This matters because completed chunks may already be uploading to Discord.
     """
 
     download_url: str = source_url or response.url
@@ -1718,7 +1718,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 try:
                     saved_file: File = task.result()
                 except Exception:
-                    # One file's provider failure must not cancel downloads/uploads for
+                    # One file's Discord upload failure must not cancel downloads/uploads for
                     # other selected torrent files. The worker already recorded its error.
                     processed_indices.add(index)
                     continue
@@ -1880,7 +1880,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     producer,
                 )
 
-            # Enqueue the storage upload as soon as the first provider-sized range
+            # Enqueue the storage upload as soon as the first 10 MiB range
             # (or the complete smaller file) is verified and safe to read.
             for index in selected_order:
                 if index in processed_indices or index in active_uploads or index in pending_uploads:

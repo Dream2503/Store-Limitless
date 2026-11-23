@@ -1,4 +1,4 @@
-"""Private helpers for the shared on-disk data-center chunk cache."""
+"""Private helpers for the shared on-disk stored-chunk cache."""
 
 from __future__ import annotations
 

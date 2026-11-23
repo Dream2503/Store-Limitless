@@ -1,4 +1,4 @@
-"""Define filesystem locations, supported providers, and process-wide logging configuration."""
+"""Define filesystem locations, Discord settings, and process-wide logging configuration."""
 
 from __future__ import annotations
 

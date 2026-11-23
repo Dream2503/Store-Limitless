@@ -121,7 +121,7 @@ async def link_upload(
         selected_torrent_files: set[int] | None = None,
         selected_http_files: set[int] | None = None,
 ) -> AsyncGenerator[Progress]:
-    """Import a direct URL, YouTube link, or selected torrent files into the provider."""
+    """Import a direct URL, YouTube link, or selected torrent files into Discord storage."""
 
     from core.utils.download_utils import download_torrent
 

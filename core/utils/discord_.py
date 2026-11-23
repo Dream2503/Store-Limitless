@@ -1,4 +1,4 @@
-"""Discord-backed storage provider for chunk upload and retrieval."""
+"""Discord-backed storage client for chunk upload and retrieval."""
 
 from __future__ import annotations
 

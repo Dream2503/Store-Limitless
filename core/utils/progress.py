@@ -47,7 +47,7 @@ class Progress:
 
 
 class ProgressStream(BytesIO):
-    """In-memory byte stream that counts bytes read by a storage provider."""
+    """In-memory byte stream that counts bytes read by the Discord client."""
 
     def __init__(self, data: bytes, progress: Progress) -> None:
         """Wrap bytes and attach the progress record updated by subsequent reads."""
@@ -76,7 +76,7 @@ async def upload_growing_file(
         download_from_path: bool = False,
         pause_check: Callable[[], Awaitable[bool]] | None = None,
 ) -> AsyncGenerator[Progress]:
-    """Upload completed chunks as a file grows, bounded by the selected provider's own parallelism."""
+    """Upload completed chunks as a file grows, bounded by Discord's configured parallelism."""
 
     chunk_size: int = int(storage.MAX_SIZE)
 
@@ -110,10 +110,10 @@ async def upload_growing_file(
         progress.download_transfer = min(received, progress.download_total) if progress.download_total > 0 else received
 
     async def upload_part(index: int, size: int) -> tuple[int, str, str | None]:
-        """Read one chunk and retain both provider references returned by its upload."""
+        """Read one chunk and retain its Discord message reference and CDN URL."""
 
         while True:
-            # Read the local staging file outside the provider retry handler. A
+            # Read the local staging file outside the Discord retry handler. A
             # missing/removed source is a terminal local-file error, never a network retry.
             offset: int = (index - start_part) * chunk_size
             chunk: bytes = await to_thread(read_chunk, path, offset, size)
@@ -144,11 +144,11 @@ async def upload_growing_file(
 
             except OSError as error:
                 # A cancelled child job raises from pause_check(), ending this retry
-                # loop even if cancellation races with a provider/network failure.
+                # loop even if cancellation races with a Discord/network failure.
                 if pause_check is not None:
                     await pause_check()
 
-                write_log("ERROR", storage, "UPLOAD", file.username, f"Storage provider error part {index}, retrying: {error}")
+                write_log("ERROR", storage, "UPLOAD", file.username, f"Discord upload error for part {index}, retrying: {error}")
                 await sleep(2)
 
     async def collect_done() -> None:
@@ -166,7 +166,7 @@ async def upload_growing_file(
             results[index] = (message_id, cdn_url)
 
     async def honor_pause() -> None:
-        """Stop scheduling new provider parts while paused, draining only in-flight parts."""
+        """Stop scheduling new Discord chunks while paused, draining only in-flight uploads."""
 
         while pause_check is not None and await pause_check():
             if upload_tasks:
@@ -193,7 +193,7 @@ async def upload_growing_file(
             size: int = path.stat().st_size
             if producer is not None and track_download and not download_from_path:
                 # Browser chunks arrive concurrently and can extend the physical file
-                # beyond a gap at the beginning. Only schedule provider parts that are
+                # beyond a gap at the beginning. Only schedule complete chunks that are
                 # fully inside the contiguous prefix confirmed by Redis.
                 size = min(size, max(0, int(file.size or 0)))
 
@@ -279,7 +279,7 @@ async def upload_growing_file(
             progress.download_transfer = size
         yield progress
         file.size = size
-        # Keep each provider message reference beside the CDN URL returned by
+        # Keep each Discord message reference beside the CDN URL returned by
         # that same upload response. Sort by original chunk index, not completion
         # order, so parallel uploads still reconstruct the file correctly.
         file.links = [results[index] for index in sorted(results)]

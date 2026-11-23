@@ -920,7 +920,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         await uploadFileInChunks(jobId, selectedFile, directUploadApiUrl, cancelToken, batchTransfer.xhrs, isItemCancelled);
                         await waitWhilePaused(batchTransfer);
                         if (cancelToken.cancelled) throw new Error("Upload task was cancelled.");
-                        // Sending browser chunks is not enough: wait until the Discord storage
+                        // Sending browser chunks is not enough: wait until remote storage
                         // confirms completion before the next queued file starts.
                         await waitForBatchItemCompletion({batchId, itemIndex: itemNumber - 1}, cancelToken);
                     } catch (error) {

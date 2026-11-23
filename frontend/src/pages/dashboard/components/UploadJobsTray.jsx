@@ -865,7 +865,7 @@ function describeJob(job) {
 
     // A normal browser file upload has two phases:
     // 0-50% is the browser sending bytes to this server, and 50-99.5% is the
-    // Discord storage accepting those bytes. Use that already-published item
+    // the storage service accepting those bytes. Use that already-published item
     // progress to keep both bars accurate while the backend worker is waiting
     // for a storage queue slot or its first progress sample.
     const browserFileUpload = job.kind === "file" && Boolean(singleItem) && !hasTorrentItems;

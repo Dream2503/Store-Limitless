@@ -78,28 +78,42 @@ changes that touch that file.
 
 ## Native Android video playback
 
-Video previews on Android are handed off from the React/WebView interface to
-a dedicated native AndroidX Media3 (ExoPlayer) screen. The player reads the
-original signed StoreLimitless stream URL progressively. It does not download
-the complete file first and does not create separate audio, video, or subtitle
-files.
+Android keeps the **same React video player interface** used by the website.
+The existing controls, styling, seek bar, gestures, keyboard shortcuts,
+playback speed, volume, fullscreen, and feedback remain in
+`frontend/src/pages/dashboard/components/ViewFile.jsx`. AndroidX Media3
+(ExoPlayer) is embedded as the playback/demuxing engine behind that interface;
+it does not open a separate player screen and does not provide a second set of
+visible playback controls.
 
-Media3 1.11.1's progressive extractor demuxes the original container while
-bytes are being received. The native player exposes separate audio and
-embedded subtitle track selectors, uses Android's platform decoders where
-available, and renders supported subtitle tracks in the native video surface.
-The player also handles audio focus and headset removal. The initial buffer
-threshold is 2.5 seconds, the rebuffer threshold is 6 seconds, and the
-configured buffer window is 15–90 seconds.
+`NativeMedia3Controller.kt` owns the progressive Media3 player and a native
+TextureView positioned behind the transparent WebView. The React player
+synchronizes play/pause, seeking, volume, speed, fullscreen, and track choices
+through the `AndroidTransfers` JavaScript bridge. The compact **AUDIO**,
+**VIDEO** (when multiple video tracks are discovered), and **CC** controls open
+track menus styled with the existing player.
 
-The stream endpoint already supports HTTP byte ranges, so Media3 can request
-metadata and seek ranges without the browser MediaSource implementation. The
-track menus list tracks Media3 reports as supported by the current device.
-Container/extractor support and hardware decoder availability still apply;
-this is not a promise of VLC's full codec coverage. Complex ASS styling and
-bitmap subtitle variants should be validated against real files and devices.
-The desktop website continues to use its existing browser player; this change
-does not alter desktop playback.
+Media3 1.11.1's progressive extractor demuxes the original signed StoreLimitless
+stream while bytes are received. It does not download the complete file first
+or create separate audio, video, or subtitle files. The engine uses Android's
+platform decoders, handles audio focus and headset removal, and renders text
+subtitle cues over the existing player surface. The initial buffer threshold is
+2.5 seconds, the rebuffer threshold is 6 seconds, and the configured buffer
+window is 15–90 seconds.
+
+Track counts and menus include every track Media3 extracts from the container,
+not only tracks marked supported by the current device. An unsupported track
+remains visible with an unavailable note and cannot be selected on that
+device. This distinction matters for alternate audio tracks: for example, a
+Hindi track must not disappear merely because its codec is not supported by
+the current Android decoder. Track availability still depends on what the
+extractor discovers from the actual file. If Media3 discovers only one audio
+track, inspect its extractor diagnostics and the file itself rather than
+assuming the other language is selectable. Container/extractor support and
+hardware decoder availability still apply; this is not a promise of VLC's full
+codec coverage. Complex ASS styling and bitmap subtitle variants should be
+validated against real files and devices. Desktop playback continues to use
+the existing browser HTML media player and is not routed through Media3.
 
 ## Features not yet native on Android
 

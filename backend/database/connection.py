@@ -199,7 +199,7 @@ try:
             DROP TABLE IF EXISTS public_links;
 
             -- Remove the legacy storage selector only after every existing file
-            -- points to Discord. Telegram message IDs cannot be read by the Discord
+            -- points to Discord. Legacy non-Discord message references cannot be read by the Discord
             -- downloader, so refuse a destructive migration that would strand files.
             DO $remove_legacy_storage_selector$
             DECLARE

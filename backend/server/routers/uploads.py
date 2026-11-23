@@ -651,7 +651,7 @@ async def pause_upload_batch(
 
     if current_job_id:
         # The child job drives both sides of this pipeline: browser chunks arrive
-        # through wait_for_all_chunks while provider parts are sent by upload_growing_file.
+        # through wait_for_all_chunks while Discord chunks are sent by upload_growing_file.
         # Publish the pause flag here so both workers observe the same state.
         job_metadata = await get_upload_job_metadata(current_job_id)
         if job_metadata and job_metadata.get("username") == user.username:

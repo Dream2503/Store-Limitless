@@ -756,7 +756,7 @@ Directory paths are unique per username. Directory moves/renames must update des
 The file record points to remote bytes; it is not the full file content itself. Keep the link-pair array ordered and consistent with the part size and
 recorded file size.
 
-Legacy databases can apply `migrations/20261124_remove_data_center.sql` to remove the old selector column. StoreLimitless runs the same guarded migration during startup. It refuses to remove the column while any existing file is not marked as Discord-backed, because those references must be exported and re-uploaded to Discord first.
+Legacy databases can apply `migrations/20261124_remove_legacy_storage_selector.sql` to remove the old selector column. StoreLimitless runs the same guarded migration during startup. It refuses to remove the column while any existing file is not marked as Discord-backed, because those references must be exported and re-uploaded to Discord first.
 
 ### PostgreSQL and Redis roles
 
@@ -1686,7 +1686,7 @@ For licensing terms, see the repository's `LICENSE` file.
 
 - Torrent selection tasks now expose per-file download progress and per-file sequential upload progress in the upload tray. The selection dialog
   closes as soon as the first selected torrent job is accepted, while the task continues in the background.
-- Upload concurrency is configured per storage backend through `Discord.MAX_PARALLEL_UPLOADS` in `core/utils/discord_.py`.
+- Upload concurrency is configured through `Discord.MAX_PARALLEL_UPLOADS` in `core/utils/discord_.py`.
 - Torrent file-level progress is persisted with the child upload status so the tray can show individual status, byte counts, and progress bars rather
   than only a batch-level percentage.
 - Streaming storage-chunk reads use a bounded long timeout and retry policy, Discord CDN reads retry incomplete responses without a fixed total-read

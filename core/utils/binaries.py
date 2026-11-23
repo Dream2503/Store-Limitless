@@ -17,7 +17,7 @@ from urllib import request
 from zipfile import ZipFile
 
 from core.config import LOG_PATH, TRANSFER_PATH
-from core.data_center import Binaries
+from core.storage import Binaries
 from core.utils import write_log
 
 

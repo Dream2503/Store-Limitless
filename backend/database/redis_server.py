@@ -106,7 +106,7 @@ class Redis:
     async def initialize(cls) -> None:
         """Create the asynchronous Redis client and verify connectivity with PING. Existing Redis data is intentionally preserved."""
 
-        from core.data_center import Database
+        from core.storage import Database
 
         if environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android":
             from backend.database.sqlite_redis import SQLiteRedisClient
@@ -144,7 +144,7 @@ class Redis:
         """Close the asynchronous Redis client connection pool."""
 
         await cls.redis.aclose()
-        from core.data_center import Database
+        from core.storage import Database
         write_log("INFO", Database, "REDIS", "server", "Connection pool closed")
 
     @classmethod

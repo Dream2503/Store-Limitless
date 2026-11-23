@@ -928,6 +928,8 @@ class MainActivity : Activity() {
                 uri == null ||
                 uri.scheme != "http" ||
                 uri.host !in setOf("127.0.0.1", "localhost") ||
+                uri.port != 8000 ||
+                uri.userInfo != null ||
                 !uri.path.orEmpty().startsWith("/public/stream/")
             ) {
                 runOnUiThread { showMessage("This video link cannot be played by StoreLimitless.") }

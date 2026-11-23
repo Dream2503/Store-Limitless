@@ -320,7 +320,6 @@ export default function DashboardWorkspace(props) {
                                             </button>
                                         </div>;
                                     })}
-                                    <div className="text-xs font-medium text-[#898989]">Data Center</div>
                                     <div role="columnheader"
                                         aria-sort={fileSort?.key === "modified" ? (fileSort.direction === "asc" ? "ascending" : "descending") : "none"}>
                                         <button type="button" onClick={() => onSortFiles?.("modified")}
@@ -387,7 +386,7 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openSelectedItem(selectionItem);
                                     }}
-                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_36px] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1040px] sm:grid-cols-[64px_minmax(360px,3fr)_110px_120px_150px_100px_36px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
+                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_36px] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[920px] sm:grid-cols-[64px_minmax(360px,3fr)_110px_150px_100px_36px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
                                     style={draggingKeys.has(itemKey) ? {
                                         opacity: 0, transform: "scale(0.995)", pointerEvents: "none",
                                     } : undefined}
@@ -425,7 +424,6 @@ export default function DashboardWorkspace(props) {
                                         {formatFileSize(file.size)}
                                     </div>
 
-                                    {/* Data center */}
                                     {/* Last modified */}
                                     <div className="hidden text-xs tabular-nums text-[#898989] sm:block">
                                         {formatDate(file.modified_at)}

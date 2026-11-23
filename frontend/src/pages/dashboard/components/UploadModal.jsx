@@ -537,7 +537,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         name: taskName,
                         kind: uploadMode,
                         directory,
-                        dataCenter,
                         totalItems: items.length,
                         items: items.map((item) => ({
                             name: String(item.name || "Preparing upload"),
@@ -725,7 +724,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         name: batchName,
                         kind: uploadMode,
                         directory,
-                        data_center: dataCenter,
                         items: [queueItems[activeQueueIndex] || queueItems[0]],
                     }),
                 });

@@ -5,12 +5,12 @@ import {ThemeToggle} from "../ThemeContext.jsx";
 const features = [{
     icon: "cloud_upload",
     title: "Flexible uploads and imports",
-    description: "Upload local files and nested folders, or import from supported HTTP, Google Drive, YouTube, torrent, and Telegram sources.",
+    description: "Upload local files and nested folders, or import from supported HTTP, Google Drive, YouTube, and torrent sources.",
     guide: "/guide/uploads",
 }, {
     icon: "sync_alt",
     title: "A transfer tray that explains itself",
-    description: "Follow queued work, source downloads, provider uploads, file-level progress, and task outcomes in one place.",
+    description: "Follow queued work, source downloads, storage progress, and task outcomes in one place.",
     guide: "/guide/transfers",
 }, {
     icon: "folder_open",
@@ -49,8 +49,8 @@ const features = [{
     guide: "/guide/access",
 }, {
     icon: "database",
-    title: "Configured storage destinations",
-    description: "Choose the available Discord or Telegram destination when uploading, while StoreLimitless tracks the file tree and storage references.",
+    title: "Managed cloud storage",
+    description: "StoreLimitless handles file storage automatically while tracking the file tree and storage references.",
     guide: "/guide/access",
 },];
 
@@ -374,7 +374,7 @@ export default function Landing() {
                     </div>
                     <div className="mt-5 grid gap-3 md:grid-cols-3">
                         <div className="rounded-xl border border-white/[0.07] bg-white/[0.018] p-4"><p className="text-xs font-semibold text-[#dce5df]">Your account</p><p className="mt-1.5 text-xs leading-5 text-[#85928a]">Protected actions belong to the signed-in account. Public links are separate and should be shared carefully.</p></div>
-                        <div className="rounded-xl border border-white/[0.07] bg-white/[0.018] p-4"><p className="text-xs font-semibold text-[#dce5df]">Your storage</p><p className="mt-1.5 text-xs leading-5 text-[#85928a]">The available destination and practical capacity depend on the configured storage provider and server.</p></div>
+                        <div className="rounded-xl border border-white/[0.07] bg-white/[0.018] p-4"><p className="text-xs font-semibold text-[#dce5df]">Your storage</p><p className="mt-1.5 text-xs leading-5 text-[#85928a]">Discord-backed storage runs behind the scenes; practical capacity depends on the server configuration and Discord's limits.</p></div>
                         <div className="rounded-xl border border-white/[0.07] bg-white/[0.018] p-4"><p className="text-xs font-semibold text-[#dce5df]">Your device</p><p className="mt-1.5 text-xs leading-5 text-[#85928a]">Some previews and imports depend on browser codecs, mobile WebView support, and server-side integrations.</p></div>
                     </div>
                 </div>

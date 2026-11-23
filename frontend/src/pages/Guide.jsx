@@ -28,13 +28,13 @@ const guideContent = {
             },
             {
                 title: "3. Make a first upload",
-                text: "Choose Upload, select local files or a folder, choose the configured storage destination, and review the queue. You can also drag files or folders onto the dashboard. The transfer begins after you confirm the upload.",
-                bullets: ["The current upload interface offers Discord and Telegram as storage destinations.", "Folder uploads preserve the relative paths of nested folders.", "The upload dialog closes after the task has been accepted; follow its progress in the Upload tray."],
+                text: "Choose Upload, select local files or a folder, and review the queue. You can also drag files or folders onto the dashboard. The transfer begins after you confirm the upload.",
+                bullets: ["Storage is handled automatically; there is no destination to select.", "Folder uploads preserve the relative paths of nested folders.", "The upload dialog closes after the task has been accepted; follow its progress in the Upload tray."],
             },
             {
                 title: "4. Try a remote import",
                 text: "Switch the upload dialog to link mode and submit one supported source URL or one magnet URI per task. Directory and torrent imports can show a file-selection step before the selected content is transferred.",
-                bullets: ["Supported source types include direct HTTP(S) files, public HTTP directory indexes, Google Drive, YouTube, magnet torrents, and supported Telegram message links.", "A remote-link task is one source at a time. Start another task for another link."],
+                bullets: ["Supported source types include direct HTTP(S) files, public HTTP directory indexes, Google Drive, YouTube, magnet torrents, and additional HTTP(S) URLs.", "A remote-link task is one source at a time. Start another task for another link."],
             },
         ],
         note: "A successful import depends on the source being accessible to the server and on the relevant integration being configured. A link that opens in your own browser is not automatically downloadable by the server. Android's folder picker can enumerate up to 5,000 files in a selected folder tree.",
@@ -47,7 +47,7 @@ const guideContent = {
             {
                 title: "Browse and find items",
                 text: "Open folders to navigate. Breadcrumbs show the current path, and the search field searches your file collection. Use the refresh action when you want the dashboard to request a fresh directory tree.",
-                bullets: ["Folder details can include recursive size information.", "The details view can show location, path, type, size, provider, timestamps, and record ID when available."],
+                bullets: ["Folder details can include recursive size information.", "The details view can show location, path, type, size, timestamps, and record ID when available."],
             },
             {
                 title: "Create, rename, and move",
@@ -62,7 +62,7 @@ const guideContent = {
                 text: "Deleting an active file or folder moves it to Trash. Open Trash to restore items or permanently remove a trashed record. Permanent deletion is a destructive action and should be treated as final from the StoreLimitless file-tree point of view.",
             },
         ],
-        note: "The current file model separates metadata from the underlying Discord or Telegram attachments. Permanently deleting a database record should not be assumed to erase provider-side attachment copies.",
+        note: "The file model separates metadata from its underlying Discord attachments. Permanently deleting a database record should not be assumed to erase provider-side attachment copies.",
     },
     uploads: {
         eyebrow: "Bring content in",
@@ -71,17 +71,17 @@ const guideContent = {
         sections: [
             {
                 title: "Upload files and folders from your device",
-                text: "Choose multiple files, select a folder where supported, or drag files and folders into the dashboard. Nested folder paths are recreated under the destination you selected. Browser-file selections are queued together and processed in order; chunks of the current file can transfer concurrently.",
-                bullets: ["Choose Discord or Telegram in the upload dialog when both destinations are configured.", "Review the selection before confirming. Dropping files on the dashboard opens the upload workflow; it does not silently upload them."],
+                text: "Choose multiple files, select a folder where supported, or drag files and folders into the dashboard. Nested folder paths are recreated beneath the current folder. Browser-file selections are queued together and processed in order; chunks of the current file can transfer concurrently.",
+                bullets: ["The storage destination is configured by the server and selected automatically.", "Review the selection before confirming. Dropping files on the dashboard opens the upload workflow; it does not silently upload them."],
             },
             {
                 title: "Import one remote source per task",
                 text: "Link mode accepts one source URL or magnet URI per task. Submit another task for each additional source. This keeps each import's progress and result distinct in the Upload tray.",
-                bullets: ["Direct HTTP(S) file URLs: the URL should return file bytes, not a regular HTML page.", "HTTP directory indexes: supported standard indexes can be crawled; Bhadoo GDIndex listings are also supported: Android renders their JavaScript and pagination with native WebView, while desktop uses Playwright Chromium.", "Google Drive: file and public-folder imports are supported when the server has the required API configuration and access.", "YouTube: the server processes the media with its configured downloader and FFmpeg tools.", "Magnet torrents: on desktop, preview the file list, deselect anything you do not need, then start the selected files. The Android APK does not include the libtorrent engine, so torrent preview and downloads are unavailable there.", "Telegram message links: the logged-in Telegram user session must be able to access and forward the message."],
+                bullets: ["Direct HTTP(S) file URLs: the URL should return file bytes, not a regular HTML page.", "HTTP directory indexes: supported standard indexes can be crawled; Bhadoo GDIndex listings are also supported: Android renders their JavaScript and pagination with native WebView, while desktop uses Playwright Chromium.", "Google Drive: file and public-folder imports are supported when the server has the required API configuration and access.", "YouTube: the server processes the media with its configured downloader and FFmpeg tools.", "Magnet torrents: on desktop, preview the file list, deselect anything you do not need, then start the selected files. The Android APK does not include the libtorrent engine, so torrent preview and downloads are unavailable there."],
             },
             {
                 title: "Understand source-specific requirements",
-                text: "Some import types rely on optional server-side integrations. Google Drive needs the configured Google API access. Telegram message-link resolution needs a configured Telethon user session and access to the message. YouTube and magnet imports depend on their server-side media/torrent components.",
+                text: "Some import types rely on optional server-side integrations. Google Drive needs the configured Google API access. YouTube and magnet imports depend on their server-side media/torrent components.",
             },
             {
                 title: "Desktop and Android differences",
@@ -101,7 +101,7 @@ const guideContent = {
             },
             {
                 title: "Read two-stage progress",
-                text: "For download-backed imports, StoreLimitless can show source download and storage upload separately. A file may be downloading from its source while already-downloaded chunks are being uploaded to the selected storage provider. The two progress lanes describe different stages of the same file.",
+                text: "For download-backed imports, StoreLimitless can show source download and storage upload separately. A file may be downloading from its source while already-downloaded chunks are being uploaded to storage. The two progress lanes describe different stages of the same file.",
             },
             {
                 title: "Pause, resume, and cancel",
@@ -183,11 +183,11 @@ const guideContent = {
             },
             {
                 title: "Where file contents are stored",
-                text: "The current application uses Discord or Telegram as the configured storage destination for file parts. PostgreSQL stores the logical file/folder metadata and the ordered references used to reconstruct files. The local transfer cache is temporary; it is not the canonical copy of your stored content.",
+                text: "Discord stores file parts as attachments behind the scenes. PostgreSQL stores the logical file/folder metadata and the ordered references used to reconstruct files. The local transfer cache is temporary; it is not the canonical copy of your stored content.",
             },
             {
                 title: "Storage limits and availability",
-                text: "StoreLimitless does not promise unlimited capacity. Practical file size, availability, and retention depend on the configured provider, that provider's rules, the server operator's configuration, and the health of the metadata database and storage destination. A 10 MiB provider part size is a chunking setting, not a maximum whole-file size.",
+                text: "StoreLimitless does not promise unlimited capacity. Practical file size, availability, and retention depend on Discord's rules, the server operator's configuration, and the health of the metadata database and storage channel. A 10 MiB provider part size is a chunking setting, not a maximum whole-file size.",
             },
             {
                 title: "FTP access",
@@ -281,7 +281,7 @@ function Overview() {
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#3ecf8e]">The short version</p>
             <div className="mt-4 grid gap-5 sm:grid-cols-3">
                 <div><span className="material-symbols-outlined text-[21px] text-[#73dca9]" aria-hidden="true">account_tree</span><h3 className="mt-2 text-sm font-semibold text-white">One account workspace</h3><p className="mt-1 text-xs leading-5 text-[#8f9b93]">Your files and folders live in your account's virtual home tree.</p></div>
-                <div><span className="material-symbols-outlined text-[21px] text-[#73dca9]" aria-hidden="true">database</span><h3 className="mt-2 text-sm font-semibold text-white">Configured storage</h3><p className="mt-1 text-xs leading-5 text-[#8f9b93]">File parts are kept by the configured Discord or Telegram destination; PostgreSQL tracks the file tree and references.</p></div>
+                <div><span className="material-symbols-outlined text-[21px] text-[#73dca9]" aria-hidden="true">database</span><h3 className="mt-2 text-sm font-semibold text-white">Configured storage</h3><p className="mt-1 text-xs leading-5 text-[#8f9b93]">Discord stores file parts behind the scenes; PostgreSQL tracks the file tree and references.</p></div>
                 <div><span className="material-symbols-outlined text-[21px] text-[#73dca9]" aria-hidden="true">share</span><h3 className="mt-2 text-sm font-semibold text-white">Controlled sharing</h3><p className="mt-1 text-xs leading-5 text-[#8f9b93]">Your account manages its own files. Public links expose only the item or folder you chose to share.</p></div>
             </div>
         </section>

@@ -14,6 +14,7 @@ import os
 import re
 from time import monotonic
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
+from typing import Any
 
 from requests import Response, get
 
@@ -459,7 +460,7 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
                 "The Android WebView directory renderer is not available. Reopen StoreLimitless and retry."
             ) from error
         PlaywrightTimeoutError = TimeoutError
-        playwright_context = nullcontext(None)
+        playwright_context: Any = nullcontext(None)
     else:
         from core.utils.playwright_runtime import ensure_playwright_chromium
 

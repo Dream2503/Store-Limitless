@@ -340,8 +340,7 @@ This separation means:
 
 Permanent deletion deserves special attention: the current `File.delete()` model method removes the PostgreSQL row and its Redis cache entry. The
 supplied implementation does not show a matching deletion of the underlying Discord attachments, so do not assume that permanently deleting a
-database record also deletes the Discord-side bytes. If provider cleanup is required, add and test it explicitly, including failure handling for
-partial deletion.
+database record also deletes the Discord-side bytes. If Discord attachment cleanup is required, add and test it explicitly, including failure handling for partial deletion.
 
 ### 2. A user's home directory
 
@@ -383,11 +382,11 @@ At a high level, startup then does the following:
 1. Starts a local Redis process if a Redis server is not already responding on `127.0.0.1:6379`.
 2. Initializes the asynchronous Redis client and verifies connectivity.
 3. Reinitializes the disposable cached-part directory.
-5. Creates the FastAPI server on port `8000`.
-6. Starts the website on port `5173`. In source/development mode it launches Vite; in a frozen/packaged build it uses the bundled frontend server.
-7. Starts the Discord client in a separate thread.
-8. Starts the FTP server on port `2121`.
-9. Waits until Discord is ready, then prints the service addresses and opens the interactive command prompt.
+4. Creates the FastAPI server on port `8000`.
+5. Starts the website on port `5173`. In source/development mode it launches Vite; in a frozen/packaged build it uses the bundled frontend server.
+6. Starts the Discord client in a separate thread.
+7. Starts the FTP server on port `2121`.
+8. Waits until Discord is ready, then prints the service addresses and opens the interactive command prompt.
 
 The app's current startup sequence relies on Discord becoming ready before it announces that the services are available. A bad Discord token,
 inaccessible dump channel, missing permissions, or gateway startup failure can therefore prevent the startup sequence from reaching its ready state.
@@ -498,7 +497,7 @@ https://downloads.example.org/archive.zip
 ```
 
 Blank lines or additional URLs do not form a multi-source import task. Direct links to ordinary HTML pages, authenticated downloads the server cannot
-access, expired links, or unsupported provider-specific pages may fail even when the URL is syntactically valid.
+access, expired links, or unsupported or authenticated source pages may fail even when the URL is syntactically valid.
 
 ### Torrent download and upload flow
 
@@ -516,22 +515,22 @@ and the helpers used for direct HTTP (S), Google Drive, and YouTube downloads.
 4. Progress reports the selected payload's byte total, connected peers, and seed count. The resolved torrent name is propagated into the active job
    state.
 5. Libtorrent writes selected payloads into a temporary directory under `TRANSFER_PATH`. For each file, the downloader waits until every torrent
-   piece covering the next contiguous provider-sized range is fully verified and written to disk. It then exposes that safe prefix to
+   piece covering the next contiguous 10 MiB range is fully verified and written to disk. It then exposes that safe prefix to
    `core.transfer.file_upload()`, whose growing-file uploader sends each 10 MiB part while libtorrent continues downloading. Files smaller than one
-   provider part are uploaded when complete; the final partial part is sent after the producer finishes. Unselected files are not imported.
+   Discord parts are uploaded when complete; the final partial part is sent after the producer finishes. Unselected files are not imported.
 6. The torrent session remains active while verified chunks are being uploaded, then is stopped after all selected file uploads finish.
 7. The downloader validates each selected torrent-relative path and recreates the torrent root and nested directories beneath the selected StoreLimitless
    destination. Existing trashed directories with matching paths are restored when needed.
 8. The first uploaded file uses the import's initial database record; remaining files receive their own records. The shared Redis upload FIFO still
-   coordinates storage uploads, and each provider uploads parts with its configured `MAX_PARALLEL_UPLOADS` limit.
+   coordinates storage uploads, and Discord uploads parts concurrently according to its `MAX_PARALLEL_UPLOADS` limit.
 9. The temporary torrent directory is removed after success or failure.
 
 The torrent module excludes libtorrent padding files, rejects unsafe paths, and checks that resolved files stay inside the temporary download
 directory. A magnet may remain in peer search when no peers are reachable, and a torrent cannot complete when its required pieces are unavailable. The
 server needs outbound network access for trackers/DHT and peer connections; router/NAT restrictions can limit peer discovery.
 
-Downloaded HTTP (S)/YouTube content is written to a temporary file and sent through the storage-provider upload pipeline. Direct links to ordinary
-HTML pages, authenticated downloads the server cannot access, expired links, and unsupported provider-specific pages may fail even when the URL is
+Downloaded HTTP (S)/YouTube content is written to a temporary file and sent through the Discord upload pipeline. Direct links to ordinary
+HTML pages, authenticated downloads the server cannot access, expired links, and unsupported or authenticated source pages may fail even when the URL is
 syntactically valid. YouTube processing requires `yt-dlp`; FFmpeg is discovered or installed by the binary helper on supported platforms. Magnet
 imports require the Python `libtorrent` module to be installed in the runtime environment.
 
@@ -550,11 +549,11 @@ set by itself.
 
 After the selected set is persisted to the upload batch, the dialog closes and downloading/uploading proceeds in the background. Selected file names
 are displayed as basenames rather than full torrent root paths; progress is tracked separately per selected file. Libtorrent can download selected
-files as part of a torrent session, while the StoreLimitless file records are uploaded sequentially to avoid overlapping provider-level jobs.
+files as part of a torrent session, while the StoreLimitless file records are uploaded sequentially to avoid overlapping upload jobs.
 
 ### How `file_upload()` works
 
-`core.transfer.file_upload()` chooses the provider from the file metadata, then delegates to `upload_growing_file()` in `core.utils.progress`. That
+`core.transfer.file_upload()` uploads every file through the Discord client, delegating chunk processing to `upload_growing_file()` in `core.utils.progress`. That
 helper coordinates reading the local file, uploads individual parts, updates progress, and records the resulting remote links. Unless invoked in
 intermediate mode, the function saves the completed file record and yields a final progress message containing its file ID.
 
@@ -589,7 +588,7 @@ The dashboard applies local state changes before waiting for the database respon
   wins, the file metadata is not committed; if the worker already entered the protected final database-save section, the endpoint reports that the
   file is already finishing rather than pretending a completed database write can be undone.
 
-The browser upload queue remains sequential across files and links to avoid overlapping storage-provider jobs. Within one file, chunk uploads can
+The browser upload queue remains sequential across files and links to avoid overlapping upload jobs. Within one file, chunk uploads can
 still run concurrently (up to the configured chunk-lane limit). Saving an edited text or source-code file deliberately bypasses the shared ingestion
 FIFO, so its replacement chunks can upload in parallel with an active browser upload or link import. Nested folder uploads create missing directories
 before the file queue starts, then send each file to its relative destination. If a multi-file batch is cancelled after earlier files have completed,
@@ -603,7 +602,7 @@ backend state, and the error remains visible after the refresh.
 
 ## Streaming and caching
 
-`core.stream.Stream` reconstructs a file from its provider parts. It validates that the stored metadata is internally consistent, then maps an
+`core.stream.Stream` reconstructs a file from its Discord-stored parts. It validates that the stored metadata is internally consistent, then maps an
 optional HTTP `Range` header to the part (s) containing the requested bytes.
 
 Supported range forms include a normal byte range and a suffix range. Invalid or out-of-bounds ranges are rejected. The public stream route responds
@@ -622,8 +621,8 @@ The stream generator:
 5. Yields only the requested region, in output blocks of at most 1 MiB.
 
 This arrangement lets the browser video player or an external player seek without downloading the entire file from the start, provided the client
-sends byte-range requests and the remote part metadata is valid. The stream generator prefetches the next provider part in the background while it
-serves the current one, yields output buffers of at most 1 MiB, and cancels any outstanding prefetch task when the response closes. Provider part
+sends byte-range requests and the remote part metadata is valid. The stream generator prefetches the next Discord part in the background while it
+serves the current one, yields output buffers of at most 1 MiB, and cancels any outstanding prefetch task when the response closes. Discord part
 reads
 use bounded retries; the Discord adapter reads CDN attachments without a fixed total-response timeout and retries incomplete/failed responses.
 
@@ -653,9 +652,9 @@ JavaScript. To use the modern folder picker on a LAN, serve the web app in a sec
 
 ### Centralized upload and download managers
 
-All storage uploads pass through the Redis-backed upload manager and its shared FIFO lease. Only one file is uploaded at a time across ingestion sources and backend workers; each provider can still upload that file's storage parts concurrently up to its configured `MAX_PARALLEL_UPLOADS` limit. Direct links, HTTP directory-index imports, YouTube imports, browser uploads, torrent files, Google Drive folder imports, and video-processing derivatives use the same upload coordination path.
+All storage uploads pass through the Redis-backed upload manager and its shared FIFO lease. Only one file is uploaded at a time across ingestion sources and backend workers; Discord uploads the file's parts concurrently up to `Discord.MAX_PARALLEL_UPLOADS`. Direct links, HTTP directory-index imports, YouTube imports, browser uploads, torrent files, Google Drive folder imports, and video-processing derivatives use the same upload coordination path.
 
-Downloads from remote storage use a separate bounded download manager. It fetches up to **eight storage-part links concurrently** and yields the parts in their original order. Ordinary file streams and ZIP downloads do not stage complete files on disk. ZIP downloads use a virtual ZIP64 layout: archive offsets are mapped to the relevant source-file byte ranges, while the existing storage-part cache remains bounded independently. The eight-way limit is shared across active download streams; it does not increase the provider's upload concurrency.
+Downloads from remote storage use a separate bounded download manager. It fetches up to **eight storage-part links concurrently** and yields the parts in their original order. Ordinary file streams and ZIP downloads do not stage complete files on disk. ZIP downloads use a virtual ZIP64 layout: archive offsets are mapped to the relevant source-file byte ranges, while the existing storage-part cache remains bounded independently. The eight-way limit is shared across active download streams; it does not increase Discord upload concurrency.
 
 ### Streaming multi-file ZIP downloads
 
@@ -671,7 +670,7 @@ a request that lands 200 bytes into the third file is translated into a range re
 A normal full download is generated sequentially. CRC32 checksums are calculated as each file is streamed and cached as small metadata values. When a
 resumed range needs a descriptor or central-directory record whose checksum is not cached, the backend calculates that file's checksum by reading its
 original content, then stores only the checksum in Redis/process memory. The archive payload is never written to disk. The existing bounded source-part
-cache may still hold provider chunks, but no ZIP-sized free-space reserve or `zip_downloads` staging directory is required.
+cache may still hold Discord chunks, but no ZIP-sized free-space reserve or `zip_downloads` staging directory is required.
 
 The endpoint supports `GET`, `HEAD`, `Range`, `Content-Range`, `If-Range`, and ETag validators. Its attachment response uses the
 `text/event-stream` transport media type so Cloudflare Tunnel streams the response without buffering; browsers save it with the requested `.zip`
@@ -757,6 +756,8 @@ Directory paths are unique per username. Directory moves/renames must update des
 
 The file record points to remote bytes; it is not the full file content itself. Keep the link-pair array ordered and consistent with the part size and
 recorded file size.
+
+Legacy databases can apply `migrations/20261124_remove_data_center.sql` to remove the old selector column. StoreLimitless runs the same guarded migration during startup. It refuses to remove the column while any existing file is not marked as Discord-backed, because those references must be exported and re-uploaded to Discord first.
 
 ### PostgreSQL and Redis roles
 
@@ -862,7 +863,7 @@ lifecycle logic in the appropriate hook, and shared helpers/constants in `consta
 `useDashboardData.js` loads the full account tree through one authenticated `GET /auth/tree` request instead of repeatedly walking the tree with one
 `GET /auth/directory` call per folder and separate requests for Trash and storage metadata. The endpoint returns active and trashed directories,
 active
-and trashed file metadata, and the total storage usage in one response. To keep the payload smaller, the full-tree response omits the remote provider
+and trashed file metadata, and the total storage usage in one response. To keep the payload smaller, the full-tree response omits Discord
 `links` for each file; those links are not needed to display or select files in the dashboard. The tree is held in a module-level in-memory cache
 scoped
 to the current account token.
@@ -1072,7 +1073,7 @@ changes.
 | `POST /auth/upload-batches/{batch_id}/cancel`                                                   | Cancel the active child and stop subsequent queued items.                                                                                          |
 | `DELETE /auth/upload-batches/{batch_id}`                                                        | Remove one terminal batch and its child job records.                                                                                               |
 | `DELETE /auth/upload-batches`                                                                   | Remove completed, failed, and cancelled batches; preserve queued, uploading, and paused batches.                                                   |
-| `POST /auth/upload`                                                                             | Create a browser-upload child job. Headers include `X-Directory, `X-File-Name`, optional `X-File-Size`, and `X-Upload-Batch-Id`. |
+| `POST /auth/upload`                                                                             | Create a browser-upload child job. Headers include `X-Directory`, `X-File-Name`, optional `X-File-Size`, and `X-Upload-Batch-Id`. |
 | `PUT /public/upload/{job_id}/chunk?offset=...&total=...`                                        | Send bytes for a declared file range. Requires the owning user's bearer token.                                                                     |
 | `GET /auth/torrent-preview?link=...`                                                            | Resolve a magnet link and return torrent file indexes, paths, and sizes before payload download. Requires authentication.                          |
 | `POST /auth/upload-link?link=...&directory=...&batch_id=...&selected_files=...` | Create a child job to import a remote link; `selected_files` carries the selected torrent indexes when applicable.                                 |
@@ -1132,8 +1133,8 @@ and configuration files; these are required to rebuild and deploy the proxy.
 
 | File or setting                    | Responsibility                                                                    |
 |------------------------------------|-----------------------------------------------------------------------------------|
-| `core/config.py`                   | `HOST`, path locations, provider allowlist, logging, frontend distribution paths. |
-| `core/utils/env.py`                | Current database/JWT/provider/API credential constants.                           |
+| `core/config.py`                   | `HOST`, path locations, logging, frontend distribution paths. |
+| `core/utils/env.py`                | Current database/JWT/Discord/API credential constants.                        |
 | `backend/database/connection.py`   | Builds the PostgreSQL connection pool and creates tables.                         |
 | `backend/database/redis_server.py` | Connects to Redis at `redis://localhost:6379`.                                    |
 | `backend/server/frontend.py`       | Exposes runtime frontend configuration from `STORELIMITLESS_API_URL`.             |
@@ -1168,7 +1169,7 @@ with the StoreLimitless runtime.
 
 When frozen, the base data directory is under `%LOCALAPPDATA%/StoreLimitless` on Windows, or `$XDG_DATA_HOME/storeLimitless` /
 `~/.local/share/storeLimitless` on Linux. In source mode, the base directory is `<repository>/data`. The source-mode `data/transfer/` subdirectory
-holds transient downloads, staging files, and cached provider parts; it is not durable storage.
+holds transient downloads, staging files, and cached Discord parts; it is not durable storage.
 
 ### Credentials and secrets
 
@@ -1197,7 +1198,7 @@ silently running with an invalid value.
 - FFmpeg for YouTube media downloads. The binary helper attempts installation on supported systems if it is missing.
 - The Python `libtorrent` module for magnet-link imports. Install a `python-libtorrent` build compatible with the operating system and Python version
   used to run StoreLimitless.
-- Network access to the configured database, Discord, Google Drive, YouTube, torrent trackers/DHT/peers, and any configured tunnel provider.
+- Network access to the configured database, Discord, Google Drive, YouTube, torrent trackers/DHT/peers, and any configured tunnel service.
 
 ### Create a Python environment
 
@@ -1436,7 +1437,7 @@ desktop executables plus `StoreLimitless.apk`. Frontend-only mode does not delet
 
 Do not hand-edit generated JavaScript/CSS in `frontend/dist`; make changes under `frontend/src/` and rebuild. Packaging is platform-specific, so build
 and smoke-test each target on its intended operating system where possible. A successful PyInstaller build alone does not prove that credentials,
-writable directories, Redis, media tools, tunnel registration, or provider authentication work at runtime.
+writable directories, Redis, media tools, tunnel registration, or Discord authentication work at runtime.
 ---
 
 ## Backups and runtime data
@@ -1459,9 +1460,7 @@ workflow. Test any restore procedure against a separate database before relying 
 ### What needs backing up
 
 - PostgreSQL data, especially `users`, `directories`, and `files`.
-- Configuration secrets, stored securely outside source control.
-- 
-- Build/release artifacts if you need to preserve a particular published release.
+- Configuration secrets, stored securely outside source control.\n- Build/release artifacts if you need to preserve a particular published release.
 
 The part cache and transfer staging directory are disposable and should not be used as a backup source. Remote Discord destination content is
 the backing store for file bytes; keep access to those destinations and the metadata database aligned.
@@ -1533,7 +1532,7 @@ This project should be treated as a self-hosted application that requires securi
 - Check whether the temporary file still exists and whether the Redis upload session expired.
 - For remote imports, submit one source per task. Direct links must return downloadable file content; Google Drive imports require an accessible file
   and configured Google API access; YouTube imports require `yt-dlp` and FFmpeg; magnet imports require `libtorrent` and reachable peers.
-- - Inspect the returned upload status and server logs for the background transfer error.
+- Inspect the returned upload status and server logs for the background transfer error.
 - If Chrome displays **“Upload N files to this site?”** after choosing a folder, check the address first. The modern `showDirectoryPicker()` API is
   restricted to secure contexts; an HTTP LAN URL such as `http://192.168.x.x:5173` typically falls back to the legacy `webkitdirectory` input, whose
   confirmation is browser-controlled. Use HTTPS for the LAN website (or use a browser-supported secure context); JavaScript cannot reliably dismiss
@@ -1542,9 +1541,9 @@ This project should be treated as a self-hosted application that requires securi
 ### Streaming or seeking fails
 
 - Check that the database `size` and `links` list match the expected number of 10 MiB parts.
-- Check that every remote part link is still accessible to the configured provider account.
+- Check that every remote part link is still accessible to the configured Discord bot.
 - Check the response status and `Content-Range` for range requests.
-- A cache miss is normal; persistent download errors usually point to invalid metadata or provider access.
+- A cache miss is normal; persistent download errors usually point to invalid metadata or Discord access.
 - Remember that the cache is cleared at startup, so the first read after a restart may need to fetch each required part again.
 
 ### FTP login succeeds but directory listing or transfers fail
@@ -1670,7 +1669,7 @@ public-token expiry, and FTP seek behavior.
 - URL imports support YouTube processing, Google Drive links, and direct HTTP (S) download URLs. A syntactically valid HTTP (S) URL is not guaranteed
   to
   be a downloadable file; ordinary HTML pages and sources requiring unavailable authentication can fail.
-- The configured storage backends in the current source are Discord; this is not a generic plug-and-play cloud-provider system yet.
+- The Discord is the sole storage backend. Users do not select or configure a storage destination inside the application.
 - The FTP server is a virtual filesystem adapter, not a full local filesystem shell. Symbolic links and chmod are unsupported.
 - Cloud mode tunnels the API and uses the separately hosted Vercel frontend; it does not start a public FTP tunnel or configure FTP passive-port
   ranges. Cross-device upload-tray synchronization also requires all clients to share the same API backend and Redis data store.
@@ -1698,7 +1697,7 @@ For licensing terms, see the repository's `LICENSE` file.
   so a resolved title can replace the source URL as the display name.
 - Torrent selection uses checkboxes as the source of truth for which files to import. All files start checked by default; keyboard focus highlighting
   is separate, and the picker isolates arrow-key navigation from the dashboard.
-- - Direct HTTP(S) imports can resume interrupted server-side downloads with validated HTTP byte-range requests. Data is appended only when the upstream
+- Direct HTTP(S) imports can resume interrupted server-side downloads with validated HTTP byte-range requests. Data is appended only when the upstream
   confirms the requested offset, so unsupported range servers fail instead of silently producing a corrupted file.
 - Multiple selected active files can be downloaded as a named ZIP. The ZIP64 writer streams from remote file readers without first staging source files or
   a complete archive on the server; its signed download token is short-lived.

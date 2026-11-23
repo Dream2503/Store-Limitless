@@ -2,6 +2,8 @@ package com.storelimitless.mobile
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.ProgressDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -16,8 +18,10 @@ import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.ProgressBar
 import android.provider.DocumentsContract
+import android.provider.Settings
 import android.provider.OpenableColumns
 import android.util.Log
+import androidx.core.content.FileProvider
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.ConsoleMessage
@@ -31,6 +35,10 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -38,6 +46,9 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var contentRoot: FrameLayout
     private val startupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private var appUpdater: AppUpdater? = null
+    private var updateProgressDialog: ProgressDialog? = null
+    private var pendingUpdateApk: File? = null
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var fullscreenCustomView: View? = null
     private var fullscreenCustomViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -74,6 +85,8 @@ class MainActivity : Activity() {
 
         MobileTransferScheduler.restoreActiveState(this)
         requestNotificationPermission()
+        appUpdater = AppUpdater(applicationContext)
+        checkForAppUpdate()
     }
 
     private fun configureWebView() {
@@ -478,6 +491,121 @@ class MainActivity : Activity() {
         showInContent(screen)
     }
 
+    private fun checkForAppUpdate() {
+        appUpdater?.checkForUpdate(
+            onProgress = { progress ->
+                if (isFinishing || isDestroyed) return@checkForUpdate
+                if (updateProgressDialog == null) {
+                    updateProgressDialog = ProgressDialog(this).apply {
+                        setTitle("Downloading update")
+                        setMessage("A newer StoreLimitless APK was found on GitHub.")
+                        setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
+                        max = 100
+                        setCancelable(false)
+                        show()
+                    }
+                }
+                updateProgressDialog?.let { dialog ->
+                    if (progress < 0) {
+                        dialog.isIndeterminate = true
+                    } else {
+                        dialog.isIndeterminate = false
+                        dialog.progress = progress
+                    }
+                }
+            },
+            onComplete = { result ->
+                updateProgressDialog?.dismiss()
+                updateProgressDialog = null
+                if (isFinishing || isDestroyed) return@checkForUpdate
+
+                when (result) {
+                    is AppUpdateCheckResult.Available -> showUpdateAvailable(result.update)
+                    AppUpdateCheckResult.UpToDate ->
+                        Log.i(TAG, "StoreLimitless is up to date.")
+                    AppUpdateCheckResult.NoReleaseAsset ->
+                        Log.i(TAG, "No StoreLimitless.apk asset was found in the configured GitHub release.")
+                    is AppUpdateCheckResult.Failed ->
+                        Log.w(TAG, "Automatic update check failed: ${result.reason}")
+                }
+            }
+        )
+    }
+
+    private fun showUpdateAvailable(update: AppUpdate) {
+        val uploadedAt = formatUpdateTimestamp(update.assetUpdatedAt)
+        AlertDialog.Builder(this)
+            .setTitle("StoreLimitless update available")
+            .setMessage(
+                "Version ${update.versionName} (build ${update.versionCode}) is ready to install.\n\n" +
+                    "GitHub upload: $uploadedAt\n\n" +
+                    "The APK has been downloaded and verified. Android will ask you to confirm the installation."
+            )
+            .setPositiveButton("Install") { _, _ -> installAppUpdate(update.apkFile) }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    private fun formatUpdateTimestamp(value: String): String {
+        return try {
+            val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            val date = parser.parse(value) ?: return value
+            SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(date)
+        } catch (_: Exception) {
+            value
+        }
+    }
+
+    private fun installAppUpdate(apkFile: File) {
+        if (!apkFile.isFile) {
+            showMessage("The downloaded update is missing. Reopen StoreLimitless to check again.")
+            return
+        }
+
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            pendingUpdateApk = apkFile
+            try {
+                startActivityForResult(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    ),
+                    UPDATE_INSTALL_PERMISSION_REQUEST
+                )
+            } catch (error: Exception) {
+                pendingUpdateApk = null
+                Log.e(TAG, "Could not open Android's unknown-app installation settings.", error)
+                showMessage("Android could not open the setting needed to install updates.")
+            }
+            return
+        }
+
+        launchUpdateInstaller(apkFile)
+    }
+
+    private fun launchUpdateInstaller(apkFile: File) {
+        try {
+            val apkUri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(installIntent)
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not launch Android's package installer.", error)
+            showMessage("Android could not open the package installer. The downloaded APK is still available in the app cache.")
+        }
+    }
+
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -608,6 +736,22 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Android API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+
+        if (requestCode == UPDATE_INSTALL_PERMISSION_REQUEST) {
+            val apkFile = pendingUpdateApk
+            pendingUpdateApk = null
+            if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                packageManager.canRequestPackageInstalls() &&
+                apkFile?.isFile == true
+            ) {
+                launchUpdateInstaller(apkFile)
+            } else {
+                showMessage("Allow StoreLimitless to install unknown apps in Android settings, then try the update again.")
+            }
+            return
+        }
+
         val callback = fileChooserCallback ?: return
 
         if (requestCode != fileChooserRequestCode && requestCode != folderChooserRequestCode) return
@@ -851,6 +995,10 @@ class MainActivity : Activity() {
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = null
         startupExecutor.shutdown()
+        appUpdater?.shutdown()
+        appUpdater = null
+        updateProgressDialog?.dismiss()
+        updateProgressDialog = null
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.removeJavascriptInterface("AndroidTransfers")
@@ -870,6 +1018,7 @@ class MainActivity : Activity() {
         private const val MAX_FOLDER_FILES = 5_000
         private const val NOTIFICATION_PERMISSION_REQUEST = 4109
         private const val DOWNLOAD_PERMISSION_REQUEST = 4110
+        private const val UPDATE_INSTALL_PERMISSION_REQUEST = 4111
         private const val COLOR_PAGE = 0xFF0B0E0C.toInt()
         private const val COLOR_SURFACE = 0xFF171D19.toInt()
         private const val COLOR_BORDER = 0xFF2E3A32.toInt()

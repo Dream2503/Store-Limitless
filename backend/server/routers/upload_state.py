@@ -101,7 +101,7 @@ def user_upload_jobs_key(username: str) -> str:
     return f"upload:user:{username}:jobs"
 
 
-async def register_upload_job(job_id: str, *, username: str, name: str, kind: str, directory: str, data_center: str, total: int = 0,
+async def register_upload_job(job_id: str, *, username: str, name: str, kind: str, directory: str, total: int = 0,
                               batch_id: str = "") -> None:
     """Persist account ownership and display metadata so any signed-in device can find a job."""
 
@@ -111,7 +111,6 @@ async def register_upload_job(job_id: str, *, username: str, name: str, kind: st
         "name": name,
         "kind": kind,
         "directory": directory,
-        "data_center": data_center,
         "total": max(0, int(total)),
         "batch_id": batch_id,
         "created_at": time(),
@@ -153,7 +152,7 @@ async def register_upload_job(job_id: str, *, username: str, name: str, kind: st
         Database,
         "UPLOAD STATE",
         username,
-        f"Registered job_id={job_id} kind={kind} data_center={data_center} "
+        f"Registered job_id={job_id} kind={kind} "
         f"name={name!r} expected_bytes={max(0, int(total))} batch_id={batch_id or '-'}",
     )
 
@@ -202,7 +201,6 @@ async def list_user_upload_jobs(username: str) -> list[dict[str, object]]:
             "name": progress_name,
             "kind": str(metadata.get("kind") or "link"),
             "directory": str(metadata.get("directory") or "/home"),
-            "data_center": str(metadata.get("data_center") or ""),
             "status": "paused" if metadata.get("paused") else status,
             "paused": bool(metadata.get("paused")),
             "message": "Paused by you" if metadata.get("paused") else (message or "Uploading"),
@@ -417,7 +415,7 @@ def upload_batch_progress_key(batch_id: str) -> str:
     return f"upload:batch-progress:{batch_id}"
 
 
-async def register_upload_batch(batch_id: str, *, username: str, name: str, kind: str, directory: str, data_center: str,
+async def register_upload_batch(batch_id: str, *, username: str, name: str, kind: str, directory: str,
                                 items: list[dict[str, object]]) -> None:
     """Persist the whole user-selected upload as one queued tray task."""
 

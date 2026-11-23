@@ -358,7 +358,6 @@ async def append_upload_batch(
                 "name": item_name,
                 "size": item_size,
                 "directory": str(destination.path),
-                "data_center": item_data_center,
                 "status": "queued",
                 "message": "Queued",
             })
@@ -1610,7 +1609,6 @@ async def http_directory_preview(link: str, user: User = Depends(get_current_use
 @router.post("/upload-link")
 async def upload_link(
         link: str,
-        data_center: str,
         directory: str,
         batch_id: str = "",
         selected_files: str = "",
@@ -1762,7 +1760,6 @@ async def upload_link(
         size=0,
         modified_at=datetime.now(timezone.utc),
         links=[],
-        data_center=data_center,
         username=user.username
     )
     job_id: str = str(uuid4())

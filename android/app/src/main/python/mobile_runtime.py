@@ -24,6 +24,23 @@ _SERVER_THREAD: threading.Thread | None = None
 _API_SERVER: Any | None = None
 _FRONTEND_SERVER: Any | None = None
 
+_ANDROID_DIRECTORY_RENDERER: Any | None = None
+
+
+def set_android_directory_renderer(renderer: Any | None) -> None:
+    """Register the native WebView renderer before the embedded API starts."""
+    global _ANDROID_DIRECTORY_RENDERER
+    _ANDROID_DIRECTORY_RENDERER = renderer
+
+
+def get_android_directory_renderer() -> Any:
+    """Return the Android WebView bridge used by the Bhadoo directory importer."""
+    if _ANDROID_DIRECTORY_RENDERER is None:
+        raise RuntimeError(
+            "The Android directory renderer is not attached. Reopen StoreLimitless and retry."
+        )
+    return _ANDROID_DIRECTORY_RENDERER
+
 
 def _write_startup_log(data_dir: str, message: str, logs_dir: str | None = None) -> None:
     """Persist startup diagnostics in the visible Android/media log directory."""

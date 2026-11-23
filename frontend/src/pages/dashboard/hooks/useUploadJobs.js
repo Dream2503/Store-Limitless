@@ -192,7 +192,6 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                         directories: Array.isArray(batch.directories) && batch.directories.length
                             ? [...new Set(batch.directories.map((value) => String(value || "").trim()).filter(Boolean))]
                             : [String(batch.directory || "/home")],
-                        dataCenter: String(batch.data_center || ""),
                         items: Array.isArray(batch.items) ? batch.items : [],
                         torrentFiles: Array.isArray(batch.torrent_files) ? batch.torrent_files : [],
                         totalItems,

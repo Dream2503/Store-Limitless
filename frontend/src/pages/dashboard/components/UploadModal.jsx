@@ -7,8 +7,6 @@ import {API_URL, getDirectUploadApiUrl} from "../../../api.js";
 /** @typedef {{cancelled: boolean, paused: boolean, pauseWaiters?: Array<() => void>}} UploadCancelToken */
 /** @typedef {Error & {fatal?: boolean, queueFatal?: boolean}} UploadRequestError */
 
-const DATA_CENTERS = ["Discord", "Telegram"];
-
 /** Attach the relative paths collected by the Android Storage Access Framework. */
 const applyNativeFolderPaths = (selectedFiles) => {
     const mapping = window.__storeLimitlessFolderPaths;
@@ -27,14 +25,6 @@ const applyNativeFolderPaths = (selectedFiles) => {
     return selectedFiles;
 };
 
-const isTelegramMessageUrl = (value) => {
-    try {
-        const hostname = new URL(String(value ?? "").trim()).hostname.toLowerCase();
-        return ["t.me", "www.t.me", "telegram.me", "www.telegram.me"].includes(hostname);
-    } catch {
-        return false;
-    }
-};
 const isStoreLimitlessShareUrl = (value) => {
     try {
         const pathname = new URL(String(value ?? "").trim()).pathname;
@@ -53,9 +43,6 @@ const MAX_CHUNK_ATTEMPTS = 3;
 
 // Supabase-style classes
 const labelClass = "block text-sm text-[#b4b4b4] mb-2";
-const optionBase = ["flex items-center justify-center gap-2 h-[38px] rounded-md border px-4 text-sm transition-colors", "disabled:cursor-not-allowed disabled:opacity-50",].join(" ");
-const optionOff = "border-[#363636] bg-white/[0.026] text-[#898989] hover:border-[#4d4d4d] hover:text-[#fafafa]";
-const optionOn = "border-[#3ecf8e]/50 bg-[#3ecf8e]/10 text-[#fafafa]";
 
 /**
  * Convert a stored directory path into the upload page’s dashboard route.
@@ -90,8 +77,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
     const [uploadMode, setUploadMode] = useState("file");
 
     // Other states
-    /** @type {["Discord" | "Telegram", import("react").Dispatch<import("react").SetStateAction<"Discord" | "Telegram">>]} */
-    const [dataCenter, setDataCenter] = useState("Discord");
     const [message, setMessage] = useState("");
     const [status, setStatus] = useState("idle");
     const [dragOver, setDragOver] = useState(false);
@@ -338,7 +323,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
      * @returns {Promise<void>}
      */
     const handleUpload = async () => {
-        if (!dataCenter) return;
         if (uploadMode === "file" && files.length === 0) return;
         if (uploadMode === "link" && links.length === 0) return;
 
@@ -391,16 +375,13 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             file,
             relativePath,
             baseDirectory: directory,
-            dataCenter,
             name: relativePath,
             size: file.size,
             status: "queued",
             message: "Queued",
         })) : links.map((value, index) => ({
             // Do not publish pending URLs to the server before their turn starts.
-            name: isStoreLimitlessShareUrl(value)
-                ? `StoreLimitless copy ${index + 1}`
-                : isTelegramMessageUrl(value) ? `Telegram message ${index + 1}` : `Link ${index + 1}`,
+            name: isStoreLimitlessShareUrl(value) ? `StoreLimitless copy ${index + 1}` : `Link ${index + 1}`,
             size: 0,
             status: "queued",
             message: "Queued",
@@ -432,7 +413,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                     status: String(item.status || "queued"),
                     message: String(item.message || "Queued"),
                     directory: destinationDirectory,
-                    data_center: String(item.dataCenter || item.data_center || dataCenter),
                     ...(["transfer", "total", "progress", "download_transfer", "download_total", "download_speed", "download_eta",
                         "upload_transfer", "upload_total", "upload_speed", "upload_eta"].reduce((values, key) => {
                         if (item[key] !== undefined) values[key] = item[key];
@@ -529,7 +509,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         name: taskName,
                         kind: uploadMode,
                         directory,
-                        data_center: dataCenter,
                         items,
                     }),
                 });
@@ -564,7 +543,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                             name: String(item.name || "Preparing upload"),
                             size: Math.max(0, Number(item.size) || 0),
                             directory: String(item.directory || directory),
-                            data_center: String(item.data_center || dataCenter),
                             status: "queued",
                             message: "Preparing upload",
                         })),
@@ -855,7 +833,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             }
 
             /** Create one child upload job, and fully finish it before starting the next item. */
-            const createJob = async (selectedFile, selectedLink = "", destinationDirectory = directory, displayName = selectedFile?.name || selectedLink, itemNumber = 1, itemDataCenter = dataCenter) => {
+            const createJob = async (selectedFile, selectedLink = "", destinationDirectory = directory, displayName = selectedFile?.name || selectedLink, itemNumber = 1) => {
                 const isItemCancelled = () => uploadMode === "file"
                     && batchTransfer?.cancelledItemIndexes?.has(itemNumber - 1);
                 await waitWhilePaused(cancelToken);
@@ -875,13 +853,12 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                             "X-File-Name": selectedFile.name,
                             "X-File-Size": String(selectedFile.size),
                             "X-Upload-Batch-Id": batchId,
-                            "X-Data-Center": itemDataCenter,
                             "X-Directory": destinationDirectory,
                         },
                     });
                 } else {
                     const params = new URLSearchParams({
-                        link: selectedLink, data_center: itemDataCenter, directory: destinationDirectory, batch_id: batchId
+                        link: selectedLink, directory: destinationDirectory, batch_id: batchId
                     });
                     if (selectedLink.toLowerCase().startsWith("magnet:?")) {
                         const selectedIndexes = torrentSelections[selectedLink];
@@ -920,10 +897,8 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                     }
                     throw new Error("File upload was cancelled.");
                 }
-                const isStoreLimitlessCopy = ["storelimitless-copy", "storelimitless-transfer"].includes(jobResult.import_type);
-                const isStoreLimitlessTransfer = jobResult.import_type === "storelimitless-transfer";
+                const isStoreLimitlessCopy = jobResult.import_type === "storelimitless-copy";
                 batchTransfer.activeJobId = jobId;
-                const telegramProcessing = uploadMode === "link" && isTelegramMessageUrl(selectedLink);
                 await publishBatch({
                     status: "uploading",
                     current_index: itemNumber - 1,
@@ -931,25 +906,15 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                     current_name: resolvedDisplayName,
                     item_index: itemNumber - 1,
                     item_status: "uploading",
-                    item_message: isStoreLimitlessTransfer
-                        ? "Copying to selected data center"
-                        : isStoreLimitlessCopy
-                            ? "Copying existing storage references"
-                            : telegramProcessing ? "Processing Telegram message" : "Uploading",
+                    item_message: isStoreLimitlessCopy ? "Copying existing storage references" : "Uploading",
                     items: [{
                         ...(queueItems[itemNumber - 1] || {}),
                         name: resolvedDisplayName,
                         size: Math.max(0, Number(selectedFile?.size) || Number(jobResult.file_size) || Number(queueItems[itemNumber - 1]?.size) || 0),
                         status: "uploading",
-                        message: isStoreLimitlessTransfer
-                            ? "Copying to selected data center"
-                            : isStoreLimitlessCopy ? "Copying existing storage references" : "Uploading",
+                        message: isStoreLimitlessCopy ? "Copying existing storage references" : "Uploading",
                     }],
-                    message: isStoreLimitlessTransfer
-                        ? "Copying StoreLimitless file to selected data center"
-                        : isStoreLimitlessCopy
-                            ? "Copying StoreLimitless file reference"
-                            : telegramProcessing ? "Processing Telegram message" : `Uploading ${itemNumber} of ${queueItems.length}`
+                    message: isStoreLimitlessCopy ? "Copying StoreLimitless file reference" : `Uploading ${itemNumber} of ${queueItems.length}`
                 });
                 if (uploadMode === "file") {
                     try {
@@ -957,7 +922,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         await uploadFileInChunks(jobId, selectedFile, directUploadApiUrl, cancelToken, batchTransfer.xhrs, isItemCancelled);
                         await waitWhilePaused(batchTransfer);
                         if (cancelToken.cancelled) throw new Error("Upload task was cancelled.");
-                        // Sending browser chunks is not enough: wait until the storage provider
+                        // Sending browser chunks is not enough: wait until the Discord storage
                         // confirms completion before the next queued file starts.
                         await waitForBatchItemCompletion({batchId, itemIndex: itemNumber - 1}, cancelToken);
                     } catch (error) {
@@ -1062,8 +1027,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                             "",
                             destinationDirectory,
                             relativePath,
-                            index + 1,
-                            String(queueItem.dataCenter || dataCenter),
+                            index + 1
                         );
                         successfulItems += 1;
 
@@ -1382,7 +1346,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
     // ==========================================
     // CHECK IF UPLOAD BUTTON SHOULD BE DISABLED
     // ==========================================
-    const isUploadDisabled = (!dataCenter || status === "uploading" || (uploadMode === "file" && files.length === 0) || (uploadMode === "link" && links.length === 0));
+    const isUploadDisabled = (status === "uploading" || (uploadMode === "file" && files.length === 0) || (uploadMode === "link" && links.length === 0));
 
     // Keep the latest state available to the one-time global keyboard listener.
     keyboardActionsRef.current = {isUploadDisabled, directory, navigate, modal, onClose};
@@ -1491,33 +1455,8 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         {modal ? "Choose files or links" : "Upload File"}
                     </h1>
                     <p className="text-sm text-[#898989] mb-8">
-                        Select a data center and choose how you want to upload your file.
-                    </p>
-
-                    {/* ==========================================
-                    SELECT DATA CENTER
-                ========================================== */}
-                    <div className="mb-6">
-                        <p className={labelClass}>
-                            Data center
-                        </p>
-                        <div className="flex gap-3">
-                            {DATA_CENTERS.map((dc) => (<button
-                                key={dc}
-                                type="button"
-                                onClick={() => setDataCenter(dc)}
-                                disabled={status === "uploading"}
-                                className={`${optionBase} ${dataCenter === dc ? optionOn : optionOff}`}
-                            >
-                                <span className={`material-symbols-outlined text-[18px] ${dataCenter === dc ? "text-[#3ecf8e]" : ""}`}>
-                                    {dc === "Discord" ? "forum" : "send"}
-                                </span>
-                                {dc}
-                            </button>))}
-                        </div>
-                    </div>
-
-                    {/* ==========================================
+                        Choose how you want to upload your file.
+                    </p>                    {/* ==========================================
                     SELECT UPLOAD METHOD
                 ========================================== */}
                     <div className="mb-6">
@@ -1694,7 +1633,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                         setTorrentSelectionReady(false);
                                         setTorrentSelectionModal(false);
                                     }}
-                                    placeholder={"Paste one link per line\nhttps://example.com/file.zip\nhttps://t.me/channel/123\nmagnet:?xt=urn:btih:..."}
+                                    placeholder={"Paste one link per line\nhttps://example.com/file.zip\nhttps://example.com/download/\nmagnet:?xt=urn:btih:..."}
                                     aria-label="Links to import, one per line"
                                     className={["w-full min-h-[88px] resize-y rounded-md border border-[#363636]", "bg-white/[0.026] pl-10 pr-3 py-2 text-sm text-[#fafafa]", "placeholder:text-[#707070] outline-none transition-colors", "focus:border-[#707070] focus:ring-2 focus:ring-[#4d4d4d]/50", "disabled:opacity-60",].join(" ")}
                                 />
@@ -1706,7 +1645,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                 <p className="text-xs">{links.length} link{links.length === 1 ? "" : "s"} ready to import sequentially</p>
                             </div>)}
                             <p className="mt-3 text-xs leading-relaxed text-[#707070]">
-                                Each non-empty line is added to the queue and imported one at a time, in order. Telegram links must point to a public post with a downloadable attachment. Private /c/ links, invite-only chats, and messages without a file attachment are rejected with a specific error. Torrent magnets can be queued together with other links; choose torrent files when prompted. StoreLimitless share links from this same database create a separate file entry that reuses the original storage parts; links from another StoreLimitless database cannot use this direct-copy path.
+                                Each non-empty line is added to the queue and imported one at a time, in order. HTTP(S) URLs must be publicly reachable by the server. Torrent magnets can be queued together with other links; choose torrent files when prompted. StoreLimitless share links from this same database create a separate file entry that reuses the original storage parts; links from another StoreLimitless database cannot use this direct-copy path.
                             </p>
                         </div>
                     </div>)}

@@ -414,7 +414,6 @@ export default function DashboardWorkspace(props) {
                                             <p className="mt-1 flex min-w-0 flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-[#858585] sm:hidden">
                                                 <span>ID {file.id ?? "—"}</span>
                                                 <span>{formatFileSize(file.size)}</span>
-                                                <span>{file.data_center || "—"}</span>
                                                 <span>{formatDate(file.modified_at)}</span>
                                                 <span>{totalParts == null ? "Parts —" : `${totalParts} parts`}</span>
                                             </p>
@@ -427,12 +426,6 @@ export default function DashboardWorkspace(props) {
                                     </div>
 
                                     {/* Data center */}
-                                    <div className="hidden min-w-0 sm:block">
-                                        <span className="inline-block max-w-full truncate rounded border border-[#363636] bg-[#242424] px-2 py-0.5 text-xs text-[#b4b4b4]">
-                                            {file.data_center || "—"}
-                                        </span>
-                                    </div>
-
                                     {/* Last modified */}
                                     <div className="hidden text-xs tabular-nums text-[#898989] sm:block">
                                         {formatDate(file.modified_at)}

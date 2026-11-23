@@ -35,9 +35,7 @@ export default function ItemDetailsModal({item, onClose}) {
         label: "Total size", value: formatFileSize(Number(object.total_size_bytes ?? 0))
     }] : Number.isFinite(Number(size)) && size !== undefined && size !== null ? [{
         label: "Size", value: formatFileSize(Number(size))
-    }] : []), {label: "Location", value: displayPath(locationPath)}, ...(!isFolder && detailValue(object.data_center) ? [{
-        label: "Data center", value: detailValue(object.data_center)
-    }] : []), ...(created ? [{label: "Created", value: created}] : []), ...(modified ? [{
+    }] : []), {label: "Location", value: displayPath(locationPath)}, ...(created ? [{label: "Created", value: created}] : []), ...(modified ? [{
         label: "Last modified", value: modified
     }] : []), ...(detailValue(item?.id ?? object.id) ? [{label: "ID", value: detailValue(item?.id ?? object.id)}] : []),];
 

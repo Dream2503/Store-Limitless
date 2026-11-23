@@ -184,8 +184,6 @@ export default function DashboardPage({active = true} = {}) {
         catch { return null; }
     });
     const [pasteDialogOpen, setPasteDialogOpen] = useState(false);
-    const [pasteDataCenter, setPasteDataCenter] = useState("Discord");
-    const [pasteMetadataLoading, setPasteMetadataLoading] = useState(false);
     const [pasteLoading, setPasteLoading] = useState(false);
     const [pasteError, setPasteError] = useState("");
     /** @type {[ContextMenuState | null, import("react").Dispatch<import("react").SetStateAction<ContextMenuState | null>>]} */
@@ -1010,7 +1008,6 @@ export default function DashboardPage({active = true} = {}) {
                 || activeTab === "trash"
                 || searchQuery.trim()
             ) return;
-            setPasteDataCenter(clipboard.dataCenter || "Discord");
             setPasteError("");
             setPasteDialogOpen(true);
             return;
@@ -1024,7 +1021,7 @@ export default function DashboardPage({active = true} = {}) {
         if (action === "copy") {
             if (item.type !== "file" || item.is_deleted || actionItems.length !== 1) return;
             const value = item.object || {};
-            const nextClipboard = {fileId: String(item.id), name: item.name, size: Number(value.size || 0), dataCenter: String(value.data_center || "Discord")};
+            const nextClipboard = {fileId: String(item.id), name: item.name, size: Number(value.size || 0)};
             setClipboard(nextClipboard);
             sessionStorage.setItem("storelimitless:file-clipboard", JSON.stringify(nextClipboard));
             return;
@@ -1098,37 +1095,8 @@ export default function DashboardPage({active = true} = {}) {
         if (action === "rename" && actionItems.length === 1) openRenameDialog(item); else if (action === "download" && item.type === "file") downloadFile(item.id, item.name); else if (action === "restore" && item.type === "file") restoreItem(item.id); else if (action === "restore" && item.type === "folder") restoreFolder(item.id);
     };
 
-    useEffect(() => {
-        if (!pasteDialogOpen || !clipboard?.fileId) return undefined;
-        const token = getToken();
-        if (!token) return undefined;
-        const controller = new AbortController();
-        let cancelled = false;
-        setPasteMetadataLoading(true);
-        fetch(`${API_URL}/auth/file/${encodeURIComponent(clipboard.fileId)}/metadata`, {
-            headers: {Authorization: `Bearer ${token}`},
-            signal: controller.signal,
-            cache: "no-store",
-        }).then(async (response) => {
-            const data = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(data.detail || "Could not load source file metadata.");
-            if (!cancelled && getToken() === token && data.data_center) setPasteDataCenter(String(data.data_center));
-        }).catch((error) => {
-            if (error.name !== "AbortError") {
-                console.error("Could not load copy source metadata:", error);
-                if (!cancelled) setPasteError(error instanceof Error ? error.message : "Could not load source file metadata.");
-            }
-        }).finally(() => {
-            if (!cancelled) setPasteMetadataLoading(false);
-        });
-        return () => {
-            cancelled = true;
-            controller.abort();
-        };
-    }, [pasteDialogOpen, clipboard?.fileId]);
-
     const confirmPaste = async () => {
-        if (!clipboard || pasteLoading || pasteMetadataLoading) return;
+        if (!clipboard || pasteLoading) return;
         const token = getToken();
         if (!token) { navigate("/"); return; }
         setPasteLoading(true);
@@ -1137,20 +1105,13 @@ export default function DashboardPage({active = true} = {}) {
             const response = await fetch(`${API_URL}/auth/file/${encodeURIComponent(clipboard.fileId)}/copy`, {
                 method: "POST",
                 headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
-                body: JSON.stringify({directory: currentFolder || "/home", data_center: pasteDataCenter}),
+                body: JSON.stringify({directory: currentFolder || "/home"}),
             });
             const data = await response.json().catch(() => ({}));
             if (getToken() !== token) return;
             if (!response.ok) throw new Error(data.detail || "Could not copy this file.");
             setPasteDialogOpen(false);
-            if (data.mode === "transfer") {
-                window.dispatchEvent(new CustomEvent("storelimitless:upload-batch-created", {detail: {
-                    jobId: String(data.batch_id), name: `Copy ${clipboard.name}`, kind: "copy",
-                    directory: currentFolder || "/home", dataCenter: pasteDataCenter,
-                }}));
-            } else {
-                await refreshDirectory(currentFolder || "/home");
-            }
+            await refreshDirectory(currentFolder || "/home");
         } catch (error) {
             console.error("File copy failed:", error);
             setPasteError(error instanceof Error ? error.message : "Could not copy this file.");
@@ -2338,7 +2299,7 @@ export default function DashboardPage({active = true} = {}) {
                     event.preventDefault();
                     const item = selected[0];
                     const value = item.object || {};
-                    const nextClipboard = {fileId: String(item.id), name: item.name, size: Number(value.size || 0), dataCenter: String(value.data_center || "Discord")};
+                    const nextClipboard = {fileId: String(item.id), name: item.name, size: Number(value.size || 0)};
                     setClipboard(nextClipboard);
                     sessionStorage.setItem("storelimitless:file-clipboard", JSON.stringify(nextClipboard));
                 }
@@ -2347,7 +2308,6 @@ export default function DashboardPage({active = true} = {}) {
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") {
                 if (clipboard && activeTab !== "trash" && !searchQuery.trim()) {
                     event.preventDefault();
-                    setPasteDataCenter(clipboard.dataCenter || "Discord");
                     setPasteError("");
                     setPasteDialogOpen(true);
                 }
@@ -2667,19 +2627,12 @@ export default function DashboardPage({active = true} = {}) {
                 </header>
                 <div className="space-y-4 p-5">
                     <div className="rounded-lg border border-[#293b30] bg-[#0c110e] p-3"><p className="text-[11px] text-[#718477]">Destination folder</p><p className="mt-1 break-all text-sm text-[#e8f0eb]">{currentFolder || "/home"}</p></div>
-                    <label className="block space-y-2"><span className="text-xs font-medium text-[#c6d2ca]">Destination data center</span>
-                        {pasteMetadataLoading && <span className="block text-[11px] text-[#718477]">Loading source provider…</span>}
-                        <select value={pasteDataCenter} onChange={(event) => setPasteDataCenter(event.target.value)} disabled={pasteLoading || pasteMetadataLoading} className="w-full rounded-lg border border-[#35483b] bg-[#0c110e] px-3 py-3 text-sm text-[#f3f7f4] outline-none focus:border-[#3ecf8e]">
-                            <option value="Discord">Discord</option><option value="Telegram">Telegram</option>
-                        </select>
-                    </label>
-                    <p className="text-xs leading-5 text-[#718477]">Same data center creates another file record. A different data center downloads the source to server storage and uploads it to the selected provider.</p>
                     {pasteError && <p role="alert" className="text-xs text-[#ff7278]">{pasteError}</p>}
                 </div>
                 <footer className="flex justify-end gap-2 border-t border-[#29362e] px-5 py-3">
                     <button type="button" disabled={pasteLoading} onClick={() => setPasteDialogOpen(false)} className="rounded-lg border border-[#35443a] bg-[#18211b] px-4 py-2 text-sm font-medium text-[#dce9e0] hover:bg-[#232f27] disabled:opacity-40">Cancel</button>
-                    <button type="button" disabled={pasteLoading || pasteMetadataLoading} onClick={() => void confirmPaste()} className="inline-flex items-center gap-2 rounded-md border border-[#2e8058] bg-[#17643d] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d794a] disabled:opacity-50">
-                        {pasteLoading && <span className="material-symbols-outlined animate-spin text-[15px]">progress_activity</span>}{pasteMetadataLoading ? "Loading…" : pasteLoading ? "Copying…" : "Confirm paste"}
+                    <button type="button" disabled={pasteLoading} onClick={() => void confirmPaste()} className="inline-flex items-center gap-2 rounded-md border border-[#2e8058] bg-[#17643d] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d794a] disabled:opacity-50">
+                        {pasteLoading && <span className="material-symbols-outlined animate-spin text-[15px]">progress_activity</span>}{pasteLoading ? "Copying…" : "Confirm paste"}
                     </button>
                 </footer>
             </section>

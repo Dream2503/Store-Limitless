@@ -17,7 +17,7 @@ import java.io.FileOutputStream
 internal object EmbeddedPythonRuntime {
     private const val TAG = "StoreLimitlessPython"
     private const val FRONTEND_DIR = "frontend-dist"
-    private const val FRONTEND_ASSET_REVISION = "9"
+    private const val FRONTEND_ASSET_REVISION = "10"
     @Volatile private var module: PyObject? = null
     @Volatile private var directoryRenderer: AndroidBhadooRenderer? = null
 

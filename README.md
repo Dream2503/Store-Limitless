@@ -95,8 +95,7 @@ The application provides these user-facing capabilities:
   tree is refreshed and an error is shown.
 - Import a single remote source per task, including direct HTTP(S) files or public directory indexes, Google Drive files or public folders, YouTube, magnet torrents, .
 - Download direct HTTP(S) file URLs, recursively import supported HTTP directory indexes, import Google Drive files, process YouTube URLs, and select individual files from magnet torrents.
-- Show YouTube processing stages in the upload tray: downloading video, downloading audio, merging audio/video, and uploading to the selected storage
-  provider.
+- Show YouTube processing stages in the upload tray: downloading video, downloading audio, merging audio/video, and uploading to Discord.
 - Track upload batches and individual torrent-file states in a persistent, Redis-backed dashboard tray, including queued, downloading, uploading,
   completed, failed, skipped, and cancelled states where applicable.
 - Download stored files and ZIP archives through signed attachment URLs. The browser handles the destination, progress, history, and any pause/resume controls it supports; StoreLimitless does not keep a separate download queue or tray.
@@ -1634,7 +1633,7 @@ At minimum, test the affected workflow through the same path a user uses:
 12. Navigate across several nested folders and confirm navigation uses the in-memory tree. Verify an uncached dashboard load, explicit Refresh,
     and hard reload each fetch the complete account tree through one `GET /auth/tree` request. Confirm the response includes active/trashed
     directories
-    and files plus `storage_used_bytes`, is scoped to the authenticated account, and omits provider `links` from the full-tree payload. Also verify
+    and files plus `storage_used_bytes`, is scoped to the authenticated account, and omits `links` from the full-tree payload. Also verify
     that
     local mutations can still refresh only the affected directory through `GET /auth/directory`.
 13. Test move destination selection and deselection, including attempts to move a folder into itself or a descendant.

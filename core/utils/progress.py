@@ -1,4 +1,4 @@
-"""Upload progress tracking and bounded parallel transfer of growing files."""
+"""Upload progress tracking and bounded Discord-backed transfer of growing files."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from core.utils import write_log, read_chunk
 
 if TYPE_CHECKING:
-    from core.data_center import DataCenter
+    from core.storage import Storage
     from backend.database.models.file import File
 
 
@@ -66,7 +66,7 @@ class ProgressStream(BytesIO):
 async def upload_growing_file(
         file: File,
         path: Path,
-        data_center: type[DataCenter],
+        storage: type[Storage],
         progress: Progress,
         producer: Task[None] | None = None,
         total_size: int = 0,
@@ -78,10 +78,10 @@ async def upload_growing_file(
 ) -> AsyncGenerator[Progress]:
     """Upload completed chunks as a file grows, bounded by the selected provider's own parallelism."""
 
-    chunk_size: int = int(data_center.MAX_SIZE)
+    chunk_size: int = int(storage.MAX_SIZE)
 
     if chunk_size <= 0:
-        raise ValueError(f"{data_center.__name__}.MAX_SIZE must be greater than zero")
+        raise ValueError(f"{storage.__name__}.MAX_SIZE must be greater than zero")
 
     upload_tasks: set[Task[tuple[int, str, str | None]]] = set()
     results: dict[int, tuple[str, str | None]] = {}
@@ -119,32 +119,26 @@ async def upload_growing_file(
             chunk: bytes = await to_thread(read_chunk, path, offset, size)
 
             try:
-                upload_result = await data_center.upload(chunk, f"{file.name}.part{index:03d}", progress)
-                if bool(getattr(data_center, "USES_CDN", False)):
-                    if not isinstance(upload_result, tuple) or len(upload_result) != 2:
-                        raise RuntimeError(
-                            f"{data_center.NAME} must return both a message reference and CDN URL for uploaded parts"
-                        )
-                    message_id, cdn_url = upload_result
-                    if not message_id or not cdn_url:
-                        raise RuntimeError(
-                            f"{data_center.NAME} returned an incomplete message/CDN pair "
-                            f"for {file.name}.part{index:03d}"
-                        )
-                    message_id = str(message_id)
-                    cdn_url = str(cdn_url)
-                else:
-                    # Message-only providers (for example Telegram) intentionally
-                    # store a JSON null CDN field.
-                    message_id = str(upload_result)
-                    cdn_url = None
+                upload_result = await storage.upload(chunk, f"{file.name}.part{index:03d}", progress)
+                if not isinstance(upload_result, tuple) or len(upload_result) != 2:
+                    raise RuntimeError(
+                        f"{storage.NAME} must return both a message reference and CDN URL for uploaded parts"
+                    )
+                message_id, cdn_url = upload_result
+                if not message_id or not cdn_url:
+                    raise RuntimeError(
+                        f"{storage.NAME} returned an incomplete message/CDN pair "
+                        f"for {file.name}.part{index:03d}"
+                    )
+                message_id = str(message_id)
+                cdn_url = str(cdn_url)
 
                 if total_size:
                     total_parts: int = (total_size + chunk_size - 1) // chunk_size
-                    write_log("INFO", data_center, "UPLOAD", file.username, f"Uploaded part {index}/{total_parts}")
+                    write_log("INFO", storage, "UPLOAD", file.username, f"Uploaded part {index}/{total_parts}")
 
                 else:
-                    write_log("INFO", data_center, "UPLOAD", file.username, f"Uploaded part {index}")
+                    write_log("INFO", storage, "UPLOAD", file.username, f"Uploaded part {index}")
 
                 return index, message_id, cdn_url
 
@@ -154,7 +148,7 @@ async def upload_growing_file(
                 if pause_check is not None:
                     await pause_check()
 
-                write_log("ERROR", data_center, "UPLOAD", file.username, f"Storage provider error part {index}, retrying: {error}")
+                write_log("ERROR", storage, "UPLOAD", file.username, f"Storage provider error part {index}, retrying: {error}")
                 await sleep(2)
 
     async def collect_done() -> None:
@@ -203,7 +197,7 @@ async def upload_growing_file(
                 # fully inside the contiguous prefix confirmed by Redis.
                 size = min(size, max(0, int(file.size or 0)))
 
-            while size >= (part - start_part + 1) * chunk_size and len(upload_tasks) < max(1, int(data_center.MAX_PARALLEL_UPLOADS)):
+            while size >= (part - start_part + 1) * chunk_size and len(upload_tasks) < max(1, int(storage.MAX_PARALLEL_UPLOADS)):
                 await honor_pause()
                 upload_tasks.add(create_task(upload_part(part, chunk_size)))
                 part += 1
@@ -244,7 +238,7 @@ async def upload_growing_file(
 
         while size >= offset + chunk_size:
             await honor_pause()
-            while len(upload_tasks) >= max(1, int(data_center.MAX_PARALLEL_UPLOADS)):
+            while len(upload_tasks) >= max(1, int(storage.MAX_PARALLEL_UPLOADS)):
                 await honor_pause()
                 await collect_done()
                 update_progress(size)
@@ -258,7 +252,7 @@ async def upload_growing_file(
 
         if size > offset:
             await honor_pause()
-            while len(upload_tasks) >= max(1, int(data_center.MAX_PARALLEL_UPLOADS)):
+            while len(upload_tasks) >= max(1, int(storage.MAX_PARALLEL_UPLOADS)):
                 await honor_pause()
                 await collect_done()
                 update_progress(size)

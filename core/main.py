@@ -25,12 +25,10 @@ from backend.ftp.server import StoreLimitlessFTPServer
 from backend.server.app import app
 from backend.server.frontend import frontend_app
 from core.config import HOST, TRANSFER_PATH
-from core.data_center import DataCenter, Database
+from core.storage import Storage, Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.binaries import start_cloudflare_tunnel, start_redis_server
 from core.utils.discord_ import Discord
-from core.utils.telegram_ import Telegram
-from core.utils.telegram_link import login_telegram_user_session
 from core.utils_ import get_local_ip, stop_process, ensure_frontend_dependencies, register_vercel_backend_tunnel
 
 
@@ -220,22 +218,16 @@ async def main() -> None:
     ftp_started: bool = False
     discord_thread: Thread | None = None
     discord_started: bool = False
-    telegram_started: bool = False
-    telegram_task: Task[None] | None = None
     restart_requested: bool = False
 
     try:
         await Redis.initialize()
         write_log("INFO", Database, "LIFECYCLE", "server", "Redis connection verified")
-        await DataCenter.initialize_cache()
+        await Storage.initialize_cache()
         write_log("INFO", Database, "LIFECYCLE", "server", "Remote chunk cache initialized")
         # The CDN session belongs to this API event loop, not Discord's bot thread.
         # Keep it alive for all streamed downloads and close it after the API stops.
         await Discord.initialize_download_session()
-        # Connect Telegram while the API and frontend boot instead of serializing
-        # this remote handshake ahead of local web-server startup.
-        telegram_task = create_task(Telegram.main(), name="storelimitless-telegram")
-
         discord_thread = Thread(target=Discord.main, daemon=True, name="storelimitless-discord")
         ftp_server = StoreLimitlessFTPServer(get_running_loop())
         configured_local_ip = environ.get("STORELIMITLESS_LOCAL_IP", "").strip()
@@ -371,12 +363,6 @@ async def main() -> None:
         ftp_server.start()
         ftp_started = True
 
-        # Discord is already connecting; wait for Telegram in parallel rather than
-        # making its network handshake part of the local API/Vite startup critical path.
-        if telegram_task is not None:
-            await telegram_task
-            telegram_started = True
-
         try:
             while not Discord.ready:
                 if server_task.done():
@@ -390,7 +376,7 @@ async def main() -> None:
 
                 await sleep(0.1)
 
-            write_log("INFO", Database, "LIFECYCLE", "server", "API, frontend, FTP, Discord, and Telegram startup completed")
+            write_log("INFO", Database, "LIFECYCLE", "server", "API, frontend, FTP, and Discord startup completed")
             print("\n" + "=" * 50)
             print("Servers started")
             print("=" * 50)
@@ -420,23 +406,6 @@ async def main() -> None:
 
                         else:
                             print("Interactive prompt restored.")
-
-                    elif command in {
-                        "telegram-login",
-                        "login-telegram",
-                        "telegram-login --new",
-                        "login-telegram --new",
-                        "telegram-login-new",
-                    }:
-                        try:
-                            force_new: bool = command in {
-                                "telegram-login --new",
-                                "login-telegram --new",
-                                "telegram-login-new",
-                            }
-                            await to_thread(run, login_telegram_user_session(force_new=force_new))
-                        except Exception as error:
-                            print(f"Telegram user login failed: {error}")
 
                     elif command == "restart":
                         print("Restarting StoreLimitless after shutting down its services...")
@@ -492,18 +461,6 @@ async def main() -> None:
                 pass
 
             discord_thread.join(timeout=3)
-
-        if telegram_task is not None:
-            if not telegram_task.done():
-                telegram_task.cancel()
-            await gather(telegram_task, return_exceptions=True)
-
-        if telegram_started or getattr(Telegram, "FILE_DUMP", None) is not None:
-            try:
-                await wait_for(Telegram.exit(), timeout=3)
-
-            except Exception:
-                pass
 
         try:
             await wait_for(Redis.close(), timeout=2)

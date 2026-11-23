@@ -10,7 +10,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from urllib.parse import ParseResult, parse_qs, urlparse
 
 from backend.database.models import File, User
-from core.data_center import DataCenter
+from core.utils.discord_ import Discord
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.download_ import download_processed_link, download_unprocessed_link
 from core.utils.download_utils import download_google_drive_folder, is_google_drive_folder_url
@@ -39,17 +39,14 @@ async def file_upload(
 ) -> AsyncGenerator[Progress]:
     """Upload a file, optionally bypassing the shared FIFO for interactive edits."""
 
-    data_center: type[DataCenter] | None = DataCenter(file.data_center)
-
-    if data_center is None:
-        raise ValueError(f"Unsupported data center: {file.data_center}")
+    storage = Discord
 
     ticket: IngestionUploadTicket | None = None
     if not queue_slot_held and not bypass_queue:
         ticket = await enqueue_ingestion_upload(file.name, file.username)
     elif bypass_queue:
         write_log(
-            "INFO", data_center, "UPLOAD QUEUE", file.username,
+            "INFO", storage, "UPLOAD QUEUE", file.username,
             f"Bypassing the shared FIFO for interactive file edit name={file.name!r}.",
         )
 
@@ -57,20 +54,20 @@ async def file_upload(
         """Upload the original and persist it when this caller owns finalization."""
 
         write_log(
-            "INFO", data_center, "UPLOAD", file.username,
+            "INFO", storage, "UPLOAD", file.username,
             f"Starting original upload name={file.name!r} size={max(0, int(file.size or 0))} "
-            f"data_center={file.data_center!r} intermediate={intermediate}.",
+            f"storage=Discord.NAME intermediate={intermediate}.",
         )
 
 
         try:
-            write_log("INFO", data_center, "UPLOAD", file.username, f"Found local upload source {file_path.name!r}")
+            write_log("INFO", storage, "UPLOAD", file.username, f"Found local upload source {file_path.name!r}")
             progress: Progress = Progress(file.name, "Uploading File", max(0, int(total_size or 0)))
 
             async with aclosing(upload_growing_file(
                     file,
                     file_path,
-                    data_center,
+                    storage,
                     progress,
                     upload_task,
                     track_download=track_download,
@@ -85,7 +82,7 @@ async def file_upload(
             if not intermediate:
                 await file.save()
                 write_log(
-                    "INFO", data_center, "UPLOAD", file.username,
+                    "INFO", storage, "UPLOAD", file.username,
                     f"Original upload completed file_id={file.id} name={file.name!r} "
                     f"size={file.size} chunks={len(file.links)}.",
                 )
@@ -95,7 +92,7 @@ async def file_upload(
 
         except Exception as error:
             write_log(
-                "ERROR", data_center, "UPLOAD", file.username,
+                "ERROR", storage, "UPLOAD", file.username,
                 f"Original upload failed file_id={file.id} name={file.name!r}: "
                 f"{sanitize_sensitive_urls(str(error) + chr(10) + format_exc())}",
             )
@@ -133,19 +130,16 @@ async def link_upload(
     if user is None:
         raise ValueError(f"User not found: {file.username}")
 
-    data_center: type[DataCenter] | None = DataCenter(file.data_center)
-
-    if data_center is None:
-        raise ValueError(f"Unsupported data center: {file.data_center}")
+    storage = Discord
 
     progress: Progress = Progress("link", "Uploading File", 0)
     safe_link: str = sanitize_sensitive_urls(link)
     parsed: ParseResult = urlparse(link)
     source_host: str = parsed.hostname or "unknown host"
-    write_log("INFO", data_center, "DOWNLOAD", user.username, f"Got link from host: {source_host} ({safe_link})")
+    write_log("INFO", storage, "DOWNLOAD", user.username, f"Got link from host: {source_host} ({safe_link})")
 
     try:
-        write_log("INFO", data_center, "DOWNLOAD", user.username, f"Starting download from `{safe_link}`")
+        write_log("INFO", storage, "DOWNLOAD", user.username, f"Starting download from `{safe_link}`")
         parsed: ParseResult = urlparse(link)
         host: str = (parsed.hostname or "").lower().removeprefix("www.")
         is_torrent: bool = parsed.scheme.lower() == "magnet"
@@ -172,7 +166,7 @@ async def link_upload(
                 async for progress_value in torrent_stream:
                     yield progress_value
 
-            write_log("INFO", data_center, "DOWNLOAD", user.username, f"Torrent download and upload complete ({sanitize_sensitive_urls(link)})")
+            write_log("INFO", storage, "DOWNLOAD", user.username, f"Torrent download and upload complete ({sanitize_sensitive_urls(link)})")
             return
 
         else:
@@ -212,11 +206,11 @@ async def link_upload(
                 initial_response.close()
 
         await file.save()
-        write_log("INFO", data_center, "DOWNLOAD", user.username, f"Download and upload complete `{file.name}`")
+        write_log("INFO", storage, "DOWNLOAD", user.username, f"Download and upload complete `{file.name}`")
         progress.message = f"Upload Complete of id={file.id}"
         yield progress
 
     except Exception as error:
         details: str = sanitize_sensitive_urls(f"{error}\n{format_exc()}")
-        write_log("ERROR", data_center, "DOWNLOAD", user.username, f"Link upload failed: {details}")
+        write_log("ERROR", storage, "DOWNLOAD", user.username, f"Link upload failed: {details}")
         raise

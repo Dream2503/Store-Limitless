@@ -10,7 +10,8 @@ from re import Match, fullmatch
 from collections.abc import AsyncGenerator
 
 from backend.database.models.file import File
-from core.data_center import DataCenter, Database
+from core.storage import Storage, Database
+from core.utils.discord_ import Discord
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils_ import part_path
 
@@ -51,15 +52,12 @@ class Stream:
         """Build provider-sized chunk offsets and parse an optional single HTTP byte range."""
 
         self.file: File = file
-        self.provider: type[DataCenter] | None = DataCenter(file.data_center)
+        self.storage = Discord
 
-        if self.provider is None:
-            raise ValueError(f"Unsupported data center: {file.data_center}")
-
-        self.chunk_size: int = int(self.provider.MAX_SIZE)
+        self.chunk_size: int = int(self.storage.MAX_SIZE)
 
         if self.chunk_size <= 0:
-            raise ValueError(f"{self.provider.__name__}.MAX_SIZE must be greater than zero")
+            raise ValueError(f"{self.storage.__name__}.MAX_SIZE must be greater than zero")
 
         if self.file.size <= 0:
             raise ValueError("Cannot stream an empty file")
@@ -115,12 +113,12 @@ class Stream:
         chunk: Stream.FileChunk = self.chunks[index]
         expected_size: int = chunk.end - chunk.start + 1
         file_id: str = str(self.file.id)
-        data: bytes | None = await DataCenter.get_cached_part(file_id, index)
+        data: bytes | None = await Storage.get_cached_part(file_id, index)
 
         if data is not None and len(data) != expected_size:
-            cache_path = part_path(DataCenter.CACHE_DIR, file_id, index)
+            cache_path = part_path(Storage.CACHE_DIR, file_id, index)
             cache_path.unlink(missing_ok=True)
-            await DataCenter.touch_cache(str(cache_path))
+            await Storage.touch_cache(str(cache_path))
             data = None
 
         if data is None:
@@ -130,10 +128,10 @@ class Stream:
             for attempt in range(5):
                 try:
                     data = await wait_for(
-                        self.file.download_part(index, self.provider, expected_size),
+                        self.file.download_part(index, expected_size),
                         timeout=300,
                     )
-                    await DataCenter.cache_part(file_id, index, data)
+                    await Storage.cache_part(file_id, index, data)
                     break
 
                 except Exception as error:
@@ -156,9 +154,7 @@ class Stream:
 
         from core.utils.download_manager import ordered_parallel_downloads
 
-        provider = self.provider
-        if provider is None:
-            raise ValueError(f"Unsupported data center: {self.file.data_center}")
+        storage = self.storage
 
         byte_range: Stream.ByteRange = self.byte_range
         first_index: int = bisect_right(self._chunk_starts, byte_range.start) - 1
@@ -171,8 +167,8 @@ class Stream:
                 ordered_parallel_downloads(
                     range(first_index, last_index + 1),
                     self._load_chunk,
-                    concurrency=provider.MAX_PARALLEL_DOWNLOADS,
-                    slot_key=provider.NAME,
+                    concurrency=storage.MAX_PARALLEL_DOWNLOADS,
+                    slot_key=storage.NAME,
                 ),
                 first_index,
             ):

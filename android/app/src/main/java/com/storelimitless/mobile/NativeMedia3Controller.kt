@@ -1,0 +1,525 @@
+package com.storelimitless.mobile
+
+import android.app.Activity
+import android.graphics.Color
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Gravity
+import android.view.TextureView
+import android.widget.FrameLayout
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Media3 playback engine embedded behind the existing React video player.
+ *
+ * React owns the visible controls and styling. This class only owns the native
+ * video surface, progressive demuxing, playback state, and track selection.
+ * The Media3 controller UI is deliberately not used.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class NativeMedia3Controller(
+    private val activity: Activity,
+    private val contentRoot: FrameLayout,
+    private val webView: android.webkit.WebView,
+) {
+    private data class TrackChoice(
+        val type: Int,
+        val groupIndex: Int,
+        val trackIndex: Int,
+        val trackGroup: TrackGroup,
+        val supported: Boolean,
+    )
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var player: ExoPlayer? = null
+    private var surfaceContainer: AspectRatioFrameLayout? = null
+    private var textureView: TextureView? = null
+    private var activeUrl: String? = null
+    private var savedSystemUiVisibility: Int? = null
+    private var savedRootPadding: IntArray? = null
+    private var savedOrientation: Int? = null
+    private var isFullscreen = false
+    private var baseVolume = 1f
+    private var muted = false
+    private var playbackRate = 1f
+    private val trackChoices = mutableMapOf<String, TrackChoice>()
+
+    private val stateTicker = object : Runnable {
+        override fun run() {
+            val current = player ?: return
+            dispatchEvent(EVENT_STATE, buildState(current))
+            mainHandler.postDelayed(this, STATE_INTERVAL_MS)
+        }
+    }
+
+    fun open(streamUrl: String, filename: String) {
+        activity.runOnUiThread {
+            if (!isAllowedStreamUrl(streamUrl)) {
+                dispatchEvent(EVENT_ERROR, JSONObject().put("message", "This video link cannot be played by StoreLimitless.").toString())
+                return@runOnUiThread
+            }
+
+            if (activeUrl == streamUrl && player != null) {
+                player?.play()
+                updateSurfaceVisibility(true)
+                return@runOnUiThread
+            }
+
+            releasePlayer(keepSurface = true)
+            ensureSurface()
+            activeUrl = streamUrl
+
+            try {
+                val httpFactory = DefaultHttpDataSource.Factory()
+                    .setDefaultRequestProperties(mapOf("X-StoreLimitless-Player" to "Media3"))
+                    .setConnectTimeoutMs(20_000)
+                    .setReadTimeoutMs(30_000)
+                    .setAllowCrossProtocolRedirects(false)
+                    .setUserAgent("StoreLimitless-Android-Media3")
+
+                val mediaItem = MediaItem.Builder()
+                    .setUri(streamUrl)
+                    .setMediaId(filename.take(512))
+                    .build()
+
+                val loadControl = DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        15_000,
+                        90_000,
+                        2_500,
+                        6_000,
+                    )
+                    .build()
+
+                val exo = ExoPlayer.Builder(activity)
+                    .setLoadControl(loadControl)
+                    .setAudioAttributes(AudioAttributes.DEFAULT, true)
+                    .setHandleAudioBecomingNoisy(true)
+                    .build()
+
+                player = exo
+                textureView?.let(exo::setVideoTextureView)
+                exo.volume = if (muted) 0f else baseVolume
+                exo.setPlaybackSpeed(playbackRate)
+                exo.addListener(object : Player.Listener {
+                    override fun onTracksChanged(tracks: Tracks) {
+                        publishTracks(tracks)
+                        dispatchEvent(EVENT_STATE, buildState(exo))
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        dispatchEvent(EVENT_STATE, buildState(exo))
+                    }
+
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        dispatchEvent(EVENT_STATE, buildState(exo))
+                    }
+
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        val width = videoSize.width.toFloat()
+                        val height = videoSize.height.toFloat()
+                        if (width > 0f && height > 0f) {
+                            val ratio = width * videoSize.pixelWidthHeightRatio / height
+                            surfaceContainer?.setAspectRatio(
+                                if (videoSize.unappliedRotationDegrees % 180 == 0) ratio else 1f / ratio,
+                            )
+                        }
+                    }
+
+                    override fun onCues(cueGroup: CueGroup) {
+                        val captions = JSONArray()
+                        cueGroup.cues.forEach { cue ->
+                            val text = cue.text?.toString()?.trim().orEmpty()
+                            if (text.isNotEmpty()) captions.put(text)
+                        }
+                        dispatchEvent(EVENT_CAPTIONS, JSONObject().put("lines", captions).toString())
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        Log.e(TAG, "Native Media3 playback failed: code=${error.errorCodeName}", error)
+                        dispatchEvent(
+                            EVENT_ERROR,
+                            JSONObject()
+                                .put("message", "Playback error: ${error.errorCodeName}")
+                                .put("code", error.errorCodeName)
+                                .toString(),
+                        )
+                    }
+                })
+
+                val source = ProgressiveMediaSource.Factory(httpFactory).createMediaSource(mediaItem)
+                exo.setMediaSource(source)
+                exo.prepare()
+                exo.playWhenReady = true
+                updateSurfaceVisibility(true)
+                mainHandler.removeCallbacks(stateTicker)
+                mainHandler.post(stateTicker)
+            } catch (error: Exception) {
+                Log.e(TAG, "Could not initialize embedded Media3 playback", error)
+                dispatchEvent(
+                    EVENT_ERROR,
+                    JSONObject().put("message", error.message ?: error.javaClass.simpleName).toString(),
+                )
+            }
+        }
+    }
+
+    fun close() {
+        activity.runOnUiThread {
+            releasePlayer(keepSurface = false)
+            activeUrl = null
+            setFullscreenInternal(false)
+            dispatchEvent(EVENT_STATE, JSONObject().put("playing", false).toString())
+        }
+    }
+
+    fun play() = onMain { player?.play() }
+    fun pause() = onMain { player?.pause() }
+
+    fun seekTo(seconds: Double) = onMain {
+        val current = player ?: return@onMain
+        if (!seconds.isFinite() || current.duration == C.TIME_UNSET) return@onMain
+        val targetMs = (seconds.coerceAtLeast(0.0) * 1_000.0).toLong()
+        current.seekTo(targetMs.coerceAtMost(current.duration.coerceAtLeast(0L)))
+    }
+
+    fun setVolume(value: Float, isMuted: Boolean) = onMain {
+        baseVolume = value.coerceIn(0f, 1f)
+        muted = isMuted
+        player?.volume = if (muted) 0f else baseVolume
+    }
+
+    fun setPlaybackRate(value: Float) = onMain {
+        if (!value.isFinite()) return@onMain
+        playbackRate = value.coerceIn(0.25f, 2f)
+        player?.setPlaybackSpeed(playbackRate)
+    }
+
+    fun retry() = onMain {
+        player?.let {
+            it.prepare()
+            it.playWhenReady = true
+        }
+    }
+
+    fun updateBounds(x: Float, y: Float, width: Float, height: Float) = onMain {
+        val container = surfaceContainer ?: return@onMain
+        if (!x.isFinite() || !y.isFinite() || !width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) {
+            container.visibility = android.view.View.GONE
+            return@onMain
+        }
+
+        val density = activity.resources.displayMetrics.density
+        val left = (x * density).roundToInt()
+        val top = (y * density).roundToInt()
+        val pixelWidth = (width * density).roundToInt().coerceAtLeast(1)
+        val pixelHeight = (height * density).roundToInt().coerceAtLeast(1)
+        val params = (container.layoutParams as? FrameLayout.LayoutParams)
+            ?: FrameLayout.LayoutParams(pixelWidth, pixelHeight)
+        params.width = pixelWidth
+        params.height = pixelHeight
+        params.leftMargin = left
+        params.topMargin = top
+        params.gravity = Gravity.TOP or Gravity.LEFT
+        container.layoutParams = params
+        container.visibility = if (player != null) android.view.View.VISIBLE else android.view.View.GONE
+    }
+
+    fun setFullscreen(enabled: Boolean) = onMain { setFullscreenInternal(enabled) }
+
+    fun selectTrack(typeName: String, groupIndex: Int, trackIndex: Int) = onMain {
+        val current = player ?: return@onMain
+        val type = trackType(typeName) ?: return@onMain
+
+        if (typeName == "text" && groupIndex < 0) {
+            current.trackSelectionParameters = current.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(type)
+                .setTrackTypeDisabled(type, true)
+                .build()
+            return@onMain
+        }
+
+        val choice = trackChoices["$groupIndex:$trackIndex"]
+        if (choice == null || choice.type != type) return@onMain
+        if (!choice.supported) {
+            dispatchEvent(
+                EVENT_ERROR,
+                JSONObject().put("message", "This track is present in the file, but this device does not support its codec.").toString(),
+            )
+            return@onMain
+        }
+
+        current.trackSelectionParameters = current.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(type)
+            .setTrackTypeDisabled(type, false)
+            .addOverride(TrackSelectionOverride(choice.trackGroup, listOf(choice.trackIndex)))
+            .build()
+    }
+
+    fun release() {
+        activity.runOnUiThread {
+            releasePlayer(keepSurface = false)
+            setFullscreenInternal(false)
+        }
+    }
+
+    private fun onMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action()
+        else activity.runOnUiThread(action)
+    }
+
+    private fun ensureSurface() {
+        if (surfaceContainer != null) return
+
+        val texture = TextureView(activity).apply {
+            isOpaque = false
+            isClickable = false
+            isFocusable = false
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+        val container = AspectRatioFrameLayout(activity).apply {
+            setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT)
+            setBackgroundColor(Color.TRANSPARENT)
+            isClickable = false
+            isFocusable = false
+            addView(
+                texture,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER,
+                ),
+            )
+            visibility = android.view.View.GONE
+        }
+
+        textureView = texture
+        surfaceContainer = container
+        contentRoot.addView(
+            container,
+            0,
+            FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.LEFT),
+        )
+    }
+
+    private fun updateSurfaceVisibility(visible: Boolean) {
+        surfaceContainer?.visibility = if (visible) android.view.View.VISIBLE else android.view.View.GONE
+    }
+
+    private fun releasePlayer(keepSurface: Boolean) {
+        mainHandler.removeCallbacks(stateTicker)
+        player?.let { current ->
+            runCatching { current.clearVideoTextureView(textureView) }
+            runCatching { current.release() }
+        }
+        player = null
+        trackChoices.clear()
+        dispatchEvent(EVENT_TRACKS, JSONObject()
+            .put("audio", JSONArray())
+            .put("video", JSONArray())
+            .put("text", JSONArray())
+            .toString())
+        dispatchEvent(EVENT_CAPTIONS, JSONObject().put("lines", JSONArray()).toString())
+
+        if (!keepSurface) {
+            surfaceContainer?.let(contentRoot::removeView)
+            surfaceContainer = null
+            textureView = null
+        } else {
+            updateSurfaceVisibility(false)
+        }
+    }
+
+    private fun publishTracks(tracks: Tracks) {
+        trackChoices.clear()
+        val result = JSONObject()
+        listOf(
+            "audio" to C.TRACK_TYPE_AUDIO,
+            "video" to C.TRACK_TYPE_VIDEO,
+            "text" to C.TRACK_TYPE_TEXT,
+        ).forEach { (name, type) ->
+            val entries = JSONArray()
+            tracks.groups.forEachIndexed { groupIndex, group ->
+                if (group.type != type) return@forEachIndexed
+                for (trackIndex in 0 until group.length) {
+                    val format = group.getTrackFormat(trackIndex)
+                    val supported = group.isTrackSupported(trackIndex)
+                    val selected = group.isTrackSelected(trackIndex)
+                    val id = "$groupIndex:$trackIndex"
+                    trackChoices[id] = TrackChoice(
+                        type,
+                        groupIndex,
+                        trackIndex,
+                        group.mediaTrackGroup,
+                        supported,
+                    )
+                    entries.put(
+                        JSONObject()
+                            .put("id", id)
+                            .put("groupIndex", groupIndex)
+                            .put("trackIndex", trackIndex)
+                            .put("label", describeTrack(format, trackIndex))
+                            .put("language", languageName(format.language))
+                            .put("codec", format.codecs ?: format.sampleMimeType.orEmpty())
+                            .put("supported", supported)
+                            .put("selected", selected)
+                            .put("channels", format.channelCount)
+                            .put("width", format.width)
+                            .put("height", format.height)
+                    )
+                    Log.i(
+                        TAG,
+                        "Track discovered type=$name group=$groupIndex index=$trackIndex " +
+                            "language=${format.language} label=${format.label} " +
+                            "codec=${format.codecs ?: format.sampleMimeType} supported=$supported selected=$selected",
+                    )
+                }
+            }
+            result.put(name, entries)
+        }
+        dispatchEvent(EVENT_TRACKS, result.toString())
+    }
+
+    private fun describeTrack(format: Format, index: Int): String {
+        val language = languageName(format.language)
+        val label = format.label?.takeIf { it.isNotBlank() && !it.equals("und", true) }
+        val codec = (format.codecs ?: format.sampleMimeType)?.substringBefore('.')?.uppercase()
+        val channels = format.channelCount.takeIf { it > 0 }?.let { "${it}ch" }
+        val resolution = if (format.width > 0 && format.height > 0) "${format.width}×${format.height}" else null
+        return listOfNotNull(label, language.takeUnless { it == "Unknown" || it == label }, channels, resolution, codec)
+            .distinct()
+            .joinToString(" · ")
+            .ifBlank { "Track ${index + 1}" }
+    }
+
+    private fun languageName(value: String?): String {
+        val language = value?.trim()?.lowercase().orEmpty()
+        return when (language) {
+            "", "und", "unknown" -> "Unknown"
+            "en", "eng" -> "English"
+            "hi", "hin" -> "Hindi"
+            "ja", "jpn" -> "Japanese"
+            "ko", "kor" -> "Korean"
+            "zh", "zho", "chi" -> "Chinese"
+            "fr", "fra", "fre" -> "French"
+            "de", "deu", "ger" -> "German"
+            "es", "spa" -> "Spanish"
+            "pt", "por" -> "Portuguese"
+            "it", "ita" -> "Italian"
+            "ru", "rus" -> "Russian"
+            else -> Locale.forLanguageTag(language).getDisplayLanguage(Locale.getDefault())
+                .takeIf { it.isNotBlank() }
+                ?.replaceFirstChar { char -> if (char.isLowerCase()) char.titlecase(Locale.getDefault()) else char.toString() }
+                ?: value
+        }
+    }
+
+    private fun trackType(value: String): Int? = when (value.lowercase()) {
+        "audio" -> C.TRACK_TYPE_AUDIO
+        "video" -> C.TRACK_TYPE_VIDEO
+        "text", "subtitle", "subtitles" -> C.TRACK_TYPE_TEXT
+        else -> null
+    }
+
+    private fun buildState(current: ExoPlayer): String {
+        val durationMs = current.duration
+        val duration = if (durationMs == C.TIME_UNSET || durationMs < 0L) 0.0 else durationMs / 1_000.0
+        return JSONObject()
+            .put("currentTime", current.currentPosition.coerceAtLeast(0L) / 1_000.0)
+            .put("duration", duration)
+            .put("bufferedPercent", current.bufferedPercentage.coerceIn(0, 100))
+            .put("playing", current.isPlaying)
+            .put("buffering", current.playbackState == Player.STATE_BUFFERING)
+            .put("ended", current.playbackState == Player.STATE_ENDED)
+            .put("volume", baseVolume)
+            .put("muted", muted)
+            .put("playbackRate", current.playbackParameters.speed)
+            .toString()
+    }
+
+    private fun setFullscreenInternal(enabled: Boolean) {
+        if (enabled == isFullscreen) return
+        isFullscreen = enabled
+        if (enabled) {
+            savedSystemUiVisibility = activity.window.decorView.systemUiVisibility
+            savedRootPadding = intArrayOf(
+                contentRoot.paddingLeft,
+                contentRoot.paddingTop,
+                contentRoot.paddingRight,
+                contentRoot.paddingBottom,
+            )
+            savedOrientation = activity.requestedOrientation
+            contentRoot.setPadding(0, 0, 0, 0)
+            activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR
+            activity.window.decorView.systemUiVisibility =
+                android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        } else {
+            savedRootPadding?.let { padding ->
+                contentRoot.setPadding(padding[0], padding[1], padding[2], padding[3])
+            }
+            savedRootPadding = null
+            savedSystemUiVisibility?.let { activity.window.decorView.systemUiVisibility = it }
+            savedSystemUiVisibility = null
+            savedOrientation?.let { activity.requestedOrientation = it }
+            savedOrientation = null
+        }
+    }
+
+    private fun dispatchEvent(name: String, payload: String) {
+        val quoted = JSONObject.quote(payload)
+        webView.post {
+            if (!webView.isDestroyed) {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('$name',{detail:JSON.parse($quoted)}));",
+                    null,
+                )
+            }
+        }
+    }
+
+    private fun isAllowedStreamUrl(value: String): Boolean {
+        val uri = runCatching { Uri.parse(value) }.getOrNull() ?: return false
+        return uri.scheme == "http" &&
+            uri.host in setOf("127.0.0.1", "localhost") &&
+            uri.port == 8000 &&
+            uri.userInfo == null &&
+            uri.path.orEmpty().startsWith("/public/stream/")
+    }
+
+    companion object {
+        private const val TAG = "StoreLimitlessMedia3"
+        private const val EVENT_STATE = "storelimitless:native-video-state"
+        private const val EVENT_TRACKS = "storelimitless:native-video-tracks"
+        private const val EVENT_CAPTIONS = "storelimitless:native-video-captions"
+        private const val EVENT_ERROR = "storelimitless:native-video-error"
+        private const val STATE_INTERVAL_MS = 250L
+    }
+}

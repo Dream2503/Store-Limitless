@@ -131,6 +131,7 @@ class NativeVideoPlayerActivity : Activity() {
 
     private fun initializePlayer(url: String) {
         val httpFactory = DefaultHttpDataSource.Factory()
+            .setDefaultRequestProperties(mapOf("X-StoreLimitless-Player" to "Media3"))
             .setConnectTimeoutMs(20_000)
             .setReadTimeoutMs(30_000)
             .setAllowCrossProtocolRedirects(false)

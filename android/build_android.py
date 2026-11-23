@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -148,6 +149,41 @@ def load_environment() -> dict[str, str | int]:
     return config
 
 
+
+def resolve_android_version() -> tuple[int, str]:
+    """Return an increasing Android versionCode and the user-facing versionName."""
+    BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    state_file = BUILD_DIR / "android-version-code.txt"
+    configured_code = os.environ.get("ANDROID_VERSION_CODE", "").strip()
+
+    if configured_code:
+        try:
+            version_code = int(configured_code)
+        except ValueError as error:
+            raise SystemExit("ANDROID_VERSION_CODE must be a positive integer.") from error
+    else:
+        # Seconds since 2020-01-01 remain comfortably inside Android's
+        # 2,100,000,000 versionCode limit for decades and increase each build.
+        timestamp_code = int(time.time()) - 1_577_836_800
+        try:
+            previous_code = int(state_file.read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            previous_code = 0
+        version_code = max(timestamp_code, previous_code + 1, 5)
+
+    if not 1 <= version_code <= 2_100_000_000:
+        raise SystemExit(
+            f"Android versionCode {version_code} is outside the supported range 1..2100000000."
+        )
+
+    version_name = os.environ.get("ANDROID_VERSION_NAME", "0.3.3").strip()
+    if not version_name or "\n" in version_name or "\r" in version_name:
+        raise SystemExit("ANDROID_VERSION_NAME must be a non-empty single-line string.")
+
+    state_file.write_text(f"{version_code}\\n", encoding="ascii")
+    return version_code, version_name
+
+
 def main() -> int:
     if sys.version_info < (3, 10):
         raise SystemExit("Python 3.10 or newer is required.")
@@ -186,10 +222,19 @@ def main() -> int:
 
     print("==> Read Android configuration from core/utils/env.py")
     print("==> Bundling keys: " + ", ".join(sorted(config.keys())))
+    version_code, version_name = resolve_android_version()
+    print(f"==> Android version: {version_name} (versionCode {version_code})")
     print("==> Building the installable Android release APK")
 
     subprocess.run(
-        [gradle, "--no-daemon", "--stacktrace", "assembleRelease"],
+        [
+            gradle,
+            "--no-daemon",
+            "--stacktrace",
+            f"-PstorelimitlessVersionCode={version_code}",
+            f"-PstorelimitlessVersionName={version_name}",
+            "assembleRelease",
+        ],
         cwd=ANDROID_DIR,
         check=True,
     )

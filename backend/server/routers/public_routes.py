@@ -24,7 +24,6 @@ from backend.database.redis_server import Redis
 from backend.server.jwt_handler import get_current_user
 from backend.server.security import create_public_zip_token, resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
 from backend.server.zip_stream import VirtualZip64Archive, ZipStreamEntry, stream_zip64
-from core.config import TRANSFER_PATH
 from core.storage import Database
 from core.stream import Stream
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log

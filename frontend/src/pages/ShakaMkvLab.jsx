@@ -2063,61 +2063,120 @@ export default function ShakaMkvLab() {
         const sourceTrack = sourceAudioTracks.find(
             (item) => String(item.audioIndex) === String(selectedSourceAudioIndex),
         );
-        if (!audio || !video || !sourceTrack || !externalAudioPreparedRef.current || !audioMediaSourceRef.current) return;
+        const streamUrl = activeStreamUrlRef.current;
+        if (!audio || !video || !sourceTrack || !externalAudioPreparedRef.current
+            || !streamUrl || !audioMediaSourceRef.current) return;
 
         const generation = ++audioSelectionGenerationRef.current;
         const target = Math.max(0, Number(targetTime) || 0);
         const targetSegment = Math.floor(target / AUDIO_SEGMENT_SECONDS);
+
+        externalAudioShouldPlayRef.current = Boolean(shouldPlay);
         if (shouldPlay) pauseVideoForAudioBuffer();
         setExternalAudioPlaying(false);
         setAudioConversionLoading(true);
         setAudioConversionLabel(sourceTrack.name || matroskaLanguageLabel(sourceTrack.language));
 
-        ensureAudioSegmentsAhead(target, [sourceTrack]);
+        // A discontinuous seek must not reuse the old MSE parser state or ranges.
+        // Reset only the browser audio buffer; the server-side 10-second segment
+        // cache remains intact. This prevents stale append queues, old buffered
+        // ranges and timestampOffset state from blocking the new window.
+        clearExternalAudioSource();
+        externalAudioPreparedRef.current = true;
+        externalAudioActiveRef.current = true;
+        audio.muted = true;
+        audio.volume = video.volume;
+        audio.playbackRate = video.playbackRate;
+        await createAudioMediaSource(audio);
+        if (generation !== audioSelectionGenerationRef.current) return;
+
+        ensureAudioSegmentsAhead(target, [sourceTrack], streamUrl);
+        appendLog("INFO", "Hindi seek started with a fresh MediaSource buffer. Only the destination audio window and nearby windows are appended; previously buffered ranges are discarded, but completed server-side segments are reused.", {
+            audioIndex: sourceTrack.audioIndex,
+            targetSeconds: Number(target.toFixed(3)),
+            destinationSegment: targetSegment,
+            resumeRequested: externalAudioShouldPlayRef.current,
+        });
+
         const segmentReady = await waitForAudioSegmentReady(
             sourceTrack,
             targetSegment,
-            activeStreamUrlRef.current,
+            streamUrl,
             generation,
         );
         if (!segmentReady || generation !== audioSelectionGenerationRef.current) return;
+
         await appendAudioSegment(sourceTrack, targetSegment, generation);
+        if (generation !== audioSelectionGenerationRef.current) return;
+
+        // At the end of a window, have its successor ready before starting so
+        // the player cannot immediately run off the end of the first segment.
         const hasFollowingSegment = !Number.isFinite(video.duration)
             || (targetSegment + 1) * AUDIO_SEGMENT_SECONDS < video.duration - 0.1;
         if (hasFollowingSegment && (targetSegment + 1) * AUDIO_SEGMENT_SECONDS - target < 0.35) {
             const nextReady = await waitForAudioSegmentReady(
                 sourceTrack,
                 targetSegment + 1,
-                activeStreamUrlRef.current,
+                streamUrl,
                 generation,
             );
-            if (nextReady && generation === audioSelectionGenerationRef.current) {
-                await appendAudioSegment(sourceTrack, targetSegment + 1, generation);
-            }
+            if (!nextReady || generation !== audioSelectionGenerationRef.current) return;
+            await appendAudioSegment(sourceTrack, targetSegment + 1, generation);
+        } else {
+            void appendReadyAudioSegments(sourceTrack, target).catch((error) => {
+                appendLog("WARN", "Could not append upcoming audio windows after seeking.", {
+                    audioIndex: sourceTrack.audioIndex,
+                    error: error?.message || String(error),
+                });
+            });
         }
 
-        // A seek to a new time window reuses the same MediaSource; it does not
-        // demux or download any intervening audio segments.
+        if (generation !== audioSelectionGenerationRef.current) return;
         try {
             audio.currentTime = target;
-        } catch {
-            throw new Error("The audio segment could not seek to the requested video timestamp.");
+        } catch (error) {
+            throw new Error("The audio buffer could not seek to the requested video timestamp: "
+                + (error?.message || String(error)));
         }
 
         const buffered = await waitForBufferedRange(audio, target, 0.2, 30000);
         if (generation !== audioSelectionGenerationRef.current) return;
-        if (!buffered) throw new Error("The requested audio time window is not buffered yet.");
+        if (!buffered) {
+            throw new Error("The destination audio segment did not produce a playable buffered range at "
+                + target.toFixed(2) + " seconds.");
+        }
 
         audioBufferReadyRef.current = true;
-        if (shouldPlay) {
-            await audio.play();
+        audio.muted = false;
+
+        // Read the latest play/pause intent. It may change while demuxing.
+        const resumePlayback = externalAudioShouldPlayRef.current;
+        if (resumePlayback) {
+            await audio.play().catch((error) => {
+                throw new Error("Chrome could not start the destination Hindi segment: "
+                    + (error?.message || String(error)));
+            });
             if (generation !== audioSelectionGenerationRef.current) return;
-            if (video.paused) await video.play();
+            if (video.paused && externalAudioShouldPlayRef.current) {
+                await video.play().catch((error) => {
+                    throw new Error("Chrome could not resume video after the Hindi seek: "
+                        + (error?.message || String(error)));
+                });
+            }
         }
+
         setAudioConversionLoading(false);
         setAudioConversionLabel("");
+        appendLog("SUCCESS", "Hindi audio seek completed using a fresh browser buffer and the requested destination segment.", {
+            audioIndex: sourceTrack.audioIndex,
+            segmentIndex: targetSegment,
+            sourceTimeSeconds: Number(target.toFixed(3)),
+            playbackResumed: resumePlayback,
+            reusedCachedSegments: true,
+        });
+
         void appendReadyAudioSegments(sourceTrack, target).catch((error) => {
-            appendLog("WARN", "Could not append upcoming audio windows after seeking.", {
+            appendLog("WARN", "Could not append upcoming audio windows after the Hindi seek.", {
                 audioIndex: sourceTrack.audioIndex,
                 error: error?.message || String(error),
             });

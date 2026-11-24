@@ -213,6 +213,33 @@ SDK to already be configured.
 
 ## Startup diagnostics
 
+## Android update and runtime refresh
+
+Every Android APK now contains `assets/runtime/build-info.json`, generated
+from deterministic fingerprints of the bundled backend/Python sources,
+Android runtime sources, dependencies, and frontend sources. On startup the
+app compares those fingerprints with the last successfully installed build.
+
+- A changed frontend fingerprint forces a complete replacement of the
+  extracted `files/frontend-dist` directory. It does not depend on the
+  human-readable `versionName`, which may remain unchanged between builds.
+- A changed backend/runtime fingerprint clears disposable Python bytecode,
+  WebView/application cache, and the temporary Python `.cache`, `.tmp`, and
+  `.home` directories before the backend is imported and started.
+- The update checker bypasses HTTP caches, validates the APK SHA-256 when
+  GitHub supplies it, checks the package name/version/signing certificate,
+  and refuses to install a lower or equal Android `versionCode`.
+- The embedded API is asked to shut down before Android's package installer
+  replaces the APK. On the next launch, the new build fingerprints are checked
+  again before the local servers start.
+
+This is intentionally a **clean runtime refresh, not an uninstall/data wipe**.
+The app preserves the shared StoreLimitless files, transfer records, SQLite
+job/session state, backups, logs, and WebView login storage. Those are user
+state, not caches. Android's package installer still requires the normal
+system confirmation for an APK update; an ordinary app cannot silently
+uninstall/reinstall itself.
+
 The app writes the Python bootstrap traceback to
 `files/mobile-startup.log` in its application-private storage. Runtime logs
 are written to `files/logs.log`. Use Android Studio's Logcat and Device File

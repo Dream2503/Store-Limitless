@@ -1386,6 +1386,10 @@ export default function ShakaMkvLab() {
         setTracks({audio: [], video: [], text: []});
         setSourceAudioTracks([]);
         setAudioPreparation({});
+        audioSegmentRequestsRef.current = new Set();
+        audioSegmentStatesRef.current = {};
+        audioAppendedSegmentsRef.current = new Set();
+        lastAudioPrefetchWindowRef.current = -1;
         audioPreparationGenerationRef.current += 1;
         if (audioPreparationTimerRef.current) {
             window.clearInterval(audioPreparationTimerRef.current);
@@ -1836,7 +1840,7 @@ export default function ShakaMkvLab() {
             const segmentIndex = baseSegment + offset;
             const key = String(sourceTrack.audioIndex) + ":" + String(segmentIndex);
             if (audioAppendedSegmentsRef.current.has(key)) continue;
-            if (audioSegmentStatesRef.current[key]?.status !== "ready") continue;
+            if (audioSegmentStatesRef.current[key]?.status !== "ready") break;
             await appendAudioSegment(sourceTrack, segmentIndex, generation);
             if (generation !== audioSelectionGenerationRef.current) return;
         }
@@ -2304,15 +2308,19 @@ export default function ShakaMkvLab() {
     };
 
     const onMediaSeeking = (event) => {
-        if (!externalAudioActiveRef.current || event.currentTarget !== videoRef.current) return;
+        if (event.currentTarget !== videoRef.current) return;
         const video = videoRef.current;
+        ensureAudioSegmentsAhead(Math.max(0, video.currentTime || 0));
+
+        if (!externalAudioActiveRef.current) return;
         externalAudioShouldPlayRef.current = externalAudioShouldPlayRef.current || !video.paused;
         setExternalAudioPlaying(false);
         if (externalAudioShouldPlayRef.current) pauseVideoForAudioBuffer();
         audioSelectionGenerationRef.current += 1;
 
         if (externalAudioPreparedRef.current) {
-            // Keep the cached source attached; only pause its clock during the seek.
+            // Keep the MSE audio timeline alive. The target segment is requested
+            // independently, so a long seek never demuxes all skipped time windows.
             suppressAudioPauseRef.current = true;
             audioRef.current?.pause();
             return;
@@ -2322,16 +2330,36 @@ export default function ShakaMkvLab() {
     };
 
     const onMediaSeeked = (event) => {
-        if (!externalAudioActiveRef.current || event.currentTarget !== videoRef.current) return;
+        if (event.currentTarget !== videoRef.current) return;
         const video = videoRef.current;
-        if (video) restartExternalAudioAt(Math.max(0, video.currentTime || 0));
+        if (!video) return;
+        ensureAudioSegmentsAhead(Math.max(0, video.currentTime || 0));
+        if (externalAudioActiveRef.current) {
+            restartExternalAudioAt(Math.max(0, video.currentTime || 0));
+        }
     };
 
     const onMediaTimeUpdate = (event) => {
-        if (!externalAudioActiveRef.current || event.currentTarget !== videoRef.current) return;
+        if (event.currentTarget !== videoRef.current) return;
         const video = videoRef.current;
+        if (!video) return;
+
+        const currentWindow = Math.max(0, Math.floor(Math.max(0, video.currentTime || 0) / AUDIO_SEGMENT_SECONDS));
+        setAudioTimelineWindow((current) => current === currentWindow ? current : currentWindow);
+        if (currentWindow !== lastAudioPrefetchWindowRef.current) {
+            ensureAudioSegmentsAhead(video.currentTime || 0);
+        }
+
+        if (!externalAudioActiveRef.current) return;
         const audio = audioRef.current;
-        if (!video || !audio || !audioBufferReadyRef.current || audio.paused || video.seeking) return;
+        if (!audio) return;
+        const sourceTrack = sourceAudioTracks.find(
+            (item) => String(item.audioIndex) === String(selectedSourceAudioIndex),
+        );
+        if (externalAudioPreparedRef.current && sourceTrack && !video.seeking) {
+            void appendReadyAudioSegments(sourceTrack, video.currentTime || 0);
+        }
+        if (!audioBufferReadyRef.current || audio.paused || video.seeking) return;
 
         const expectedAudioTime = Math.max(0, video.currentTime - externalAudioStartTimeRef.current);
         const drift = expectedAudioTime - audio.currentTime;
@@ -2531,21 +2559,22 @@ export default function ShakaMkvLab() {
                             <option value="">Choose audio track…</option>
                             {sourceAudioTracks.length
                                 ? sourceAudioTracks.map((track, index) => {
-                                    const preparation = audioPreparation[String(track.audioIndex)];
+                                    const segmentKey = String(track.audioIndex) + ":" + String(audioTimelineWindow);
+                                    const preparation = audioPreparation[segmentKey];
                                     const preparationLabel = track.mseSupported
                                         ? "Original"
                                         : preparation?.status === "ready"
-                                            ? "Background ready · instant switch"
+                                            ? "Current segment ready"
                                             : preparation?.status === "preparing"
-                                                ? "Preparing in background"
+                                                ? "Current segment demuxing"
                                                 : preparation?.status === "failed"
-                                                    ? "Preparation failed"
-                                                    : "Queued in background";
+                                                    ? "Current segment failed"
+                                                    : "Current segment queued";
                                     return (
                                         <option
                                             key={"source-audio-" + track.number}
                                             value={String(track.audioIndex)}
-                                            disabled={!track.mseSupported && preparation?.status !== "ready"}
+
                                         >
                                             {(track.name || ("Audio track " + (index + 1)))
                                                 + " · " + matroskaLanguageLabel(track.language)
@@ -2584,22 +2613,32 @@ export default function ShakaMkvLab() {
                     ))}
                 </div>
                 {sourceAudioTracks.filter((track) => !track.mseSupported).map((track) => {
-                    const preparation = audioPreparation[String(track.audioIndex)] || {};
-                    const progressText = preparation.status === "ready"
-                        ? "Ready for instant switching"
-                        : preparation.status === "preparing"
-                            ? "Background demux: " + Math.floor((preparation.output_seconds || 0) / 60) + "m " + Math.floor((preparation.output_seconds || 0) % 60) + "s processed · " + (preparation.speed || "working")
-                            : preparation.status === "failed"
-                                ? "Background preparation failed: " + (preparation.error || "check server logs")
-                                : "Queued for background demux";
-                    return <p key={"audio-prep-" + track.audioIndex} className={"mt-2 text-xs " + (preparation.status === "ready" ? "text-emerald-300" : preparation.status === "failed" ? "text-red-300" : "text-amber-300")}>
-                        {matroskaLanguageLabel(track.language)} · {matroskaCodecLabel(track.codecId)}: {progressText}
+                    const currentKey = String(track.audioIndex) + ":" + String(audioTimelineWindow);
+                    const nextKey = String(track.audioIndex) + ":" + String(audioTimelineWindow + 1);
+                    const current = audioPreparation[currentKey] || {};
+                    const next = audioPreparation[nextKey] || {};
+                    const statusLabel = current.status === "ready"
+                        ? "Current 10-second window ready"
+                        : current.status === "preparing"
+                            ? "Demuxing current window"
+                            : current.status === "failed"
+                                ? "Segment failed: " + (current.error || "check server logs")
+                                : "Current window queued";
+                    const nextLabel = next.status === "ready"
+                        ? "Next window ready"
+                        : next.status === "preparing"
+                            ? "Next window demuxing"
+                            : next.status === "failed"
+                                ? "Next window failed"
+                                : "Next window queued";
+                    return <p key={"audio-prep-" + track.audioIndex} className={"mt-2 text-xs " + (current.status === "ready" ? "text-emerald-300" : current.status === "failed" ? "text-red-300" : "text-amber-300")}>
+                        {matroskaLanguageLabel(track.language)} · {matroskaCodecLabel(track.codecId)}: {statusLabel} · {nextLabel}
                     </p>;
                 })}
-                {audioConversionLoading && <p className="mt-3 text-xs text-amber-300">Loading the already-prepared {audioConversionLabel || "selected"} audio at the current video timestamp. FFmpeg is not started by switching tracks.</p>}
-                {externalAudioActive && externalAudioPlaying && !audioConversionLoading && <p className="mt-3 text-xs text-emerald-300">Playing the selected source audio. Video and audio are synchronized; the original MKV remains unchanged.</p>}
-                {externalAudioActive && !externalAudioPlaying && !audioConversionLoading && <p className="mt-3 text-xs text-white/60">Prepared audio selected. Press Play to start it from the current video position.</p>}
-                <p className="mt-3 text-xs leading-5 text-white/40">Unsupported audio tracks are demuxed and converted in the background as soon as the MKV is opened. English AAC remains on Shaka's native playback path. When a background track reports Ready, switching to it loads the cached AAC file without starting FFmpeg or demuxing at selection time.</p>
+                {audioConversionLoading && <p className="mt-3 text-xs text-amber-300">Waiting for the current {audioConversionLabel || "selected"} 10-second audio window. Only nearby requested segments are demuxed.</p>}
+                {externalAudioActive && externalAudioPlaying && !audioConversionLoading && <p className="mt-3 text-xs text-emerald-300">Playing live-demuxed audio segments. The next windows are prepared as video playback advances.</p>}
+                {externalAudioActive && !externalAudioPlaying && !audioConversionLoading && <p className="mt-3 text-xs text-white/60">Segmented audio selected. Press Play to resume from the current video position.</p>}
+                <p className="mt-3 text-xs leading-5 text-white/40">Unsupported audio is demuxed in 10-second windows only. While English or Hindi plays, the lab requests the current window and two windows ahead. Seeking to a later time requests that time window directly; skipped parts are not demuxed. Hindi uses browser AAC through MediaSource, with the original MKV video left untouched.</p>
             </section>}
 
             <section className="rounded-xl border border-white/10 bg-[#111713] p-4">

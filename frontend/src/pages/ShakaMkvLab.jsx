@@ -2393,15 +2393,31 @@ export default function ShakaMkvLab() {
                         >
                             <option value="">Choose audio track…</option>
                             {sourceAudioTracks.length
-                                ? sourceAudioTracks.map((track, index) => (
-                                    <option key={"source-audio-" + track.number} value={String(track.audioIndex)}>
-                                        {(track.name || ("Audio track " + (index + 1)))
-                                            + " · " + matroskaLanguageLabel(track.language)
-                                            + " · " + matroskaCodecLabel(track.codecId)
-                                            + " · " + (track.channels || 2) + " ch"
-                                            + (track.mseSupported ? " · Original" : " · Opus stereo stream")}
-                                    </option>
-                                ))
+                                ? sourceAudioTracks.map((track, index) => {
+                                    const preparation = audioPreparation[String(track.audioIndex)];
+                                    const preparationLabel = track.mseSupported
+                                        ? "Original"
+                                        : preparation?.status === "ready"
+                                            ? "Background ready · instant switch"
+                                            : preparation?.status === "preparing"
+                                                ? "Preparing in background"
+                                                : preparation?.status === "failed"
+                                                    ? "Preparation failed"
+                                                    : "Queued in background";
+                                    return (
+                                        <option
+                                            key={"source-audio-" + track.number}
+                                            value={String(track.audioIndex)}
+                                            disabled={!track.mseSupported && preparation?.status !== "ready"}
+                                        >
+                                            {(track.name || ("Audio track " + (index + 1)))
+                                                + " · " + matroskaLanguageLabel(track.language)
+                                                + " · " + matroskaCodecLabel(track.codecId)
+                                                + " · " + (track.channels || 2) + " ch"
+                                                + " · " + preparationLabel}
+                                        </option>
+                                    );
+                                })
                                 : tracks.audio.map((track, index) => (
                                     <option key={"shaka-audio-" + track.id} value={String(track.id)}>
                                         {trackLabel(track, "Audio", index)}
@@ -2430,10 +2446,23 @@ export default function ShakaMkvLab() {
                         </label>
                     ))}
                 </div>
-                {audioConversionLoading && <p className="mt-3 text-xs text-amber-300">Buffering {audioConversionLabel || "selected"} audio. The video waits for a 5-second Opus prebuffer before both clocks resume.</p>}
+                {sourceAudioTracks.filter((track) => !track.mseSupported).map((track) => {
+                    const preparation = audioPreparation[String(track.audioIndex)] || {};
+                    const progressText = preparation.status === "ready"
+                        ? "Ready for instant switching"
+                        : preparation.status === "preparing"
+                            ? "Background demux: " + Math.floor((preparation.output_seconds || 0) / 60) + "m " + Math.floor((preparation.output_seconds || 0) % 60) + "s processed · " + (preparation.speed || "working")
+                            : preparation.status === "failed"
+                                ? "Background preparation failed: " + (preparation.error || "check server logs")
+                                : "Queued for background demux";
+                    return <p key={"audio-prep-" + track.audioIndex} className={"mt-2 text-xs " + (preparation.status === "ready" ? "text-emerald-300" : preparation.status === "failed" ? "text-red-300" : "text-amber-300")}>
+                        {matroskaLanguageLabel(track.language)} · {matroskaCodecLabel(track.codecId)}: {progressText}
+                    </p>;
+                })}
+                {audioConversionLoading && <p className="mt-3 text-xs text-amber-300">Loading the already-prepared {audioConversionLabel || "selected"} audio at the current video timestamp. FFmpeg is not started by switching tracks.</p>}
                 {externalAudioActive && externalAudioPlaying && !audioConversionLoading && <p className="mt-3 text-xs text-emerald-300">Playing the selected source audio. Video and audio are synchronized; the original MKV remains unchanged.</p>}
-                {externalAudioActive && !externalAudioPlaying && !audioConversionLoading && <p className="mt-3 text-xs text-white/60">Hindi audio selected. Press Play to start it from the current video position.</p>}
-                <p className="mt-3 text-xs leading-5 text-white/40">English AAC plays directly through Shaka. Browser-incompatible Hindi E-AC-3 needs FFmpeg conversion into Opus, so it builds a short forward buffer first; after that, audio and video resume together. The original MKV is never re-encoded.</p>
+                {externalAudioActive && !externalAudioPlaying && !audioConversionLoading && <p className="mt-3 text-xs text-white/60">Prepared audio selected. Press Play to start it from the current video position.</p>}
+                <p className="mt-3 text-xs leading-5 text-white/40">Unsupported audio tracks are demuxed and converted in the background as soon as the MKV is opened. English AAC remains on Shaka's native playback path. When a background track reports Ready, switching to it loads the cached AAC file without starting FFmpeg or demuxing at selection time.</p>
             </section>}
 
             <section className="rounded-xl border border-white/10 bg-[#111713] p-4">

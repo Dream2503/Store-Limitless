@@ -2078,7 +2078,7 @@ export default function ShakaMkvLab() {
         );
         const streamUrl = activeStreamUrlRef.current;
         if (!audio || !video || !sourceTrack || !externalAudioPreparedRef.current
-            || !streamUrl || !audioMediaSourceRef.current) return;
+            || !streamUrl) return;
 
         const generation = ++audioSelectionGenerationRef.current;
         const target = Math.max(0, Number(targetTime) || 0);

@@ -971,138 +971,170 @@ export default function ShakaMkvLab() {
         setLogs(logsRef.current);
     };
 
-    const startBackgroundAudioPreparation = async (streamUrl, sourceTracks) => {
-        const generation = ++audioPreparationGenerationRef.current;
-        const incompatibleTracks = sourceTracks.filter((track) => !track.mseSupported);
-        if (!incompatibleTracks.length) {
-            setAudioPreparation({});
-            return;
-        }
+    const setAudioSegmentState = (key, value) => {
+        audioSegmentStatesRef.current = {
+            ...audioSegmentStatesRef.current,
+            [key]: value,
+        };
+        setAudioPreparation((current) => ({...current, [key]: value}));
+    };
 
-        const failedQueue = new Set();
-        const initialState = Object.fromEntries(incompatibleTracks.map((track) => [
-            String(track.audioIndex),
-            {status: "queued", output_seconds: 0, speed: "queued", size: 0},
-        ]));
-        setAudioPreparation(initialState);
-        appendLog("INFO", "Starting background preparation for browser-incompatible audio tracks. English playback remains available while FFmpeg builds seekable AAC caches.", {
-            tracks: incompatibleTracks.map((track) => ({
-                audioIndex: track.audioIndex,
-                language: track.language,
-                codec: track.codecId,
-                channels: track.channels,
-            })),
-            concurrency: 1,
-        });
+    const pollAudioSegmentStatuses = async () => {
+        const streamUrl = activeStreamUrlRef.current;
+        const generation = audioPreparationGenerationRef.current;
+        if (!streamUrl || audioPreparationPollBusyRef.current) return;
+        audioPreparationPollBusyRef.current = true;
 
-        await Promise.all(incompatibleTracks.map(async (track) => {
-            try {
-                const response = await fetch(
-                    streamUrl + "/audio/" + track.audioIndex + "/prepare",
-                    {method: "POST", cache: "no-store"},
-                );
-                const result = await response.json().catch(() => ({}));
-                if (!response.ok) {
-                    throw new Error(result.detail || "HTTP " + response.status);
+        try {
+            const pendingKeys = [...audioSegmentRequestsRef.current].filter((key) => {
+                const state = audioSegmentStatesRef.current[key];
+                return !state || !["ready", "failed", "cancelled"].includes(state.status);
+            });
+
+            if (!pendingKeys.length) {
+                if (audioPreparationTimerRef.current) {
+                    window.clearInterval(audioPreparationTimerRef.current);
+                    audioPreparationTimerRef.current = null;
                 }
-                setAudioPreparation((current) => ({
-                    ...current,
-                    [String(track.audioIndex)]: result,
-                }));
-            } catch (error) {
-                failedQueue.add(String(track.audioIndex));
-                const failure = {
-                    status: "failed",
-                    output_seconds: 0,
-                    speed: "failed",
-                    size: 0,
-                    error: error?.message || String(error),
-                };
-                setAudioPreparation((current) => ({
-                    ...current,
-                    [String(track.audioIndex)]: failure,
-                }));
-                appendLog("ERROR", "Could not queue background audio preparation.", {
-                    audioIndex: track.audioIndex,
-                    language: track.language,
-                    error: failure.error,
-                });
+                return;
             }
-        }));
 
-        if (generation !== audioPreparationGenerationRef.current || activeStreamUrlRef.current !== streamUrl) return;
+            await Promise.all(pendingKeys.map(async (key) => {
+                const [rawTrack, rawSegment] = key.split(":");
+                const audioIndex = Number(rawTrack);
+                const segmentIndex = Number(rawSegment);
+                const baseUrl = streamUrl + "/audio/" + audioIndex + "/segments/" + segmentIndex;
+                const response = await fetch(baseUrl + "/status", {cache: "no-store"});
+                let result = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(result.detail || "HTTP " + response.status);
+
+                if (result.status === "not_started") {
+                    const retry = await fetch(baseUrl + "/prepare", {
+                        method: "POST",
+                        cache: "no-store",
+                    });
+                    result = await retry.json().catch(() => ({}));
+                    if (!retry.ok) throw new Error(result.detail || "HTTP " + retry.status);
+                }
+
+                if (generation !== audioPreparationGenerationRef.current
+                    || activeStreamUrlRef.current !== streamUrl) return;
+                setAudioSegmentState(key, result);
+                if (result.status === "ready" && externalAudioPreparedRef.current) {
+                    const selected = sourceAudioTracks.find((track) => track.audioIndex === audioIndex);
+                    if (selected) void appendReadyAudioSegments(selected, videoRef.current?.currentTime || 0);
+                }
+            }));
+        } catch (error) {
+            appendLog("WARN", "Could not refresh live audio segment status.", {
+                error: error?.message || String(error),
+            });
+        } finally {
+            audioPreparationPollBusyRef.current = false;
+            if (generation !== audioPreparationGenerationRef.current
+                || activeStreamUrlRef.current !== streamUrl) {
+                if (audioPreparationTimerRef.current) window.clearInterval(audioPreparationTimerRef.current);
+                audioPreparationTimerRef.current = null;
+            }
+        }
+    };
+
+    const startAudioSegmentPolling = () => {
+        if (audioPreparationTimerRef.current) return;
+        audioPreparationTimerRef.current = window.setInterval(() => {
+            void pollAudioSegmentStatuses();
+        }, 750);
+        void pollAudioSegmentStatuses();
+    };
+
+    const requestAudioSegment = async (streamUrl, sourceTrack, segmentIndex) => {
+        if (!streamUrl || segmentIndex < 0) return;
+        const key = String(sourceTrack.audioIndex) + ":" + String(segmentIndex);
+        const current = audioSegmentStatesRef.current[key];
+        if (current && ["queued", "preparing", "ready"].includes(current.status)) return;
+        if (audioSegmentRequestsRef.current.has(key)) return;
+
+        audioSegmentRequestsRef.current.add(key);
+        setAudioSegmentState(key, {
+            status: "queued",
+            segment_start: segmentIndex * AUDIO_SEGMENT_SECONDS,
+            segment_end: (segmentIndex + 1) * AUDIO_SEGMENT_SECONDS,
+            size: 0,
+        });
+        startAudioSegmentPolling();
+
+        try {
+            const response = await fetch(
+                streamUrl + "/audio/" + sourceTrack.audioIndex
+                    + "/segments/" + segmentIndex + "/prepare",
+                {method: "POST", cache: "no-store"},
+            );
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(result.detail || "HTTP " + response.status);
+            if (activeStreamUrlRef.current !== streamUrl) return;
+            setAudioSegmentState(key, result);
+            startAudioSegmentPolling();
+        } catch (error) {
+            if (activeStreamUrlRef.current !== streamUrl) return;
+            setAudioSegmentState(key, {
+                status: "failed",
+                segment_start: segmentIndex * AUDIO_SEGMENT_SECONDS,
+                segment_end: (segmentIndex + 1) * AUDIO_SEGMENT_SECONDS,
+                size: 0,
+                error: error?.message || String(error),
+            });
+            appendLog("ERROR", "Could not queue a live audio segment.", {
+                audioIndex: sourceTrack.audioIndex,
+                segmentIndex,
+                error: error?.message || String(error),
+            });
+        }
+    };
+
+    const ensureAudioSegmentsAhead = (
+        targetTime,
+        sourceTracks = sourceAudioTracks,
+        streamUrl = activeStreamUrlRef.current,
+    ) => {
+        if (!streamUrl || !Number.isFinite(Number(targetTime))) return;
+        const baseSegment = Math.max(0, Math.floor(Math.max(0, Number(targetTime)) / AUDIO_SEGMENT_SECONDS));
+        setAudioTimelineWindow(baseSegment);
+        lastAudioPrefetchWindowRef.current = baseSegment;
+
+        const incompatibleTracks = sourceTracks.filter((track) => !track.mseSupported);
+        for (const track of incompatibleTracks) {
+            for (let offset = 0; offset <= AUDIO_SEGMENTS_AHEAD; offset += 1) {
+                void requestAudioSegment(streamUrl, track, baseSegment + offset);
+            }
+        }
+    };
+
+    const startBackgroundAudioPreparation = (streamUrl, sourceTracks) => {
+        const incompatibleTracks = sourceTracks.filter((track) => !track.mseSupported);
+        audioPreparationGenerationRef.current += 1;
+        audioSegmentRequestsRef.current = new Set();
+        audioSegmentStatesRef.current = {};
+        setAudioPreparation({});
+        lastAudioPrefetchWindowRef.current = -1;
+
         if (audioPreparationTimerRef.current) {
             window.clearInterval(audioPreparationTimerRef.current);
             audioPreparationTimerRef.current = null;
         }
+        if (!incompatibleTracks.length) return;
 
-        const pollStatuses = async () => {
-            if (generation !== audioPreparationGenerationRef.current) return;
-            if (activeStreamUrlRef.current !== streamUrl) {
-                if (audioPreparationTimerRef.current) window.clearInterval(audioPreparationTimerRef.current);
-                audioPreparationTimerRef.current = null;
-                return;
-            }
-            if (audioPreparationPollBusyRef.current) return;
-            audioPreparationPollBusyRef.current = true;
-            try {
-                const pollableTracks = incompatibleTracks.filter(
-                    (track) => !failedQueue.has(String(track.audioIndex)),
-                );
-                const results = await Promise.all(pollableTracks.map(async (track) => {
-                    const response = await fetch(
-                        streamUrl + "/audio/" + track.audioIndex + "/prepare/status",
-                        {cache: "no-store"},
-                    );
-                    let result = await response.json().catch(() => ({}));
-                    if (!response.ok) throw new Error(result.detail || "HTTP " + response.status);
-                    if (result.status === "not_started") {
-                        const retryResponse = await fetch(
-                            streamUrl + "/audio/" + track.audioIndex + "/prepare",
-                            {method: "POST", cache: "no-store"},
-                        );
-                        result = await retryResponse.json().catch(() => ({}));
-                        if (!retryResponse.ok) throw new Error(result.detail || "HTTP " + retryResponse.status);
-                    }
-                    return [String(track.audioIndex), result];
-                }));
+        appendLog("INFO", "Starting live, time-windowed audio demux. Only the current video segment and the next two 10-second segments are requested; future parts are not demuxed until playback approaches them.", {
+            tracks: incompatibleTracks.map((track) => ({
+                audioIndex: track.audioIndex,
+                language: track.language,
+                codec: track.codecId,
+            })),
+            segmentSeconds: AUDIO_SEGMENT_SECONDS,
+            lookAheadSegments: AUDIO_SEGMENTS_AHEAD,
+            maxConcurrentFfmpegJobs: 1,
+        });
 
-                if (generation !== audioPreparationGenerationRef.current || activeStreamUrlRef.current !== streamUrl) return;
-                const next = Object.fromEntries(results);
-                setAudioPreparation((current) => ({...current, ...next}));
-
-                const terminal = incompatibleTracks.every((track) => {
-                    if (failedQueue.has(String(track.audioIndex))) return true;
-                    const status = next[String(track.audioIndex)] || {};
-                    return ["ready", "failed", "cancelled"].includes(status.status);
-                });
-                if (terminal && audioPreparationTimerRef.current) {
-                    window.clearInterval(audioPreparationTimerRef.current);
-                    audioPreparationTimerRef.current = null;
-                    const readyCount = results.filter(([, status]) => status.status === "ready").length;
-                    const failedCount = failedQueue.size + results.filter(([, status]) => status.status === "failed").length;
-                    appendLog(readyCount === incompatibleTracks.length ? "SUCCESS" : "WARN",
-                        "Background audio preparation finished.", {
-                            ready: readyCount,
-                            total: incompatibleTracks.length,
-                            failed: failedCount,
-                        });
-                }
-            } catch (error) {
-                appendLog("WARN", "Could not refresh background audio preparation status.", {
-                    error: error?.message || String(error),
-                });
-            } finally {
-                audioPreparationPollBusyRef.current = false;
-            }
-        };
-
-        await pollStatuses();
-        if (!audioPreparationTimerRef.current) {
-            audioPreparationTimerRef.current = window.setInterval(() => {
-                void pollStatuses();
-            }, 1500);
-        }
+        ensureAudioSegmentsAhead(0, incompatibleTracks, streamUrl);
     };
 
     const refreshTracks = (player, announce) => {

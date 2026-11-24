@@ -11,7 +11,7 @@ val appVersionCode = providers.gradleProperty("storelimitlessVersionCode").orNul
 val appVersionName = providers.gradleProperty("storelimitlessVersionName").orNull ?: "0.3.3"
 val frontendDirectory = repositoryRoot.resolve("frontend")
 val generatedPythonDirectory = layout.buildDirectory.dir("generated/chaquopy")
-val generatedMobileAssets = layout.buildDirectory.dir("generated/mobile-assets")
+val generatedMobileAssets = repositoryRoot.resolve(".android-build/generated/mobile-assets")
 
 android {
     namespace = "com.storelimitless.mobile"

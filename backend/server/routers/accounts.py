@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 from asyncio import to_thread
 from contextlib import aclosing
 from datetime import datetime, timezone
@@ -150,10 +151,12 @@ CLIPBOARD_IMAGE_MIME_TYPES = {
 
 
 class ClipboardCreateRequest(BaseModel):
-    """One text or image entry saved to the authenticated account's clipboard file."""
+    """One text, legacy image, or arbitrary small file saved to the account clipboard."""
 
     content: str | None = None
     image_data: str | None = None
+    file_data: str | None = None
+    mime_type: str | None = None
     name: str | None = None
 
 
@@ -192,6 +195,54 @@ def _validate_clipboard_image(image_data: str) -> tuple[str, int]:
         raise HTTPException(status_code=400, detail="Clipboard image content does not match its MIME type")
 
     return mime_type, len(image_bytes)
+
+
+MAX_CLIPBOARD_FILE_BYTES = 10 * 1024 * 1024
+
+
+def _validate_clipboard_file(file_data: str) -> tuple[str, int]:
+    """Validate an arbitrary base64 data URL and enforce a strict size below 10 MiB."""
+
+    header, separator, encoded = file_data.partition(",")
+    if not separator or not header.startswith("data:") or not header.endswith(";base64"):
+        raise HTTPException(status_code=400, detail="Clipboard files must use a base64 data URL")
+
+    mime_type = header[5:-7].strip().lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9!#def _get_clipboard_file_sync(username: str) -> File | None:^_.+-]*/[a-z0-9][a-z0-9!#def _get_clipboard_file_sync(username: str) -> File | None:^_.+-]*", mime_type):
+        raise HTTPException(status_code=400, detail="Clipboard file MIME type is invalid")
+    if not encoded:
+        raise HTTPException(status_code=400, detail="Clipboard file data is empty")
+
+    # Reject an obviously oversized encoded payload before allocating decoded bytes.
+    maximum_encoded_length = ((MAX_CLIPBOARD_FILE_BYTES + 2) // 3) * 4
+    if len(encoded) > maximum_encoded_length:
+        raise HTTPException(status_code=413, detail="Clipboard files must be strictly smaller than 10 MB")
+
+    try:
+        file_bytes = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise HTTPException(status_code=400, detail="Clipboard file data is not valid base64") from error
+
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Clipboard file data is empty")
+    if len(file_bytes) >= MAX_CLIPBOARD_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="Clipboard files must be strictly smaller than 10 MB")
+    if base64.b64encode(file_bytes).decode("ascii") != encoded:
+        raise HTTPException(status_code=400, detail="Clipboard file data is not canonical base64")
+
+    image_signature = CLIPBOARD_IMAGE_MIME_TYPES.get(mime_type)
+    if image_signature is not None:
+        if mime_type == "image/webp":
+            valid_signature = len(file_bytes) >= 12 and file_bytes.startswith(image_signature) and file_bytes[8:12] == b"WEBP"
+        else:
+            valid_signature = file_bytes.startswith(image_signature)
+        if not valid_signature:
+            raise HTTPException(status_code=400, detail="Clipboard file content does not match its image MIME type")
+
+    if mime_type == "application/pdf" and not file_bytes.startswith(b"%PDF-"):
+        raise HTTPException(status_code=400, detail="Clipboard PDF content does not match its MIME type")
+
+    return mime_type, len(file_bytes)
 
 
 def _get_clipboard_file_sync(username: str) -> File | None:
@@ -286,6 +337,29 @@ async def _read_clipboard_document(file: File) -> list[dict[str, str]]:
                 "type": "image",
                 "image_data": image_data,
                 "mime_type": mime_type,
+                "name": name,
+                "created_at": created_at,
+            })
+            continue
+
+        if entry_type == "file":
+            file_data = value.get("file_data")
+            if not isinstance(file_data, str):
+                continue
+            try:
+                mime_type, size = _validate_clipboard_file(file_data)
+            except HTTPException:
+                continue
+            stored_mime_type = str(value.get("mime_type") or mime_type).lower()
+            if stored_mime_type != mime_type:
+                continue
+            name = str(value.get("name") or "Clipboard file")[:255]
+            items.append({
+                "id": item_id,
+                "type": "file",
+                "file_data": file_data,
+                "mime_type": mime_type,
+                "size": size,
                 "name": name,
                 "created_at": created_at,
             })
@@ -414,19 +488,35 @@ async def create_clipboard_item(
 
     has_text = request.content is not None
     has_image = request.image_data is not None
-    if has_text == has_image:
-        raise HTTPException(status_code=400, detail="Provide either clipboard text or one clipboard image")
+    has_file = request.file_data is not None
+    if sum((has_text, has_image, has_file)) != 1:
+        raise HTTPException(status_code=400, detail="Provide exactly one clipboard text, image, or file")
 
     item_id = str(uuid4())
     created_at = datetime.now(timezone.utc).isoformat()
     if has_image:
-        mime_type, _ = _validate_clipboard_image(request.image_data or "")
+        mime_type, image_size = _validate_clipboard_image(request.image_data or "")
+        if image_size >= MAX_CLIPBOARD_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="Clipboard files must be strictly smaller than 10 MB")
         item = {
             "id": item_id,
             "type": "image",
             "image_data": request.image_data or "",
             "mime_type": mime_type,
             "name": str(request.name or "Clipboard image").strip()[:255] or "Clipboard image",
+            "created_at": created_at,
+        }
+    elif has_file:
+        mime_type, size = _validate_clipboard_file(request.file_data or "")
+        if request.mime_type and request.mime_type.strip().lower() != mime_type:
+            raise HTTPException(status_code=400, detail="Clipboard file MIME type does not match its data URL")
+        item = {
+            "id": item_id,
+            "type": "file",
+            "file_data": request.file_data or "",
+            "mime_type": mime_type,
+            "size": size,
+            "name": str(request.name or "Clipboard file").strip()[:255] or "Clipboard file",
             "created_at": created_at,
         }
     else:

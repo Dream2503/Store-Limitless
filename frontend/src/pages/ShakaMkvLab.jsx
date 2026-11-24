@@ -1022,7 +1022,14 @@ export default function ShakaMkvLab() {
                 setAudioSegmentState(key, result);
                 if (result.status === "ready" && externalAudioPreparedRef.current) {
                     const selected = sourceAudioTracks.find((track) => track.audioIndex === audioIndex);
-                    if (selected) void appendReadyAudioSegments(selected, videoRef.current?.currentTime || 0);
+                    if (selected) {
+                        void appendReadyAudioSegments(selected, videoRef.current?.currentTime || 0).catch((error) => {
+                            appendLog("WARN", "Could not append a prepared audio segment.", {
+                                audioIndex,
+                                error: error?.message || String(error),
+                            });
+                        });
+                    }
                 }
             }));
         } catch (error) {
@@ -1943,7 +1950,12 @@ export default function ShakaMkvLab() {
                 await appendAudioSegment(sourceTrack, baseSegment + 1, generation);
             }
         } else {
-            void appendReadyAudioSegments(sourceTrack, targetTime);
+            void appendReadyAudioSegments(sourceTrack, targetTime).catch((error) => {
+            appendLog("WARN", "Could not append upcoming audio windows.", {
+                audioIndex: sourceTrack.audioIndex,
+                error: error?.message || String(error),
+            });
+        });
         }
 
         try {
@@ -1979,7 +1991,12 @@ export default function ShakaMkvLab() {
             sourceTimeSeconds: Number(targetTime.toFixed(2)),
             playbackRequested: shouldPlay,
         });
-        void appendReadyAudioSegments(sourceTrack, targetTime);
+        void appendReadyAudioSegments(sourceTrack, targetTime).catch((error) => {
+            appendLog("WARN", "Could not append upcoming audio windows.", {
+                audioIndex: sourceTrack.audioIndex,
+                error: error?.message || String(error),
+            });
+        });
         return true;
     };
 
@@ -2095,7 +2112,12 @@ export default function ShakaMkvLab() {
         }
         setAudioConversionLoading(false);
         setAudioConversionLabel("");
-        void appendReadyAudioSegments(sourceTrack, target);
+        void appendReadyAudioSegments(sourceTrack, target).catch((error) => {
+            appendLog("WARN", "Could not append upcoming audio windows after seeking.", {
+                audioIndex: sourceTrack.audioIndex,
+                error: error?.message || String(error),
+            });
+        });
     };
 
     const restartExternalAudioAt = (targetTime) => {
@@ -2381,7 +2403,12 @@ export default function ShakaMkvLab() {
             (item) => String(item.audioIndex) === String(selectedSourceAudioIndex),
         );
         if (externalAudioPreparedRef.current && sourceTrack && !video.seeking) {
-            void appendReadyAudioSegments(sourceTrack, video.currentTime || 0);
+            void appendReadyAudioSegments(sourceTrack, video.currentTime || 0).catch((error) => {
+                appendLog("WARN", "Could not append the next live audio segment.", {
+                    audioIndex: sourceTrack.audioIndex,
+                    error: error?.message || String(error),
+                });
+            });
         }
         if (!audioBufferReadyRef.current || audio.paused || video.seeking) return;
 

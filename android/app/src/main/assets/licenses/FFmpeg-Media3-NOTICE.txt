@@ -1,0 +1,24 @@
+Media3 FFmpeg audio decoder notice
+
+The Android application includes the Media3 FFmpeg audio-decoder extension
+(io.github.linusbjorklund.glimt:media3-ffmpeg-decoder:1.11.1-1).
+
+It is built from:
+- AndroidX Media3 1.11.1, module libraries/decoder_ffmpeg
+- FFmpeg 6.0.2, commit b4a62c32549b8295691a8e0ff2c9b82188923159
+- LGPL 2.1-or-later configuration, with AC-3, E-AC-3, DTS and MP3 audio decoders
+
+Published AAR:
+https://github.com/linusbjorklund/matinee-ffmpeg/releases/download/v1.11.1-1/media3-ffmpeg-decoder-1.11.1-1.aar
+
+AAR SHA-256:
+d6800a8dd34748284090cf896152ebea936abc4bafc272fcc17e43eb0fd5f72f
+
+Build record:
+https://github.com/linusbjorklund/matinee-ffmpeg/releases/download/v1.11.1-1/BUILD_INFO.txt
+
+Source build scripts:
+https://github.com/linusbjorklund/matinee-ffmpeg/tree/v1.11.1-1
+
+The FFmpeg audio-decoder extension does not provide video decoding.
+Video decoding continues to use Android MediaCodec through Media3.

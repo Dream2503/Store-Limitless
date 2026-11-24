@@ -207,8 +207,8 @@ function classifyMediaStream(contentType, filename) {
     };
 }
 
-function waitForMediaMetadata(element, timeoutMs = 15000) {
-    if (!element || element.readyState >= 1) return Promise.resolve(Boolean(element));
+function waitForMediaMetadata(element, timeoutMs = 60000) {
+    if (!element) return Promise.resolve(false);
     return new Promise((resolve) => {
         let settled = false;
         const finish = (ready) => {
@@ -216,21 +216,61 @@ function waitForMediaMetadata(element, timeoutMs = 15000) {
             settled = true;
             window.clearTimeout(timer);
             element.removeEventListener("loadedmetadata", onLoaded);
+            element.removeEventListener("canplay", onCanPlay);
             element.removeEventListener("error", onError);
-            element.removeEventListener("abort", onAbort);
-            element.removeEventListener("emptied", onAbort);
             resolve(ready);
         };
         const onLoaded = () => finish(true);
+        const onCanPlay = () => finish(true);
         const onError = () => finish(false);
-        const onAbort = () => finish(false);
         const timer = window.setTimeout(() => finish(false), timeoutMs);
+        // Attach before changing src or calling load(). "emptied" and "abort"
+        // are normal events during source replacement, not conversion failures.
         element.addEventListener("loadedmetadata", onLoaded, {once: true});
+        element.addEventListener("canplay", onCanPlay, {once: true});
         element.addEventListener("error", onError, {once: true});
-        element.addEventListener("abort", onAbort, {once: true});
-        element.addEventListener("emptied", onAbort, {once: true});
     });
 }
+
+function waitForMediaBuffer(element, minimumAheadSeconds = 1.5, timeoutMs = 45000) {
+    if (!element) return Promise.resolve(false);
+    return new Promise((resolve) => {
+        let settled = false;
+        const hasBuffer = () => {
+            if (element.readyState >= 3) return true;
+            const current = Number.isFinite(element.currentTime) ? element.currentTime : 0;
+            for (let index = 0; index < element.buffered.length; index += 1) {
+                const start = element.buffered.start(index);
+                const end = element.buffered.end(index);
+                if (current >= start - 0.25 && current <= end) {
+                    return end - current >= minimumAheadSeconds;
+                }
+            }
+            return false;
+        };
+        const finish = (ready) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            element.removeEventListener("progress", check);
+            element.removeEventListener("loadeddata", check);
+            element.removeEventListener("canplay", check);
+            element.removeEventListener("timeupdate", check);
+            resolve(ready);
+        };
+        const check = () => {
+            if (hasBuffer()) finish(true);
+        };
+        const timer = window.setTimeout(() => finish(hasBuffer()), timeoutMs);
+        element.addEventListener("progress", check);
+        element.addEventListener("loadeddata", check);
+        element.addEventListener("canplay", check);
+        element.addEventListener("timeupdate", check);
+        check();
+    });
+}
+
+
 
 
 function readEbmlVint(bytes, offset, keepMarker) {
@@ -795,6 +835,10 @@ export default function ShakaMkvLab() {
     const externalAudioActiveRef = useRef(false);
     const externalAudioStartTimeRef = useRef(0);
     const suppressAudioPauseRef = useRef(false);
+    const externalAudioShouldPlayRef = useRef(false);
+    const programmaticVideoPauseRef = useRef(false);
+    const audioRestartAtRef = useRef(0);
+    const audioSyncRateRef = useRef(1);
     const audioSelectionGenerationRef = useRef(0);
     const playerRef = useRef(null);
     const logAreaRef = useRef(null);

@@ -250,6 +250,7 @@ async function inspectMkvTracks(shaka, streamUrl, appendLog) {
             const contentType = CodecTools.getContentType(track);
             const codecs = CodecTools.getCodecs(track);
             const usesWebm = CodecTools.usesWebm?.(track.codecId) === true;
+            const usesRawMpegAudio = CodecTools.usesRawMpegAudio?.(track.codecId) === true;
             const item = {
                 trackNumber: track.number,
                 trackType: trackType(track.type),
@@ -268,6 +269,7 @@ async function inspectMkvTracks(shaka, streamUrl, appendLog) {
                 unsupportedEncoding: Boolean(track.unsupportedEncoding),
                 hasDolbyVisionConfig: Boolean(track.dolbyVisionConfig),
                 usesWebmContainer: usesWebm,
+                usesRawMpegAudio,
             };
 
             if (!codecs) {
@@ -278,8 +280,9 @@ async function inspectMkvTracks(shaka, streamUrl, appendLog) {
             appendLog("TRACK", "Actual MKV track discovered.", item);
 
             if (contentType !== "audio" && contentType !== "video") continue;
-            const mime = contentType + (usesWebm ? "/webm" : "/mp4")
-                + '; codecs="' + codecs + '"';
+            const mime = usesRawMpegAudio
+                ? "audio/mpeg"
+                : contentType + (usesWebm ? "/webm" : "/mp4") + '; codecs="' + codecs + '"';
             let mseSupported = false;
             try {
                 const mse = window.ManagedMediaSource || window.MediaSource;
@@ -371,7 +374,7 @@ async function runBrowserCodecPreflight(appendLog) {
         {kind: "audio", label: "Opus in WebM", nativeMime: 'audio/webm; codecs="opus"', mseMime: 'audio/webm; codecs="opus"'},
         {kind: "audio", label: "AC-3 in MP4", nativeMime: 'audio/mp4; codecs="ac-3"', mseMime: 'audio/mp4; codecs="ac-3"'},
         {kind: "audio", label: "E-AC-3 in MP4", nativeMime: 'audio/mp4; codecs="ec-3"', mseMime: 'audio/mp4; codecs="ec-3"'},
-        {kind: "audio", label: "MP3", nativeMime: "audio/mpeg", mseMime: 'audio/mp4; codecs="mp3"'},
+        {kind: "audio", label: "MP3", nativeMime: "audio/mpeg", mseMime: "audio/mpeg"},
         {kind: "audio", label: "FLAC", nativeMime: "audio/flac", mseMime: 'audio/mp4; codecs="flac"'},
         {kind: "audio", label: "Vorbis in Ogg/WebM", nativeMime: 'audio/ogg; codecs="vorbis"', mseMime: 'audio/webm; codecs="vorbis"'},
     ];

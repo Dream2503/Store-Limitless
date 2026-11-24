@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-import re
 from asyncio import to_thread
 from contextlib import aclosing
 from datetime import datetime, timezone
@@ -184,6 +183,8 @@ def _validate_clipboard_image(image_data: str) -> tuple[str, int]:
 
     if not image_bytes:
         raise HTTPException(status_code=400, detail="Clipboard image data is empty")
+    if len(image_bytes) >= MAX_CLIPBOARD_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="Clipboard files must be strictly smaller than 10 MB")
     if base64.b64encode(image_bytes).decode("ascii") != encoded:
         raise HTTPException(status_code=400, detail="Clipboard image data is not canonical base64")
 
@@ -208,7 +209,13 @@ def _validate_clipboard_file(file_data: str) -> tuple[str, int]:
         raise HTTPException(status_code=400, detail="Clipboard files must use a base64 data URL")
 
     mime_type = header[5:-7].strip().lower()
-    if not re.fullmatch(r"[a-z0-9][a-z0-9!#def _get_clipboard_file_sync(username: str) -> File | None:^_.+-]*/[a-z0-9][a-z0-9!#def _get_clipboard_file_sync(username: str) -> File | None:^_.+-]*", mime_type):
+    mime_parts = mime_type.split("/", 1)
+    mime_token_characters = "!#    if not re.fullmatch(r"[a-z0-9][a-z0-9!#def _get_clipboard_file_sync(username: str) -> File | None:^_.+-]*/[a-z0-9][a-z0-9!#def _get_clipboard_file_sync(username: str) -> File | None:^_.+-]*", mime_type):
+        raise HTTPException(status_code=400, detail="Clipboard file MIME type is invalid")^_.+-"
+    if len(mime_parts) != 2 or any(
+            not part or not all(character.isalnum() or character in mime_token_characters for character in part)
+            for part in mime_parts
+    ):
         raise HTTPException(status_code=400, detail="Clipboard file MIME type is invalid")
     if not encoded:
         raise HTTPException(status_code=400, detail="Clipboard file data is empty")
@@ -289,7 +296,7 @@ def _get_clipboard_home_sync(username: str) -> int:
     return int(directory["id"])
 
 
-async def _read_clipboard_document(file: File) -> list[dict[str, str]]:
+async def _read_clipboard_document(file: File) -> list[dict[str, object]]:
     """Download and decode the account's clipboard document from Discord storage."""
 
     parts: list[bytes] = []
@@ -310,7 +317,7 @@ async def _read_clipboard_document(file: File) -> list[dict[str, str]]:
     if not isinstance(raw_items, list):
         raise ValueError("The clipboard file does not contain a valid entries list")
 
-    items: list[dict[str, str]] = []
+    items: list[dict[str, object]] = []
     for value in raw_items:
         if not isinstance(value, dict):
             continue
@@ -458,7 +465,7 @@ def _clipboard_lock(username: str):
 
 
 @router.get("/clipboard")
-async def list_clipboard_items(user: User = Depends(get_current_user)) -> dict[str, list[dict[str, str]]]:
+async def list_clipboard_items(user: User = Depends(get_current_user)) -> dict[str, list[dict[str, object]]]:
     """Read entries from one account-owned file; initialize that file empty on first use."""
 
     async with _clipboard_lock(user.username):
@@ -483,8 +490,8 @@ async def list_clipboard_items(user: User = Depends(get_current_user)) -> dict[s
 async def create_clipboard_item(
         request: ClipboardCreateRequest,
         user: User = Depends(get_current_user),
-) -> dict[str, str]:
-    """Append one text or image entry by rewriting the user's single clipboard file."""
+) -> dict[str, object]:
+    """Append one text, image, or file entry by rewriting the user's single clipboard file."""
 
     has_text = request.content is not None
     has_image = request.image_data is not None

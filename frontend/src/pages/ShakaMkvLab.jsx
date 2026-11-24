@@ -434,7 +434,6 @@ export default function ShakaMkvLab() {
                 player.selectVideoTrack(track, true, 3);
             } else {
                 player.selectTextTrack(track);
-                player.setTextTrackVisibility(true);
             }
             setSelectedTracks((current) => ({...current, [type]: String(track.id)}));
             if (type === "audio") setAudioSwitchResult("Requested · verify by listening");
@@ -644,7 +643,7 @@ export default function ShakaMkvLab() {
                             </label>
                         ))}
                         <button type="button" className={buttonClass} disabled={!loaded} onClick={() => {
-                            if (playerRef.current) playerRef.current.setTextTrackVisibility(false);
+                            if (playerRef.current) playerRef.current.selectTextTrack(null);
                             setSelectedTracks((current) => ({...current, text: ""}));
                             setTextSubtitleResult("Off");
                         }}>Subtitles Off</button>

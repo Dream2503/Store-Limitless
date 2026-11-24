@@ -23,7 +23,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID_DIR = ROOT / "android"
 ENV_FILE = ROOT / "core" / "utils" / "env.py"
-BUILD_DIR = ROOT / "build"
+BUILD_DIR = ROOT / ".android-build"
 GENERATED_ASSETS = BUILD_DIR / "generated" / "mobile-assets"
 GENERATED_RUNTIME_ASSETS = GENERATED_ASSETS / "runtime"
 GENERATED_CONFIG = GENERATED_RUNTIME_ASSETS / "mobile-env.json"

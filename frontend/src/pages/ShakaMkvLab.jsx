@@ -42,8 +42,15 @@ function browserDetails() {
 }
 
 function cleanLogValue(value) {
-    let text = typeof value === "string" ? value : JSON.stringify(value);
-    if (typeof text !== "string") text = String(value);
+    let text = String(value);
+    if (typeof value !== "string") {
+        try {
+            const serialized = JSON.stringify(value);
+            text = serialized === undefined ? String(value) : serialized;
+        } catch {
+            text = String(value);
+        }
+    }
     return text
         .replace(/https?:\/\/[^\s"'<>]+/gi, "[URL redacted]")
         .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
@@ -98,10 +105,13 @@ export default function ShakaMkvLab() {
         const video = player.getVideoTracks ? player.getVideoTracks() : [];
         const text = player.getTextTracks ? player.getTextTracks() : [];
         setTracks({audio, video, text});
+        const activeAudio = audio.find((track) => track.active);
+        const activeVideo = video.find((track) => track.active);
+        const activeText = text.find((track) => track.active);
         setSelectedTracks({
-            audio: String((audio.find((track) => track.active) || {}).id || ""),
-            video: String((video.find((track) => track.active) || {}).id || ""),
-            text: String((text.find((track) => track.active) || {}).id || ""),
+            audio: activeAudio ? String(activeAudio.id) : "",
+            video: activeVideo ? String(activeVideo.id) : "",
+            text: activeText ? String(activeText.id) : "",
         });
 
         if (announce) {
@@ -562,7 +572,9 @@ export default function ShakaMkvLab() {
                                 value={selectedTracks[item.kind]}
                                 onChange={(event) => selectTrack(item.kind, event.target.value)}
                             >
-                                {item.kind === "text" && <option value="">Off</option>}
+                                {item.kind === "text"
+                                    ? <option value="">Off</option>
+                                    : <option value="">Choose track…</option>}
                                 {item.options.map((track, index) => (
                                     <option key={item.kind + "-" + track.id} value={String(track.id)}>
                                         {trackLabel(track, item.title, index)}

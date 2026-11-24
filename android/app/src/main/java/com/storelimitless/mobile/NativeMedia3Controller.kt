@@ -72,6 +72,7 @@ internal class NativeMedia3Controller(
     private var muted = false
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var loudnessEnhancerAttemptedSessionId = 0
+    private var activeAudioSessionId = 0
     private var playbackRate = 1f
     private val trackChoices = mutableMapOf<String, TrackChoice>()
 
@@ -160,6 +161,11 @@ internal class NativeMedia3Controller(
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         setKeepScreenOn(isPlaying)
                         dispatchEvent(EVENT_STATE, buildState(exo))
+                    }
+
+                    override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                        activeAudioSessionId = audioSessionId
+                        if (baseVolume > 1f) applyVolume(audioSessionId)
                     }
 
                     override fun onRenderedFirstFrame() {
@@ -257,7 +263,7 @@ internal class NativeMedia3Controller(
         applyVolume()
     }
 
-    private fun applyVolume() {
+    private fun applyVolume(sessionIdOverride: Int? = null) {
         val current = player ?: return
         val requestedVolume = baseVolume.coerceIn(0f, 2f)
         current.volume = if (muted) 0f else min(requestedVolume, 1f)
@@ -283,7 +289,7 @@ internal class NativeMedia3Controller(
 
         if (targetGainMillibels <= 0) return
 
-        val sessionId = current.audioSessionId
+        val sessionId = sessionIdOverride ?: activeAudioSessionId
         if (sessionId <= 0 || sessionId == loudnessEnhancerAttemptedSessionId) return
 
         loudnessEnhancerAttemptedSessionId = sessionId
@@ -469,6 +475,7 @@ internal class NativeMedia3Controller(
         }
         loudnessEnhancer = null
         loudnessEnhancerAttemptedSessionId = 0
+        activeAudioSessionId = 0
         player?.let { current ->
             runCatching { current.clearVideoTextureView(textureView) }
             runCatching { current.release() }

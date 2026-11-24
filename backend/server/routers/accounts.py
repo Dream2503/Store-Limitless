@@ -198,7 +198,7 @@ def _validate_clipboard_image(image_data: str) -> tuple[str, int]:
     return mime_type, len(image_bytes)
 
 
-MAX_CLIPBOARD_FILE_BYTES = 10 * 1024 * 1024
+MAX_CLIPBOARD_FILE_BYTES = 10_000_000
 
 
 def _validate_clipboard_file(file_data: str) -> tuple[str, int]:

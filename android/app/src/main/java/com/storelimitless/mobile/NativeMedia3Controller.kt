@@ -155,6 +155,14 @@ internal class NativeMedia3Controller(
                         dispatchEvent(EVENT_STATE, buildState(exo))
                     }
 
+                    override fun onRenderedFirstFrame() {
+                        Log.i(
+                            TAG,
+                            "First video frame rendered; video=${exo.videoSize.width}x${exo.videoSize.height} " +
+                                "surface=${textureView?.width}x${textureView?.height}",
+                        )
+                    }
+
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
                         val width = videoSize.width.toFloat()
                         val height = videoSize.height.toFloat()

@@ -493,6 +493,7 @@ async function inspectMatroskaAudioTracks(streamUrl, appendLog) {
 
 function normalizeAudioLanguage(language) {
     const value = String(language || "und").trim().toLowerCase();
+    const primary = value.split(/[-_]/, 1)[0] || "und";
     const aliases = {
         eng: "en",
         hin: "hi",
@@ -504,7 +505,7 @@ function normalizeAudioLanguage(language) {
         spa: "es",
         und: "und",
     };
-    return aliases[value] || value;
+    return aliases[primary] || primary;
 }
 
 function matchSourceAudioTrack(sourceTrack, shakaTracks) {

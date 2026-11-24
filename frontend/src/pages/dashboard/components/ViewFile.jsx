@@ -525,10 +525,13 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         const compressor = audioCompressorRef.current;
         if (!context || !source || !compressor) return false;
 
-        const knownSurroundChannels = sourceChannels === 6 || sourceChannels === 8
-            ? sourceChannels
-            : 0;
-        if (audioRoutingChannelsRef.current === knownSurroundChannels) return true;
+        // Do not rely on the asynchronous Matroska header scan to discover the
+        // channel count. That scan can fail or finish late through hosted tunnels.
+        // A ChannelSplitterNode exposes eight discrete outputs; outputs beyond
+        // the media's actual channel count are silent, so stereo remains stereo
+        // while 5.1/7.1 dialogue is available on its own center channel.
+        const ROUTED_CHANNEL_COUNT = 8;
+        if (audioRoutingChannelsRef.current === ROUTED_CHANNEL_COUNT) return true;
 
         try {
             source.disconnect();
@@ -537,68 +540,55 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             audioDownmixRef.current?.disconnect();
             audioChannelGainsRef.current.forEach((node) => node.disconnect());
 
-            let splitter = null;
-            let merger = null;
-            let downmix = null;
+            const splitter = context.createChannelSplitter(ROUTED_CHANNEL_COUNT);
+            const merger = context.createChannelMerger(2);
+            merger.channelInterpretation = "discrete";
             const channelGains = [];
 
-            if (knownSurroundChannels) {
-                splitter = context.createChannelSplitter(knownSurroundChannels);
-                splitter.channelCount = knownSurroundChannels;
-                splitter.channelCountMode = "explicit";
-                splitter.channelInterpretation = "discrete";
+            const route = (channel, output, level) => {
+                const channelGain = context.createGain();
+                channelGain.gain.value = level;
+                splitter.connect(channelGain, channel, 0);
+                channelGain.connect(merger, 0, output);
+                channelGains.push(channelGain);
+            };
 
-                merger = context.createChannelMerger(2);
-                merger.channelInterpretation = "discrete";
-
-                const route = (channel, output, level) => {
-                    const channelGain = context.createGain();
-                    channelGain.gain.value = level;
-                    splitter.connect(channelGain, channel, 0);
-                    channelGain.connect(merger, 0, output);
-                    channelGains.push(channelGain);
-                };
-
-                // Matroska's default 5.1/7.1 speaker order:
-                // L, R, C, LFE, surround/back L, surround/back R.
-                // Keep dialogue from the center channel in both stereo outputs.
+            // Matroska's common 5.1/7.1 channel order:
+            // L, R, C, LFE, surround/back L, surround/back R,
+            // additional surround L, additional surround R.
+            // The 8-output splitter also works when metadata is unavailable:
+            // absent source channels simply produce silent splitter outputs.
+            if (Number(sourceChannels) === 1) {
+                route(0, 0, 0.707);
+                route(0, 1, 0.707);
+            } else {
                 route(0, 0, 1);
                 route(1, 1, 1);
                 route(2, 0, 1.4);
                 route(2, 1, 1.4);
                 route(3, 0, 0.25);
                 route(3, 1, 0.25);
-                route(4, 0, knownSurroundChannels === 8 ? 0.5 : 0.65);
-                route(5, 1, knownSurroundChannels === 8 ? 0.5 : 0.65);
-                if (knownSurroundChannels === 8) {
-                    route(6, 0, 0.5);
-                    route(7, 1, 0.5);
-                }
-
-                source.connect(splitter);
-                merger.connect(compressor);
-            } else {
-                // Fallback while metadata is unavailable: use the Web Audio
-                // speaker downmix rather than treating multichannel data as
-                // discrete stereo and accidentally dropping the center channel.
-                downmix = context.createGain();
-                downmix.channelCount = 2;
-                downmix.channelCountMode = "explicit";
-                downmix.channelInterpretation = "speakers";
-                source.connect(downmix);
-                downmix.connect(compressor);
+                route(4, 0, 0.65);
+                route(5, 1, 0.65);
+                route(6, 0, 0.5);
+                route(7, 1, 0.5);
             }
+
+            source.connect(splitter);
+            merger.connect(compressor);
 
             audioSplitterRef.current = splitter;
             audioMergerRef.current = merger;
-            audioDownmixRef.current = downmix;
+            audioDownmixRef.current = null;
             audioChannelGainsRef.current = channelGains;
-            audioRoutingChannelsRef.current = knownSurroundChannels;
+            audioRoutingChannelsRef.current = ROUTED_CHANNEL_COUNT;
 
             console.info("StoreLimitless browser audio routing configured", {
-                detectedSourceChannels: knownSurroundChannels || "unknown",
-                downmix: knownSurroundChannels ? "center-boosted surround-to-stereo" : "speaker-aware stereo fallback",
-                dialogueChannelBoost: knownSurroundChannels ? "center channel lifted to 1.4x into both stereo outputs" : "waiting for Matroska channel metadata",
+                detectedSourceChannels: Number(sourceChannels) || "unknown",
+                routedChannels: ROUTED_CHANNEL_COUNT,
+                downmix: "explicit channel-by-channel surround-to-stereo matrix",
+                dialogueChannelBoost: "channel 2 (center) lifted to 1.4x into both stereo outputs",
+                metadataRequired: false,
             });
             return true;
         } catch (error) {

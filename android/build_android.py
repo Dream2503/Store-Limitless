@@ -266,7 +266,7 @@ def main() -> int:
     print(f"==> Android version: {version_name} (versionCode {version_code})")
     print(f"==> Backend fingerprint: {build_info['backendFingerprint']}")
     print(f"==> Frontend fingerprint: {build_info['frontendFingerprint']}")
-    print("==> Building the installable Android release APK")
+    print("==> Performing a clean Gradle build of the installable Android release APK")
 
     subprocess.run(
         [
@@ -275,6 +275,7 @@ def main() -> int:
             "--stacktrace",
             f"-PstorelimitlessVersionCode={version_code}",
             f"-PstorelimitlessVersionName={version_name}",
+            "clean",
             "assembleRelease",
         ],
         cwd=ANDROID_DIR,

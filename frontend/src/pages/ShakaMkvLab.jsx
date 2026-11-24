@@ -1955,6 +1955,8 @@ export default function ShakaMkvLab() {
             externalAudioActiveRef.current = false;
             audioBufferReadyRef.current = false;
             setExternalAudioActive(false);
+            setAudioConversionLoading(false);
+            setAudioConversionLabel("");
             if (videoRef.current) {
                 videoRef.current.muted = false;
                 videoRef.current.play().catch(() => {});

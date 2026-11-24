@@ -197,7 +197,11 @@ export default function ClipboardPage() {
         setError("");
 
         try {
-            const response = await fetch(API_URL + "/auth/clipboard", {
+            // Clipboard entries can contain up to 10 MiB file payloads. Read
+            // them directly from the current backend tunnel as well, so large
+            // JSON responses do not traverse the stable Vercel API proxy.
+            const clipboardApiUrl = await getDirectUploadApiUrl();
+            const response = await fetch(clipboardApiUrl + "/auth/clipboard", {
                 method: "GET",
                 headers: {Authorization: "Bearer " + token, Accept: "application/json"},
                 cache: "no-store",

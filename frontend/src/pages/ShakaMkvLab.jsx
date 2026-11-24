@@ -1,26 +1,26 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from "react";
+import {useEffect, useRef, useState} from "react";
 import {useNavigate} from "react-router-dom";
 import {API_URL} from "../api.js";
 import {endAuthSession, getToken} from "./dashboard/utils.js";
 
 const SHAKA_VERSION = "5.3.6";
-const SHAKA_EXPERIMENTAL_URL = "https://cdn.jsdelivr.net/npm/shaka-player@" + SHAKA_VERSION + "/dist/shaka-player.experimental.js";
+const SHAKA_URL = "https://cdn.jsdelivr.net/npm/shaka-player@" + SHAKA_VERSION + "/dist/shaka-player.experimental.js";
 let shakaLoadPromise = null;
 
-function loadShakaExperimental() {
-    if (window.shaka && window.shaka.Player) return Promise.resolve(window.shaka);
+function loadShaka() {
+    if (window.shaka?.Player) return Promise.resolve(window.shaka);
     if (shakaLoadPromise) return shakaLoadPromise;
 
     shakaLoadPromise = new Promise((resolve, reject) => {
         const script = document.createElement("script");
-        script.src = SHAKA_EXPERIMENTAL_URL;
+        script.src = SHAKA_URL;
         script.async = true;
         script.crossOrigin = "anonymous";
         script.onload = () => {
-            if (window.shaka && window.shaka.Player) resolve(window.shaka);
-            else reject(new Error("The experimental Shaka bundle loaded without exposing window.shaka."));
+            if (window.shaka?.Player) resolve(window.shaka);
+            else reject(new Error("Shaka loaded but window.shaka.Player was not found."));
         };
-        script.onerror = () => reject(new Error("Could not load the pinned Shaka experimental bundle from jsDelivr."));
+        script.onerror = () => reject(new Error("Could not download the Shaka experimental player bundle."));
         document.head.appendChild(script);
     }).catch((error) => {
         shakaLoadPromise = null;
@@ -30,140 +30,70 @@ function loadShakaExperimental() {
     return shakaLoadPromise;
 }
 
-function detectBrowser() {
+function browserDetails() {
     const ua = navigator.userAgent || "";
-    const platform = navigator.userAgentData && navigator.userAgentData.platform
-        ? navigator.userAgentData.platform
-        : navigator.platform || "Unknown platform";
     let browser = "Unknown browser";
     if (/Edg\//.test(ua)) browser = "Microsoft Edge";
     else if (/Firefox\//.test(ua)) browser = "Firefox";
-    else if (/Chrome\//.test(ua) && !/Chromium\//.test(ua)) browser = "Google Chrome";
-    else if (/Chromium\//.test(ua)) browser = "Chromium";
+    else if (/Chrome\//.test(ua)) browser = "Google Chrome";
     else if (/Safari\//.test(ua)) browser = "Safari";
+    const platform = navigator.userAgentData?.platform || navigator.platform || "Unknown platform";
     return {browser, platform, userAgent: ua};
 }
 
-function parseFrameRate(value) {
-    if (typeof value !== "string") return Number(value) > 0 ? Number(value) : 30;
-    const parts = value.split("/").map(Number);
-    if (parts.length === 2 && Number.isFinite(parts[0]) && parts[1] > 0) return parts[0] / parts[1];
-    return Number(value) > 0 ? Number(value) : 30;
+function cleanLogValue(value) {
+    let text = typeof value === "string" ? value : JSON.stringify(value);
+    if (typeof text !== "string") text = String(value);
+    return text
+        .replace(/https?:\/\/[^\s"'<>]+/gi, "[URL redacted]")
+        .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+        .replace(/(public_token|access_token|refresh_token|authorization)(["']?\s*[:=]\s*["']?)[^,\s}"']+/gi, "$1$2[redacted]");
 }
 
-function hevcCodecCandidate(stream) {
-    const profile = String(stream.profile || "").toLowerCase();
-    const pixelFormat = String(stream.pix_fmt || "").toLowerCase();
-    const isMain10 = profile.includes("main 10") || /10le|10be/.test(pixelFormat);
-    const level = Number(stream.level);
-    const levelIdc = Number.isFinite(level) && level > 0 ? Math.round(level) : 153;
-    const tag = stream.codec_tag_string === "hev1" ? "hev1" : "hvc1";
-    return {
-        codec: isMain10 ? tag + ".2.4.L" + levelIdc + ".B0" : tag + ".1.6.L" + levelIdc + ".B0",
-        description: isMain10 ? "HEVC Main 10 (10-bit)" : "HEVC Main / unknown profile",
-        confidence: stream.profile || stream.pix_fmt ? "candidate derived from ffprobe metadata" : "generic candidate; SPS/VPS not inspected",
-    };
+function trackLabel(track, kind, index) {
+    const resolution = track.width && track.height ? track.width + "x" + track.height : "";
+    const channels = track.channelsCount ? track.channelsCount + " channels" : "";
+    return [
+        track.label || (kind + " track " + (index + 1)),
+        track.language,
+        track.codecs,
+        resolution,
+        channels,
+    ].filter(Boolean).join(" · ");
 }
 
-function audioCodecString(name) {
-    const codecs = {
-        aac: "mp4a.40.2",
-        ac3: "ac-3",
-        eac3: "ec-3",
-        opus: "opus",
-        mp3: "mp3",
-        flac: "flac",
-        vorbis: "vorbis",
-    };
-    return codecs[String(name || "").toLowerCase()] || "";
-}
-
-function createManualStream(id, codecType) {
-    return {
-        id,
-        index: String(id - 1),
-        codec_type: codecType,
-        codec_name: "",
-        profile: "",
-        pix_fmt: "",
-        codec_tag_string: "",
-        level: "",
-        width: "",
-        height: "",
-        avg_frame_rate: "",
-        bit_rate: "",
-        channels: "",
-        sample_rate: "",
-        language: "",
-    };
-}
-
-function describeTrack(track, index) {
-    const resolution = track.width > 0 && track.height > 0 ? track.width + "×" + track.height : "";
-    const channels = track.channelsCount ? track.channelsCount + " ch" : "";
-    return [track.label, track.language, resolution, channels, track.codecs]
-        .filter(Boolean).join(" · ") || "Track " + (index + 1);
-}
-
-function Pill({value}) {
-    const text = String(value || "Not tested");
-    const lower = text.toLowerCase();
-    const color = /fail|unsupported|error|missing/.test(lower)
-        ? "border-red-500/30 bg-red-500/10 text-red-200"
-        : /not present|not tested|not loaded|not checked|unknown/.test(lower)
-            ? "border-amber-500/30 bg-amber-500/10 text-amber-100"
-            : /pass|supported|playing|loaded|present/.test(lower)
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
-                : "border-amber-500/30 bg-amber-500/10 text-amber-100";
-    return <span className={"inline-flex max-w-full items-center rounded-full border px-2 py-1 text-[11px] " + color}>{text}</span>;
-}
-
-const inputClass = "mt-1 h-10 w-full rounded-lg border border-white/10 bg-[#0b100d] px-3 text-sm text-white outline-none focus:border-emerald-500/60 disabled:opacity-40";
-const buttonClass = "inline-flex h-10 items-center justify-center rounded-lg border border-white/10 bg-white/[0.06] px-4 text-sm font-medium text-white transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40";
-const primaryButtonClass = "inline-flex h-10 items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-700 px-4 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-40";
-const panelClass = "rounded-xl border border-white/10 bg-[#111713] p-4";
+const inputClass = "h-11 min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0b100d] px-3 text-sm text-white outline-none placeholder:text-white/30 focus:border-emerald-500/60 disabled:opacity-40";
+const buttonClass = "inline-flex h-11 items-center justify-center rounded-lg border border-white/10 bg-white/[0.07] px-4 text-sm font-medium text-white transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40";
+const primaryButtonClass = "inline-flex h-11 items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-700 px-5 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-40";
 
 export default function ShakaMkvLab() {
     const navigate = useNavigate();
     const videoRef = useRef(null);
     const playerRef = useRef(null);
+    const logAreaRef = useRef(null);
+    const logsRef = useRef([]);
     const metricsTimerRef = useRef(null);
 
     const [fileId, setFileId] = useState("");
-    const [fileName, setFileName] = useState("");
-    const [manualUrl, setManualUrl] = useState("");
     const [loading, setLoading] = useState(false);
-    const [message, setMessage] = useState("Choose a StoreLimitless file ID to begin.");
-    const [error, setError] = useState("");
-    const [rangeStatus, setRangeStatus] = useState("Not tested");
     const [loaded, setLoaded] = useState(false);
-    const [playing, setPlaying] = useState(false);
-    const [hasPlayed, setHasPlayed] = useState(false);
+    const [logs, setLogs] = useState([]);
     const [tracks, setTracks] = useState({audio: [], video: [], text: []});
     const [selectedTracks, setSelectedTracks] = useState({audio: "", video: "", text: ""});
-    const [inspection, setInspection] = useState(null);
-    const [inspectionError, setInspectionError] = useState("");
-    const [manualFileName, setManualFileName] = useState("");
-    const [manualCues, setManualCues] = useState("unknown");
-    const [manualStreams, setManualStreams] = useState([createManualStream(1, "video")]);
-    const nextManualStreamId = useRef(2);
-    const [capabilities, setCapabilities] = useState([]);
-    const [capabilityMessage, setCapabilityMessage] = useState("Enter the file's stream codecs below to query this browser.");
-    const [droppedFrames, setDroppedFrames] = useState(null);
+    const [rangeStatus, setRangeStatus] = useState("Not tested");
     const [decodedFrames, setDecodedFrames] = useState(null);
-    const [seekResult, setSeekResult] = useState("Not tested");
-    const [audioSwitchResult, setAudioSwitchResult] = useState("Not tested");
-    const [videoSwitchResult, setVideoSwitchResult] = useState("Not tested");
-    const [textSubtitleResult, setTextSubtitleResult] = useState("Not tested");
-    const [audioSyncResult, setAudioSyncResult] = useState("Not tested");
-    const [pgsResult, setPgsResult] = useState("Expected unsupported by documented MKV subtitle list");
-    const [results, setResults] = useState([]);
+    const [droppedFrames, setDroppedFrames] = useState(null);
+    const [playing, setPlaying] = useState(false);
 
-    const browser = useMemo(() => detectBrowser(), []);
+    const appendLog = (level, message, details) => {
+        const timestamp = new Date().toISOString();
+        const extra = details === undefined ? "" : " | " + cleanLogValue(details);
+        const line = "[" + timestamp + "] [" + level + "] " + cleanLogValue(message) + extra;
+        logsRef.current = [...logsRef.current, line].slice(-600);
+        setLogs(logsRef.current);
+    };
 
-    const refreshTracks = useCallback(() => {
-        const player = playerRef.current;
-        if (!player) return;
+    const refreshTracks = (player, announce) => {
         const audio = player.getAudioTracks ? player.getAudioTracks() : [];
         const video = player.getVideoTracks ? player.getVideoTracks() : [];
         const text = player.getTextTracks ? player.getTextTracks() : [];
@@ -173,701 +103,502 @@ export default function ShakaMkvLab() {
             video: String((video.find((track) => track.active) || {}).id || ""),
             text: String((text.find((track) => track.active) || {}).id || ""),
         });
-    }, []);
 
-    useEffect(() => {
-        return () => {
-            if (metricsTimerRef.current) window.clearInterval(metricsTimerRef.current);
-            const player = playerRef.current;
-            playerRef.current = null;
-            if (player) void player.destroy();
-        };
-    }, []);
-
-    const checkByteRanges = useCallback(async (url) => {
-        try {
-            const response = await fetch(url, {
-                method: "GET",
-                headers: {Range: "bytes=0-1"},
-                cache: "no-store",
-                credentials: "omit",
+        if (announce) {
+            appendLog("INFO", "Tracks reported by Shaka", {
+                audio: audio.length,
+                video: video.length,
+                subtitles: text.length,
             });
-            const contentRange = response.headers.get("content-range") || "";
-            await response.body?.cancel();
-            const passed = response.status === 206 && /^bytes 0-1\/\d+$/i.test(contentRange);
-            const result = passed
-                ? "Pass · HTTP 206 · " + contentRange
-                : "Fail · HTTP " + response.status + " · Content-Range " + (contentRange || "not exposed");
-            setRangeStatus(result);
-            return result;
-        } catch (rangeError) {
-            const result = "Could not verify · " + (rangeError.message || "CORS or network error");
-            setRangeStatus(result);
-            return result;
-        }
-    }, []);
+            [...video.map((track, index) => ({track, kind: "video", index})),
+                ...audio.map((track, index) => ({track, kind: "audio", index})),
+                ...text.map((track, index) => ({track, kind: "subtitle", index}))].forEach((item) => {
+                const track = item.track;
+                appendLog("TRACK", item.kind + " #" + (track.id ?? item.index), {
+                    label: track.label || "",
+                    language: track.language || "",
+                    codecs: track.codecs || "",
+                    mimeType: track.mimeType || "",
+                    width: track.width || null,
+                    height: track.height || null,
+                    channels: track.channelsCount || null,
+                    active: Boolean(track.active),
+                    roles: track.roles || [],
+                });
+            });
 
-    const runCapabilities = useCallback(async (report) => {
-        if (!report) {
-            setCapabilityMessage("Load an ffprobe inspection JSON first.");
-            return;
-        }
-        if (!navigator.mediaCapabilities || !navigator.mediaCapabilities.decodingInfo) {
-            setCapabilityMessage("navigator.mediaCapabilities.decodingInfo() is unavailable in this browser.");
-            setCapabilities([]);
-            return;
+            if (!audio.length) appendLog("WARN", "Shaka did not expose an audio track for this file.");
+            if (!video.length) appendLog("ERROR", "Shaka did not expose a video track for this file.");
+            if (!text.length) appendLog("WARN", "Shaka exposed no text subtitle tracks. Bitmap PGS subtitles may not be supported by this MKV parser; this does not prove the file contains no subtitles.");
         }
 
-        const tests = [];
-        (report.ffprobe.streams || []).forEach((stream) => {
-            if (stream.codec_type === "video") {
-                const name = String(stream.codec_name || "").toLowerCase();
-                let codec = "";
-                let description = name;
-                if (name === "hevc") {
-                    const candidate = hevcCodecCandidate(stream);
-                    codec = candidate.codec;
-                    description = candidate.description + " · " + candidate.confidence;
-                } else if (name === "h264") {
-                    codec = /^avc1/i.test(stream.codec_tag_string || "") ? stream.codec_tag_string : "avc1.640028";
-                    description = "H.264 video";
-                } else if (name === "av1") {
-                    codec = "av01.0.08M.08";
-                } else if (name === "vp9") {
-                    codec = "vp09.00.40.08";
-                } else if (name === "vp8") {
-                    codec = "vp8";
-                }
-                if (!codec) return;
-                tests.push({
-                    kind: "video",
-                    index: stream.index,
-                    description,
-                    contentType: "video/mp4; codecs=\"" + codec + "\"",
-                    config: {
-                        width: Number(stream.width) || 1920,
-                        height: Number(stream.height) || 1080,
-                        bitrate: Number(stream.bit_rate) || 8000000,
-                        framerate: parseFrameRate(stream.avg_frame_rate || stream.r_frame_rate),
-                    },
-                });
-            } else if (stream.codec_type === "audio") {
-                const codec = audioCodecString(stream.codec_name);
-                if (!codec) return;
-                const channels = Number(stream.channels) || 2;
-                tests.push({
-                    kind: "audio",
-                    index: stream.index,
-                    description: String(stream.codec_name || "audio").toUpperCase() + " audio",
-                    contentType: "audio/mp4; codecs=\"" + codec + "\"",
-                    config: {
-                        channels: String(channels),
-                        bitrate: Number(stream.bit_rate) || (channels >= 6 ? 640000 : 192000),
-                        samplerate: Number(stream.sample_rate) || 48000,
-                    },
-                });
-            }
+        return {audio, video, text};
+    };
+
+    const checkByteRanges = async (streamUrl) => {
+        appendLog("INFO", "Checking HTTP byte-range support.");
+        const response = await fetch(streamUrl, {
+            method: "GET",
+            headers: {Range: "bytes=0-1"},
+            cache: "no-store",
+            credentials: "omit",
         });
+        const contentRange = response.headers.get("content-range") || "";
+        const contentLength = response.headers.get("content-length") || "";
+        await response.body?.cancel().catch(() => {});
 
-        setCapabilityMessage("Querying " + tests.length + " stream codec configurations for MSE playback…");
-        const queried = [];
-        for (const test of tests) {
+        if (response.status === 206 && /^bytes 0-1\/\d+$/i.test(contentRange)) {
+            setRangeStatus("Pass · HTTP 206");
+            appendLog("SUCCESS", "Byte-range request passed.", {status: response.status, contentRange, contentLength});
+            return;
+        }
+
+        setRangeStatus("Failed · HTTP " + response.status);
+        appendLog(response.ok ? "WARN" : "ERROR", "Byte-range response was not the expected HTTP 206.", {
+            status: response.status,
+            contentRange: contentRange || "missing",
+            contentLength: contentLength || "not provided",
+        });
+        if (!response.ok) throw new Error("The stream endpoint returned HTTP " + response.status + " to the byte-range request.");
+    };
+
+    const runMediaCapabilities = async (discovered) => {
+        if (!navigator.mediaCapabilities?.decodingInfo) {
+            appendLog("WARN", "MediaCapabilities API is unavailable in this browser.");
+            return;
+        }
+
+        const candidates = [
+            ...discovered.video.map((track, index) => ({kind: "video", index, track})),
+            ...discovered.audio.map((track, index) => ({kind: "audio", index, track})),
+        ];
+
+        if (!candidates.length) {
+            appendLog("WARN", "No audio/video tracks were available for MediaCapabilities checks.");
+            return;
+        }
+
+        appendLog("INFO", "Checking browser codec capability estimates.", {streams: candidates.length});
+        for (const candidate of candidates) {
+            const track = candidate.track;
+            const mimeType = track.mimeType || (candidate.kind === "video" ? "video/mp4" : "audio/mp4");
+            const codecs = track.codecs || "";
+            if (!codecs) {
+                appendLog("WARN", candidate.kind + " track has no codec string; MediaCapabilities check skipped.", {
+                    trackId: track.id,
+                    mimeType,
+                });
+                continue;
+            }
+
+            const contentType = mimeType.includes("codecs=")
+                ? mimeType
+                : mimeType + '; codecs="' + codecs + '"';
+            const config = {contentType};
+            if (candidate.kind === "video") {
+                config.width = Number(track.width) || 1920;
+                config.height = Number(track.height) || 1080;
+                config.bitrate = Number(track.bandwidth) || 8000000;
+                config.framerate = Number(track.frameRate) || 30;
+            } else {
+                config.channels = String(track.channelsCount || 2);
+                config.bitrate = Number(track.bandwidth) || 192000;
+                config.samplerate = Number(track.audioSamplingRate) || 48000;
+            }
+
             try {
                 const result = await navigator.mediaCapabilities.decodingInfo({
                     type: "media-source",
-                    [test.kind]: {
-                        contentType: test.contentType,
-                        ...test.config,
-                    },
+                    [candidate.kind]: config,
                 });
-                queried.push({
-                    ...test,
+                appendLog(result.supported ? "SUCCESS" : "WARN", candidate.kind + " codec capability estimate.", {
+                    trackId: track.id,
+                    contentType,
                     supported: Boolean(result.supported),
                     smooth: Boolean(result.smooth),
                     powerEfficient: Boolean(result.powerEfficient),
-                    error: "",
                 });
-            } catch (queryError) {
-                queried.push({
-                    ...test,
-                    supported: false,
-                    smooth: false,
-                    powerEfficient: false,
-                    error: queryError.message || String(queryError),
+            } catch (error) {
+                appendLog("WARN", candidate.kind + " MediaCapabilities query failed.", {
+                    trackId: track.id,
+                    contentType,
+                    error: error.message || String(error),
                 });
             }
         }
-        setCapabilities(queried);
-        setCapabilityMessage(queried.length
-            ? "These are MediaSource codec capability estimates, not proof that Shaka can demux or play this MKV. HEVC strings are candidates derived from ffprobe metadata."
-            : "No supported audio/video codec strings could be mapped from this ffprobe report.");
-    }, []);
-
-    const updateManualStream = (id, field, value) => {
-        setManualStreams((current) => current.map((stream) => (
-            stream.id === id ? {...stream, [field]: value} : stream
-        )));
-    };
-
-    const addManualStream = (codecType) => {
-        const id = nextManualStreamId.current++;
-        setManualStreams((current) => [...current, createManualStream(id, codecType)]);
-    };
-
-    const removeManualStream = (id) => {
-        setManualStreams((current) => current.filter((stream) => stream.id !== id));
-    };
-
-    const applyManualInspection = async () => {
-        try {
-            const streams = manualStreams
-                .filter((stream) => stream.codec_name.trim())
-                .map((stream, position) => {
-                    const result = {
-                        index: Number.isFinite(Number(stream.index)) ? Number(stream.index) : position,
-                        codec_type: stream.codec_type,
-                        codec_name: stream.codec_name.trim().toLowerCase(),
-                    };
-                    ["profile", "pix_fmt", "codec_tag_string", "avg_frame_rate", "level"].forEach((field) => {
-                        if (stream[field].trim()) result[field] = stream[field].trim();
-                    });
-                    ["width", "height", "bit_rate", "channels", "sample_rate"].forEach((field) => {
-                        if (stream[field].trim() && Number.isFinite(Number(stream[field]))) {
-                            result[field] = Number(stream[field]);
-                        }
-                    });
-                    if (stream.language.trim()) result.tags = {language: stream.language.trim()};
-                    return result;
-                });
-
-            if (!streams.length) {
-                throw new Error("Enter at least one video, audio or subtitle codec before applying the file details.");
-            }
-
-            const normalized = {
-                fileName: manualFileName.trim() || "Manually described MKV",
-                fileSize: null,
-                cuesPresent: manualCues === "present" ? true : manualCues === "missing" ? false : null,
-                cuesEvidence: manualCues === "present"
-                    ? "Manually reported as present by the tester."
-                    : manualCues === "missing" ? "Manually reported as missing by the tester." : "",
-                cuesTool: "Manual browser entry",
-                cuesError: "",
-                ffprobeError: "",
-                ffprobe: {streams},
-            };
-
-            setInspection(normalized);
-            setInspectionError("");
-            setPgsResult(streams.some((stream) => stream.codec_name === "hdmv_pgs_subtitle")
-                ? "Expected unsupported by documented MKV subtitle list"
-                : "Not present in this file");
-            await runCapabilities(normalized);
-        } catch (manualError) {
-            setInspectionError(manualError.message || String(manualError));
-            setCapabilities([]);
-        }
-    };
-
-    const requestPrivateStream = useCallback(async () => {
-        const token = getToken();
-        if (!token) throw new Error("Your StoreLimitless login has expired. Sign in again.");
-        if (!/^\d+$/.test(fileId.trim())) throw new Error("Enter a numeric StoreLimitless file ID.");
-        const response = await fetch(API_URL + "/auth/file/" + encodeURIComponent(fileId.trim()) + "/private-stream-link", {
-            method: "POST",
-            headers: {Authorization: "Bearer " + token},
-            cache: "no-store",
-        });
-        const data = await response.json().catch(() => ({}));
-        if (response.status === 401) {
-            endAuthSession(token);
-            throw new Error("Your StoreLimitless login expired. Sign in again.");
-        }
-        if (!response.ok) throw new Error(data.detail || "Could not prepare the private stream (HTTP " + response.status + ").");
-        if (!data.public_token) throw new Error("The API did not return a private stream token.");
-        return API_URL + "/public/stream/" + encodeURIComponent(data.public_token);
-    }, [fileId]);
-
-    const startPlayback = async () => {
-        setLoading(true);
-        setError("");
-        setLoaded(false);
-        setPlaying(false);
-        setHasPlayed(false);
-        setTracks({audio: [], video: [], text: []});
-        setSelectedTracks({audio: "", video: "", text: ""});
-        setDroppedFrames(null);
-        setDecodedFrames(null);
-        setSeekResult("Not tested");
-        setAudioSwitchResult("Not tested");
-        setVideoSwitchResult("Not tested");
-        setTextSubtitleResult("Not tested");
-        setAudioSyncResult("Not tested");
-        setMessage("Preparing a private byte-range stream…");
-
-        try {
-            const url = manualUrl.trim() || await requestPrivateStream();
-            if (!/^https?:\/\//i.test(url)) throw new Error("The stream URL must use HTTP or HTTPS.");
-            setMessage("Checking the server's byte-range response…");
-            await checkByteRanges(url);
-            setMessage("Loading Shaka Player " + SHAKA_VERSION + " experimental build…");
-            const shaka = await loadShakaExperimental();
-            shaka.polyfill.installAll();
-
-            if (!videoRef.current) throw new Error("The test video element is not ready.");
-            if (metricsTimerRef.current) window.clearInterval(metricsTimerRef.current);
-            if (playerRef.current) {
-                const previous = playerRef.current;
-                playerRef.current = null;
-                await previous.destroy();
-            }
-
-            const player = new shaka.Player();
-            playerRef.current = player;
-            await player.attach(videoRef.current);
-            player.addEventListener("error", (event) => {
-                const detail = event.detail || {};
-                const description = "Shaka error " + (detail.code || "unknown")
-                    + " · category " + (detail.category || "unknown")
-                    + " · " + (detail.message || "Playback error");
-                setError(description);
-                setMessage("Playback error");
-            });
-            player.addEventListener("trackschanged", refreshTracks);
-            player.addEventListener("variantchanged", refreshTracks);
-            player.addEventListener("adaptation", refreshTracks);
-
-            setMessage("Opening the MKV stream…");
-            await player.load(url);
-            refreshTracks();
-            setLoaded(true);
-            setMessage("Stream loaded. Press Play, then manually verify track switching and synchronization.");
-
-            metricsTimerRef.current = window.setInterval(() => {
-                const element = videoRef.current;
-                const currentPlayer = playerRef.current;
-                if (!element || !currentPlayer) return;
-                const quality = element.getVideoPlaybackQuality ? element.getVideoPlaybackQuality() : null;
-                const stats = currentPlayer.getStats ? currentPlayer.getStats() : {};
-                const dropped = quality && Number.isFinite(quality.droppedVideoFrames)
-                    ? quality.droppedVideoFrames
-                    : Number.isFinite(stats.droppedFrames) ? stats.droppedFrames : null;
-                const decoded = quality && Number.isFinite(quality.totalVideoFrames)
-                    ? quality.totalVideoFrames
-                    : Number.isFinite(stats.decodedFrames) ? stats.decodedFrames : null;
-                setDroppedFrames(dropped);
-                setDecodedFrames(decoded);
-                setPlaying(!element.paused && !element.ended);
-            }, 1000);
-        } catch (playbackError) {
-            setError(playbackError.message || String(playbackError));
-            setMessage("Could not load this file.");
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const selectTrack = (type, value) => {
-        const player = playerRef.current;
-        if (!player) return;
-        const collection = type === "audio" ? player.getAudioTracks()
-            : type === "video" ? player.getVideoTracks()
-                : player.getTextTracks();
-        const track = collection.find((item) => String(item.id) === String(value));
-        if (!track) return;
-        try {
-            if (type === "audio") {
-                player.selectAudioTrack(track, 3);
-            } else if (type === "video") {
-                player.selectVideoTrack(track, true, 3);
-            } else {
-                player.selectTextTrack(track);
-            }
-            setSelectedTracks((current) => ({...current, [type]: String(track.id)}));
-            if (type === "audio") setAudioSwitchResult("Requested · verify by listening");
-            if (type === "video") setVideoSwitchResult("Requested · verify the picture");
-            if (type === "text") setTextSubtitleResult("Selected · verify subtitle rendering");
-        } catch (selectionError) {
-            setError("Could not select " + type + " track: " + (selectionError.message || String(selectionError)));
-        }
+        appendLog("INFO", "MediaCapabilities results are estimates. They do not prove that the MKV demuxer or actual playback will work.");
     };
 
     const runSeekTest = async () => {
         const video = videoRef.current;
         if (!video || !Number.isFinite(video.duration) || video.duration < 4) {
-            setSeekResult("Cannot test · duration unavailable or too short");
+            appendLog("WARN", "Automatic seek test skipped because the browser did not expose a usable duration.");
             return;
         }
-        const target = Math.min(video.duration - 2, Math.max(2, video.duration * 0.65));
-        setSeekResult("Testing…");
+
+        const originalTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+        const target = Math.max(1, Math.min(video.duration - 1, video.duration * 0.6));
+        appendLog("INFO", "Attempting automatic seek test.", {
+            durationSeconds: Math.round(video.duration),
+            targetSeconds: Math.round(target),
+        });
+
         try {
             const seeked = new Promise((resolve) => {
-                const timer = window.setTimeout(() => resolve(false), 10000);
-                const finish = () => {
+                let settled = false;
+                const finish = (value) => {
+                    if (settled) return;
+                    settled = true;
                     window.clearTimeout(timer);
-                    resolve(true);
+                    resolve(value);
                 };
-                video.addEventListener("seeked", finish, {once: true});
+                const timer = window.setTimeout(() => finish(false), 10000);
+                video.addEventListener("seeked", () => finish(true), {once: true});
             });
+
             video.currentTime = target;
-            const passed = await seeked && Math.abs(video.currentTime - target) < 1.5;
-            setSeekResult(passed ? "Pass · landed at " + video.currentTime.toFixed(1) + "s" : "Fail · seek did not reach the target");
-        } catch (seekError) {
-            setSeekResult("Fail · " + (seekError.message || String(seekError)));
+            const passed = await seeked && Math.abs(video.currentTime - target) < 2;
+            if (passed) {
+                appendLog("SUCCESS", "Automatic seek test passed.", {landedAtSeconds: Number(video.currentTime.toFixed(2))});
+                video.currentTime = originalTime;
+            } else {
+                appendLog("ERROR", "Automatic seek test failed or timed out.", {
+                    requestedSeconds: Number(target.toFixed(2)),
+                    actualSeconds: Number(video.currentTime.toFixed(2)),
+                });
+            }
+        } catch (error) {
+            appendLog("ERROR", "Automatic seek test threw an error.", error.message || String(error));
         }
     };
 
-    const setManualResult = (setter, value) => setter(value);
+    const runTest = async () => {
+        const id = fileId.trim();
+        logsRef.current = [];
+        setLogs([]);
+        setLoading(true);
+        setLoaded(false);
+        setPlaying(false);
+        setTracks({audio: [], video: [], text: []});
+        setSelectedTracks({audio: "", video: "", text: ""});
+        setRangeStatus("Checking…");
+        setDecodedFrames(null);
+        setDroppedFrames(null);
 
-    const createResult = () => {
-        const player = playerRef.current;
-        const video = videoRef.current;
-        const pgsStreams = inspection ? inspection.ffprobe.streams.filter((stream) => stream.codec_name === "hdmv_pgs_subtitle") : [];
-        const audioTracks = player && player.getAudioTracks ? player.getAudioTracks() : [];
-        const videoTracks = player && player.getVideoTracks ? player.getVideoTracks() : [];
-        const textTracks = player && player.getTextTracks ? player.getTextTracks() : [];
-        return {
-            recordedAt: new Date().toISOString(),
-            browser,
-            file: {
-                id: fileId || null,
-                name: fileName || (inspection && inspection.fileName) || "Unknown file",
-                size: inspection && inspection.fileSize,
-                cuesPresent: inspection ? inspection.cuesPresent : null,
-                cuesEvidence: inspection ? inspection.cuesEvidence : "",
-                cuesTool: inspection ? inspection.cuesTool : "",
-                cuesError: inspection ? inspection.cuesError : "",
-                ffprobeStreams: inspection ? inspection.ffprobe.streams.map((stream) => ({
-                    index: stream.index,
-                    codecType: stream.codec_type,
-                    codec: stream.codec_name,
-                    profile: stream.profile,
-                    pixelFormat: stream.pix_fmt,
-                    width: stream.width,
-                    height: stream.height,
-                    channels: stream.channels,
-                    sampleRate: stream.sample_rate,
-                    frameRate: stream.avg_frame_rate,
-                })) : [],
-            },
-            playback: {
-                loaded,
-                playedAtLeastOnce: hasPlayed,
-                playing: Boolean(video && !video.paused && !video.ended),
-                rangeStatus,
-                seekResult,
-                audioSwitchResult,
-                videoSwitchResult,
-                audioSyncResult,
-                textSubtitleResult,
-                pgsStreams: pgsStreams.length,
-                pgsResult,
-                audioTrackCount: audioTracks.length,
-                videoTrackCount: videoTracks.length,
-                textTrackCount: textTracks.length,
-                droppedFrames,
-                decodedFrames,
-            },
-            mediaCapabilities: capabilities.map((item) => ({
-                kind: item.kind,
-                streamIndex: item.index,
-                codec: item.description,
-                contentType: item.contentType,
-                supported: item.supported,
-                smooth: item.smooth,
-                powerEfficient: item.powerEfficient,
-                error: item.error,
-            })),
-        };
-    };
-
-    const saveCurrentResult = () => setResults((current) => [...current, createResult()]);
-
-    const exportResults = () => {
-        const report = {
-            prototype: "StoreLimitless Shaka experimental MKV lab",
+        appendLog("INFO", "StoreLimitless Shaka MKV test started.", {
+            fileId: id,
+            browser: browserDetails(),
             shakaVersion: SHAKA_VERSION,
-            browser,
-            decisionGate: "Do not integrate into production until HEVC, AC-3, track switching, seeking, sync and frame-drop checks pass in target browsers.",
-            results,
-            current: createResult(),
-        };
-        const blob = new Blob([JSON.stringify(report, null, 2)], {type: "application/json"});
-        const objectUrl = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        anchor.href = objectUrl;
-        anchor.download = "storelimitless-shaka-mkv-report.json";
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-        URL.revokeObjectURL(objectUrl);
+        });
+
+        if (!/^\d+$/.test(id)) {
+            appendLog("ERROR", "Enter a numeric StoreLimitless file ID.");
+            setLoading(false);
+            return;
+        }
+
+        try {
+            if (metricsTimerRef.current) {
+                window.clearInterval(metricsTimerRef.current);
+                metricsTimerRef.current = null;
+            }
+            if (playerRef.current) {
+                const oldPlayer = playerRef.current;
+                playerRef.current = null;
+                await oldPlayer.destroy();
+                appendLog("INFO", "Previous Shaka player instance was released.");
+            }
+            if (videoRef.current) {
+                videoRef.current.pause();
+                videoRef.current.removeAttribute("src");
+                videoRef.current.load();
+            }
+
+            const token = getToken();
+            if (!token) throw new Error("Your StoreLimitless login has expired. Sign in again.");
+
+            appendLog("INFO", "Requesting an authenticated private stream link for file " + id + ".");
+            const linkResponse = await fetch(API_URL + "/auth/file/" + encodeURIComponent(id) + "/private-stream-link", {
+                method: "POST",
+                headers: {Authorization: "Bearer " + token},
+                cache: "no-store",
+            });
+            const linkData = await linkResponse.json().catch(() => ({}));
+
+            if (linkResponse.status === 401) {
+                endAuthSession(token);
+                throw new Error("StoreLimitless returned HTTP 401. Sign in again.");
+            }
+            if (!linkResponse.ok) {
+                throw new Error(linkData.detail || "Could not prepare the private stream (HTTP " + linkResponse.status + ").");
+            }
+            if (!linkData.public_token) throw new Error("The API response did not contain a private stream token.");
+
+            appendLog("SUCCESS", "Private stream link created. The signed token is intentionally hidden from logs.");
+            const streamUrl = API_URL + "/public/stream/" + encodeURIComponent(linkData.public_token);
+
+            await checkByteRanges(streamUrl);
+
+            appendLog("INFO", "Loading Shaka Player " + SHAKA_VERSION + " experimental MKV build.");
+            const shaka = await loadShaka();
+            shaka.polyfill.installAll();
+            appendLog("SUCCESS", "Shaka experimental bundle loaded.");
+
+            if (!videoRef.current) throw new Error("The test video element is not mounted.");
+            const player = new shaka.Player();
+            playerRef.current = player;
+            await player.attach(videoRef.current);
+            appendLog("SUCCESS", "Shaka attached to the browser video element.");
+
+            player.addEventListener("error", (event) => {
+                const detail = event.detail || {};
+                appendLog("ERROR", "Shaka emitted a playback error.", {
+                    code: detail.code ?? null,
+                    category: detail.category ?? null,
+                    severity: detail.severity ?? null,
+                    message: detail.message || "",
+                    data: detail.data || [],
+                });
+            });
+            player.addEventListener("trackschanged", () => refreshTracks(player, true));
+            player.addEventListener("variantchanged", () => refreshTracks(player, false));
+            player.addEventListener("adaptation", () => refreshTracks(player, false));
+            player.addEventListener("loading", () => appendLog("INFO", "Shaka started loading the MKV stream."));
+            player.addEventListener("streaming", () => appendLog("INFO", "Shaka entered streaming state."));
+
+            appendLog("INFO", "Calling Shaka load() for the MKV stream. The signed URL is not logged.");
+            await player.load(streamUrl);
+            setLoaded(true);
+            appendLog("SUCCESS", "Shaka load() completed successfully.", {
+                durationSeconds: Number.isFinite(videoRef.current.duration) ? Math.round(videoRef.current.duration) : null,
+                readyState: videoRef.current.readyState,
+            });
+
+            const discovered = refreshTracks(player, true);
+            await runMediaCapabilities(discovered);
+            await runSeekTest();
+
+            appendLog("INFO", "Automatic checks completed. Press Play in the player to verify audible sound; the browser cannot confirm what comes out of your speakers.");
+            appendLog("INFO", "Check audio and subtitle selectors below. Subtitle tracks not exposed by Shaka cannot be selected here; PGS bitmap subtitles may be absent from the MKV parser.");
+            metricsTimerRef.current = window.setInterval(() => {
+                const video = videoRef.current;
+                const currentPlayer = playerRef.current;
+                if (!video || !currentPlayer) return;
+                const quality = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
+                const stats = currentPlayer.getStats ? currentPlayer.getStats() : {};
+                const decoded = quality && Number.isFinite(quality.totalVideoFrames)
+                    ? quality.totalVideoFrames
+                    : Number.isFinite(stats.decodedFrames) ? stats.decodedFrames : null;
+                const dropped = quality && Number.isFinite(quality.droppedVideoFrames)
+                    ? quality.droppedVideoFrames
+                    : Number.isFinite(stats.droppedFrames) ? stats.droppedFrames : null;
+                setDecodedFrames(decoded);
+                setDroppedFrames(dropped);
+            }, 2000);
+        } catch (error) {
+            appendLog("ERROR", "Test stopped because a step failed.", error.message || String(error));
+            setRangeStatus((current) => current === "Checking…" ? "Not completed" : current);
+        } finally {
+            setLoading(false);
+        }
     };
 
-    const streams = inspection ? inspection.ffprobe.streams : [];
-    const pgsPresent = streams.some((stream) => stream.codec_name === "hdmv_pgs_subtitle");
+    const selectTrack = (kind, value) => {
+        const player = playerRef.current;
+        if (!player) return;
+        const collection = kind === "audio" ? player.getAudioTracks()
+            : kind === "video" ? player.getVideoTracks()
+                : player.getTextTracks();
 
-    return <main className="min-h-screen bg-[#090d0a] px-4 py-5 text-white sm:px-6 lg:px-8">
-        <div className="mx-auto flex max-w-6xl flex-col gap-5">
+        try {
+            if (kind === "text" && !value) {
+                player.selectTextTrack(null);
+                setSelectedTracks((current) => ({...current, text: ""}));
+                appendLog("SUCCESS", "Subtitles turned off.");
+                return;
+            }
+
+            const track = collection.find((item) => String(item.id) === String(value));
+            if (!track) throw new Error("The selected track ID is no longer available.");
+
+            if (kind === "audio") player.selectAudioTrack(track, 3);
+            else if (kind === "video") player.selectVideoTrack(track, true, 3);
+            else {
+                player.selectTextTrack(track);
+                player.setTextTrackVisibility?.(true);
+            }
+
+            setSelectedTracks((current) => ({...current, [kind]: String(track.id)}));
+            appendLog("SUCCESS", "Requested " + kind + " track selection.", {
+                trackId: track.id,
+                language: track.language || "",
+                codecs: track.codecs || "",
+                label: track.label || "",
+            });
+        } catch (error) {
+            appendLog("ERROR", "Could not select " + kind + " track.", error.message || String(error));
+        }
+    };
+
+    const copyLogs = async () => {
+        const text = logsRef.current.join("\n");
+        if (!text) return;
+        try {
+            await navigator.clipboard.writeText(text);
+            appendLog("SUCCESS", "Logs copied to clipboard.");
+        } catch {
+            if (logAreaRef.current) {
+                logAreaRef.current.focus();
+                logAreaRef.current.select();
+                const copied = document.execCommand("copy");
+                appendLog(copied ? "SUCCESS" : "WARN", copied
+                    ? "Logs copied to clipboard using the compatibility fallback."
+                    : "Clipboard access was blocked. Select the log text and copy it manually.");
+            }
+        }
+    };
+
+    const clearLogs = () => {
+        logsRef.current = [];
+        setLogs([]);
+    };
+
+    useEffect(() => () => {
+        if (metricsTimerRef.current) window.clearInterval(metricsTimerRef.current);
+        const player = playerRef.current;
+        playerRef.current = null;
+        if (player) void player.destroy();
+    }, []);
+
+    const onVideoPlaying = () => {
+        setPlaying(true);
+        appendLog("SUCCESS", "Video playback started.", {
+            currentTimeSeconds: Number((videoRef.current?.currentTime || 0).toFixed(2)),
+            muted: Boolean(videoRef.current?.muted),
+            volume: videoRef.current?.volume ?? null,
+        });
+    };
+
+    const onVideoPause = () => {
+        setPlaying(false);
+        appendLog("INFO", "Video playback paused.");
+    };
+
+    const onVideoError = () => {
+        const mediaError = videoRef.current?.error;
+        appendLog("ERROR", "Browser media element reported an error.", {
+            code: mediaError?.code ?? null,
+            message: mediaError?.message || "No browser media error message was provided.",
+        });
+    };
+
+    const onVideoWaiting = () => appendLog("WARN", "Browser video element is waiting for media data.");
+    const onVideoCanPlay = () => appendLog("SUCCESS", "Browser video element reports canplay.");
+
+    return <main className="min-h-screen bg-[#090d0a] px-4 py-5 text-white sm:px-6">
+        <div className="mx-auto flex max-w-5xl flex-col gap-4">
             <header className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <div className="flex items-center gap-2 text-[11px] tracking-wide text-emerald-300">
                         <span className="h-2 w-2 rounded-full bg-emerald-400"/>
-                        ISOLATED EXPERIMENT · PRODUCTION PLAYER UNCHANGED
+                        ISOLATED TEST · PRODUCTION PLAYER UNCHANGED
                     </div>
-                    <h1 className="mt-2 text-2xl font-semibold tracking-tight">Shaka MKV compatibility lab</h1>
-                    <p className="mt-1 text-sm text-white/55">Test actual StoreLimitless byte-range streams in this browser.</p>
+                    <h1 className="mt-2 text-2xl font-semibold tracking-tight">MKV playback test</h1>
+                    <p className="mt-1 text-sm text-white/55">Enter a file ID. The page runs the checks and records the results.</p>
                 </div>
                 <button type="button" className={buttonClass} onClick={() => navigate("/home")}>Back to files</button>
             </header>
 
-            <section className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.06] p-4 text-sm leading-6 text-emerald-100/90">
-                <strong>Sandbox only.</strong> This page loads the pinned Shaka {SHAKA_VERSION} experimental build. It does not replace the website player, alter ViewFile.jsx, touch Android Media3, or modify backend streaming. MKV requires a Cues index, HTTP byte ranges, MSE, and browser support for the selected codecs.
-            </section>
-
-            <section className="grid gap-4 rounded-xl border border-white/10 bg-[#111713] p-4 md:grid-cols-2">
-                <div className="space-y-3">
-                    <h2 className="font-semibold">1. Load a real StoreLimitless file</h2>
-                    <label className="block text-xs text-white/65">Numeric file ID (private authenticated stream)
-                        <input className={inputClass} value={fileId} onChange={(event) => setFileId(event.target.value)} placeholder="StoreLimitless file ID"/>
-                    </label>
-                    <label className="block text-xs text-white/65">Display name (optional)
-                        <input className={inputClass} value={fileName} onChange={(event) => setFileName(event.target.value)} placeholder="10-bit HEVC / AC-3 sample"/>
-                    </label>
-                    <div className="text-center text-[11px] text-white/35">OR</div>
-                    <label className="block text-xs text-white/65">Existing signed stream URL (kept in memory only)
-                        <input className={inputClass} value={manualUrl} onChange={(event) => setManualUrl(event.target.value)} placeholder="https://…/public/stream/…"/>
-                    </label>
-                    <button type="button" className={primaryButtonClass} disabled={loading || (!fileId.trim() && !manualUrl.trim())} onClick={() => void startPlayback()}>
-                        {loading ? "Loading…" : "Prepare and load MKV"}
-                    </button>
-                    <p className="text-[11px] leading-5 text-white/40">Signed URLs are never included in exported reports or written to local storage.</p>
-                </div>
-                <div className="space-y-3">
-                    <h2 className="font-semibold">2. Enter the file details manually</h2>
-                    <label className="block text-xs text-white/65">File name
-                        <input className={inputClass} value={manualFileName} onChange={(event) => setManualFileName(event.target.value)} placeholder="Movie name / sample label"/>
-                    </label>
-                    <label className="block text-xs text-white/65">MKV Cues index
-                        <select className={inputClass} value={manualCues} onChange={(event) => setManualCues(event.target.value)}>
-                            <option value="unknown">Not checked</option>
-                            <option value="present">Present</option>
-                            <option value="missing">Missing</option>
-                        </select>
-                    </label>
-                    <div className="space-y-2">
-                        {manualStreams.map((stream, index) => (
-                            <div key={stream.id} className="rounded-lg border border-white/10 bg-black/20 p-3">
-                                <div className="mb-2 flex items-center justify-between gap-2">
-                                    <span className="text-xs font-semibold text-white">Stream {index + 1}</span>
-                                    <button type="button" className="text-[11px] text-red-300 hover:text-red-200" onClick={() => removeManualStream(stream.id)}>Remove</button>
-                                </div>
-                                <div className="grid grid-cols-2 gap-2">
-                                    <label className="text-[11px] text-white/55">Type
-                                        <select className={inputClass} value={stream.codec_type} onChange={(event) => updateManualStream(stream.id, "codec_type", event.target.value)}>
-                                            <option value="video">Video</option>
-                                            <option value="audio">Audio</option>
-                                            <option value="subtitle">Subtitle</option>
-                                        </select>
-                                    </label>
-                                    <label className="text-[11px] text-white/55">Stream index
-                                        <input className={inputClass} value={stream.index} onChange={(event) => updateManualStream(stream.id, "index", event.target.value)} placeholder="0"/>
-                                    </label>
-                                    <label className="col-span-2 text-[11px] text-white/55">Codec name
-                                        <input className={inputClass} value={stream.codec_name} onChange={(event) => updateManualStream(stream.id, "codec_name", event.target.value)} placeholder="hevc, ac3, aac, hdmv_pgs_subtitle…"/>
-                                    </label>
-                                    <label className="text-[11px] text-white/55">Profile
-                                        <input className={inputClass} value={stream.profile} onChange={(event) => updateManualStream(stream.id, "profile", event.target.value)} placeholder="Main 10"/>
-                                    </label>
-                                    <label className="text-[11px] text-white/55">Pixel format
-                                        <input className={inputClass} value={stream.pix_fmt} onChange={(event) => updateManualStream(stream.id, "pix_fmt", event.target.value)} placeholder="yuv420p10le"/>
-                                    </label>
-                                    <label className="text-[11px] text-white/55">Codec tag (video)
-                                        <input className={inputClass} value={stream.codec_tag_string} onChange={(event) => updateManualStream(stream.id, "codec_tag_string", event.target.value)} placeholder="hvc1 / hev1"/>
-                                    </label>
-                                    <label className="text-[11px] text-white/55">Codec level (ffprobe level value)
-                                        <input className={inputClass} value={stream.level} onChange={(event) => updateManualStream(stream.id, "level", event.target.value)} placeholder="153"/>
-                                    </label>
-                                    <label className="text-[11px] text-white/55">Language
-                                        <input className={inputClass} value={stream.language} onChange={(event) => updateManualStream(stream.id, "language", event.target.value)} placeholder="eng / hin"/>
-                                    </label>
-                                    <label className="text-[11px] text-white/55">Width
-                                        <input className={inputClass} value={stream.width} onChange={(event) => updateManualStream(stream.id, "width", event.target.value)} placeholder="1920"/>
-                                    </label>
-                                    <label className="text-[11px] text-white/55">Height
-                                        <input className={inputClass} value={stream.height} onChange={(event) => updateManualStream(stream.id, "height", event.target.value)} placeholder="1080"/>
-                                    </label>
-                                    <label className="text-[11px] text-white/55">Frame rate
-                                        <input className={inputClass} value={stream.avg_frame_rate} onChange={(event) => updateManualStream(stream.id, "avg_frame_rate", event.target.value)} placeholder="60/1"/>
-                                    </label>
-                                    <label className="text-[11px] text-white/55">Bitrate (bps)
-                                        <input className={inputClass} value={stream.bit_rate} onChange={(event) => updateManualStream(stream.id, "bit_rate", event.target.value)} placeholder="12000000"/>
-                                    </label>
-                                    <label className="text-[11px] text-white/55">Channels (audio)
-                                        <input className={inputClass} value={stream.channels} onChange={(event) => updateManualStream(stream.id, "channels", event.target.value)} placeholder="6"/>
-                                    </label>
-                                    <label className="text-[11px] text-white/55">Sample rate (audio)
-                                        <input className={inputClass} value={stream.sample_rate} onChange={(event) => updateManualStream(stream.id, "sample_rate", event.target.value)} placeholder="48000"/>
-                                    </label>
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                        <button type="button" className={buttonClass} onClick={() => addManualStream("video")}>+ Video track</button>
-                        <button type="button" className={buttonClass} onClick={() => addManualStream("audio")}>+ Audio track</button>
-                        <button type="button" className={buttonClass} onClick={() => addManualStream("subtitle")}>+ Subtitle track</button>
-                    </div>
-                    <button type="button" className={primaryButtonClass} onClick={() => void applyManualInspection()}>Apply details and query codecs</button>
-                    <p className="text-[11px] leading-5 text-white/40">Enter values from the file's media information. Add one row for every video, audio and subtitle track. Cues status is a manual observation, not independently verified by the browser.</p>
-                    {inspection && <div className="rounded-lg border border-white/10 bg-black/20 p-3 text-xs">
-                        <div className="font-medium text-white">{inspection.fileName}</div>
-                        <div className="mt-2 flex flex-wrap gap-2">
-                            <Pill value={inspection.cuesPresent === true ? "Cues reported present" : inspection.cuesPresent === false ? "Cues reported missing" : "Cues not checked"}/>
-                            <Pill value={streams.filter((stream) => stream.codec_type === "audio").length + " audio"}/>
-                            <Pill value={streams.filter((stream) => stream.codec_type === "video").length + " video"}/>
-                            <Pill value={streams.filter((stream) => stream.codec_type === "subtitle").length + " subtitle"}/>
-                        </div>
-                    </div>}
-                    {inspectionError && <p className="text-xs text-red-300">{inspectionError}</p>}
-                </div>
-            </section>
-
-            <section className="grid gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(280px,1fr)]">
-                <div className="overflow-hidden rounded-xl border border-white/10 bg-black">
-                    <video
-                        ref={videoRef}
-                        className="aspect-video w-full bg-black"
-                        controls
-                        playsInline
-                        onPlay={() => setHasPlayed(true)}
+            <section className="rounded-xl border border-white/10 bg-[#111713] p-4">
+                <label className="mb-2 block text-sm font-medium text-white/80" htmlFor="shaka-file-id">StoreLimitless file ID</label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                    <input
+                        id="shaka-file-id"
+                        className={inputClass}
+                        value={fileId}
+                        onChange={(event) => setFileId(event.target.value)}
+                        placeholder="Enter file ID"
+                        inputMode="numeric"
+                        disabled={loading}
                     />
-                    <div className="border-t border-white/10 bg-[#111713] p-3 text-xs text-white/60">{message}</div>
-                    {error && <div className="border-t border-red-500/20 bg-red-500/10 p-3 text-sm text-red-200">{error}</div>}
+                    <button type="button" className={primaryButtonClass} disabled={loading || !fileId.trim()} onClick={() => void runTest()}>
+                        {loading ? "Testing…" : "Run test"}
+                    </button>
                 </div>
-                <div className="space-y-3 rounded-xl border border-white/10 bg-[#111713] p-4">
-                    <h2 className="font-semibold">Browser and transport</h2>
-                    <div className="space-y-2 text-xs text-white/60">
-                        <p><strong className="text-white/80">Browser:</strong> {browser.browser}</p>
-                        <p><strong className="text-white/80">Platform:</strong> {browser.platform}</p>
-                        <p><strong className="text-white/80">MSE:</strong> {typeof MediaSource !== "undefined" ? "Available" : "Unavailable"}</p>
-                        <p><strong className="text-white/80">WebCodecs:</strong> {typeof VideoDecoder !== "undefined" ? "VideoDecoder" : "No VideoDecoder"} · {typeof VideoEncoder !== "undefined" ? "VideoEncoder" : "No VideoEncoder"}</p>
-                        <p className="flex items-center gap-2"><strong className="text-white/80">Range:</strong><Pill value={rangeStatus}/></p>
-                        <p className="flex items-center gap-2"><strong className="text-white/80">Playback:</strong><Pill value={loaded ? (playing ? "Playing" : "Loaded") : "Not loaded"}/></p>
-                        <p><strong className="text-white/80">Frames:</strong> {decodedFrames === null ? "—" : decodedFrames} decoded · {droppedFrames === null ? "—" : droppedFrames} dropped</p>
-                    </div>
-                    <div className="border-t border-white/10 pt-3">
-                        <h3 className="mb-2 text-sm font-medium">Track switching</h3>
-                        {["audio", "video", "text"].map((type) => (
-                            <label key={type} className="mb-2 block text-xs capitalize text-white/60">{type === "text" ? "Subtitle tracks" : type + " tracks"}
-                                <select className={inputClass} disabled={!loaded || !tracks[type].length} value={selectedTracks[type]} onChange={(event) => selectTrack(type, event.target.value)}>
-                                    <option value="">{tracks[type].length ? "Choose track…" : "No tracks discovered"}</option>
-                                    {tracks[type].map((track, index) => <option key={type + "-" + track.id} value={String(track.id)}>{describeTrack(track, index)}</option>)}
-                                </select>
-                            </label>
-                        ))}
-                        <button type="button" className={buttonClass} disabled={!loaded} onClick={() => {
-                            if (playerRef.current) playerRef.current.selectTextTrack(null);
-                            setSelectedTracks((current) => ({...current, text: ""}));
-                            setTextSubtitleResult("Off");
-                        }}>Subtitles Off</button>
-                    </div>
+                <p className="mt-2 text-xs leading-5 text-white/40">Uses your current StoreLimitless login. The private stream token and signed URL are never written to the log.</p>
+            </section>
+
+            <section className="overflow-hidden rounded-xl border border-white/10 bg-black">
+                <video
+                    ref={videoRef}
+                    className="aspect-video max-h-[65vh] w-full bg-black"
+                    controls
+                    playsInline
+                    onPlaying={onVideoPlaying}
+                    onPause={onVideoPause}
+                    onError={onVideoError}
+                    onWaiting={onVideoWaiting}
+                    onCanPlay={onVideoCanPlay}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#111713] px-4 py-3 text-xs text-white/60">
+                    <span>{loaded ? (playing ? "Playing" : "Stream loaded") : loading ? "Test in progress" : "No test loaded"}</span>
+                    <span>Range: {rangeStatus}</span>
+                    <span>Frames: {decodedFrames ?? "—"} decoded · {droppedFrames ?? "—"} dropped</span>
                 </div>
             </section>
 
-            <section className={panelClass}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="font-semibold">3. Media Capabilities · per-stream MSE queries</h2>
-                    <button type="button" className={buttonClass} disabled={!inspection} onClick={() => void runCapabilities(inspection)}>Run queries again</button>
+            {loaded && <section className="rounded-xl border border-white/10 bg-[#111713] p-4">
+                <h2 className="mb-3 text-sm font-semibold">Tracks discovered by Shaka</h2>
+                <div className="grid gap-3 sm:grid-cols-3">
+                    {[
+                        {kind: "audio", title: "Audio", options: tracks.audio},
+                        {kind: "video", title: "Video", options: tracks.video},
+                        {kind: "text", title: "Subtitles", options: tracks.text},
+                    ].map((item) => (
+                        <label key={item.kind} className="block text-xs text-white/60">
+                            {item.title} · {item.options.length} found
+                            <select
+                                className="mt-1 h-10 w-full rounded-lg border border-white/10 bg-[#0b100d] px-2 text-sm text-white outline-none focus:border-emerald-500/60"
+                                value={selectedTracks[item.kind]}
+                                onChange={(event) => selectTrack(item.kind, event.target.value)}
+                            >
+                                {item.kind === "text" && <option value="">Off</option>}
+                                {item.options.map((track, index) => (
+                                    <option key={item.kind + "-" + track.id} value={String(track.id)}>
+                                        {trackLabel(track, item.title, index)}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                    ))}
                 </div>
-                <p className="mt-1 text-xs leading-5 text-white/50">{capabilityMessage}</p>
-                {capabilities.length > 0 ? <div className="mt-3 overflow-x-auto">
-                    <table className="w-full min-w-[650px] text-left text-xs">
-                        <thead className="text-white/40"><tr><th className="py-2 pr-3">Stream</th><th className="py-2 pr-3">MSE codec candidate</th><th className="py-2 pr-3">Supported</th><th className="py-2 pr-3">Smooth</th><th className="py-2">Power efficient</th></tr></thead>
-                        <tbody>{capabilities.map((item) => <tr key={item.kind + "-" + item.index} className="border-t border-white/10">
-                            <td className="py-2 pr-3">{item.kind} #{item.index}<div className="text-white/40">{item.description}</div></td>
-                            <td className="max-w-[320px] break-all py-2 pr-3 font-mono text-white/50">{item.contentType}</td>
-                            <td className="py-2 pr-3"><Pill value={item.supported ? "Yes" : "No"}/></td>
-                            <td className="py-2 pr-3"><Pill value={item.supported ? (item.smooth ? "Yes" : "No") : "N/A"}/></td>
-                            <td className="py-2"><Pill value={item.supported ? (item.powerEfficient ? "Yes" : "No") : "N/A"}/></td>
-                        </tr>)}</tbody>
-                    </table>
-                </div> : <p className="mt-3 text-xs text-white/35">No per-stream capability results yet.</p>}
+                <p className="mt-3 text-xs leading-5 text-white/40">Press Play and listen to verify sound. The browser can report track discovery and player errors, but it cannot confirm that sound physically reaches your speakers.</p>
+            </section>}
+
+            <section className="rounded-xl border border-white/10 bg-[#111713] p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h2 className="font-semibold">Test log</h2>
+                        <p className="mt-1 text-xs text-white/45">Successes, warnings, discovered tracks, and errors appear here.</p>
+                    </div>
+                    <div className="flex gap-2">
+                        <button type="button" className={buttonClass} disabled={!logs.length} onClick={() => void copyLogs()}>Copy logs</button>
+                        <button type="button" className={buttonClass} disabled={!logs.length || loading} onClick={clearLogs}>Clear</button>
+                    </div>
+                </div>
+                <textarea
+                    ref={logAreaRef}
+                    className="min-h-[320px] w-full resize-y rounded-lg border border-white/10 bg-[#080b09] p-3 font-mono text-xs leading-5 text-emerald-100/90 outline-none focus:border-emerald-500/50"
+                    value={logs.join("\n")}
+                    readOnly
+                    spellCheck={false}
+                    placeholder="Run a test and its detailed log will appear here."
+                    rows={18}
+                />
+                <p className="mt-2 text-[11px] text-white/35">The log is kept in this page only. Copy it and paste it into the chat when a test fails.</p>
             </section>
 
-            <section className="grid gap-4 lg:grid-cols-2">
-                <div className={panelClass + " space-y-3"}>
-                    <h2 className="font-semibold">4. Per-file playback checks</h2>
-                    <div className="flex flex-wrap gap-2"><Pill value={loaded ? "Playback loaded" : "Playback not tested"}/><Pill value={rangeStatus}/><Pill value={seekResult}/></div>
-                    <div className="flex flex-wrap gap-2">
-                        <button type="button" className={buttonClass} disabled={!loaded} onClick={() => void runSeekTest()}>Run seek test</button>
-                        <button type="button" className={buttonClass} disabled={!loaded} onClick={saveCurrentResult}>Save this browser result</button>
-                    </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                        <label className="text-xs text-white/60">Audio switching result
-                            <select className={inputClass} value={audioSwitchResult} onChange={(event) => setManualResult(setAudioSwitchResult, event.target.value)}>
-                                {["Not tested", "Pass", "Fail", "Requested · verify by listening"].map((value) => <option key={value}>{value}</option>)}
-                            </select>
-                        </label>
-                        <label className="text-xs text-white/60">Video switching result
-                            <select className={inputClass} value={videoSwitchResult} onChange={(event) => setManualResult(setVideoSwitchResult, event.target.value)}>
-                                {["Not tested", "Pass", "Fail", "Requested · verify the picture"].map((value) => <option key={value}>{value}</option>)}
-                            </select>
-                        </label>
-                        <label className="text-xs text-white/60">Text subtitle rendering
-                            <select className={inputClass} value={textSubtitleResult} onChange={(event) => setManualResult(setTextSubtitleResult, event.target.value)}>
-                                {["Not tested", "Pass", "Fail", "Selected · verify rendering", "Off"].map((value) => <option key={value}>{value}</option>)}
-                            </select>
-                        </label>
-                        <label className="text-xs text-white/60">Audio / video synchronization (manual)
-                            <select className={inputClass} value={audioSyncResult} onChange={(event) => setManualResult(setAudioSyncResult, event.target.value)}>
-                                {["Not tested", "Pass", "Fail"].map((value) => <option key={value}>{value}</option>)}
-                            </select>
-                        </label>
-                    </div>
-                </div>
-                <div className={panelClass + " space-y-3"}>
-                    <h2 className="font-semibold">5. Subtitle results</h2>
-                    <p className="text-xs leading-5 text-white/50">Text tracks are tested separately from bitmap PGS. PGS is not included in Shaka's published MKV subtitle list, so failure is expected.</p>
-                    <div className="flex items-center justify-between gap-3 rounded-lg border border-white/10 p-3 text-sm">
-                        <span>Text tracks exposed by Shaka</span><Pill value={tracks.text.length + " discovered"}/>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 rounded-lg border border-white/10 p-3 text-sm">
-                        <span>PGS in ffprobe report</span><Pill value={pgsPresent ? "Present" : inspection ? "Not present" : "Not checked"}/>
-                    </div>
-                    <label className="block text-xs text-white/60">PGS rendering result
-                        <select className={inputClass} value={pgsResult} onChange={(event) => setPgsResult(event.target.value)}>
-                            {["Expected unsupported by documented MKV subtitle list", "Not present in this file", "Pass", "Fail", "Not tested"].map((value) => <option key={value}>{value}</option>)}
-                        </select>
-                    </label>
-                </div>
-            </section>
-
-            <section className="rounded-xl border border-amber-500/20 bg-amber-500/[0.05] p-4 text-sm leading-6 text-amber-100/85">
-                <h2 className="font-semibold">HEVC Main 10 fallback is a separate path</h2>
-                <p className="mt-1">The hevc.js core can decode Main 10 in WebAssembly and uses WebCodecs to encode H.264 for MSE. Its Shaka plugin is documented as a transmuxer for HEVC fMP4 segments. This raw-MKV prototype does not enable it because that integration is not documented for Shaka's MKV parser. Native MKV playback is tested first.</p>
-                <a className="mt-2 inline-block text-amber-200 underline underline-offset-4" href="https://www.hevcjs.dev/docs/shaka-plugin.html" target="_blank" rel="noreferrer">hevc.js Shaka plugin documentation</a>
-            </section>
-
-            <section className={panelClass}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="font-semibold">6. Browser test records</h2>
-                    <button type="button" className={buttonClass} disabled={!results.length && !loaded} onClick={exportResults}>Download JSON report</button>
-                </div>
-                <p className="mt-1 text-xs text-white/45">Run the same files in Chrome on Ubuntu and Windows. Add Edge and Firefox where available. Each saved result records browser user agent and platform.</p>
-                {results.length ? <div className="mt-3 overflow-x-auto">
-                    <table className="w-full min-w-[650px] text-left text-xs">
-                        <thead className="text-white/40"><tr><th className="py-2 pr-3">Browser / OS</th><th className="py-2 pr-3">File</th><th className="py-2 pr-3">Playback</th><th className="py-2 pr-3">Seek</th><th className="py-2 pr-3">A/V sync</th><th className="py-2">Dropped</th></tr></thead>
-                        <tbody>{results.map((item, index) => <tr key={item.recordedAt + "-" + index} className="border-t border-white/10">
-                            <td className="py-2 pr-3">{item.browser.browser}<div className="text-white/40">{item.browser.platform}</div></td>
-                            <td className="py-2 pr-3">{item.file.name}</td>
-                            <td className="py-2 pr-3">{item.playback.playedAtLeastOnce ? "Played" : item.playback.loaded ? "Loaded, not played" : "Failed to load"}</td>
-                            <td className="py-2 pr-3">{item.playback.seekResult}</td>
-                            <td className="py-2 pr-3">{item.playback.audioSyncResult}</td>
-                            <td className="py-2">{item.playback.droppedFrames === null ? "—" : item.playback.droppedFrames}</td>
-                        </tr>)}</tbody>
-                    </table>
-                </div> : <p className="mt-3 text-xs text-white/35">No runs saved yet.</p>}
-            </section>
+            <p className="text-center text-[11px] leading-5 text-white/30">Shaka Player {SHAKA_VERSION} experimental build. This is a separate test page and does not change the production player, backend streaming, or Android Media3.</p>
         </div>
     </main>;
 }

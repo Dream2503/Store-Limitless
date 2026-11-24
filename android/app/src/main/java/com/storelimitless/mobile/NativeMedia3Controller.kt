@@ -268,10 +268,20 @@ internal class NativeMedia3Controller(
             0
         }
 
-        if (targetGainMillibels <= 0) {
-            runCatching { loudnessEnhancer?.setTargetGain(0) }
+        val existingEnhancer = loudnessEnhancer
+        if (existingEnhancer != null) {
+            runCatching {
+                existingEnhancer.setTargetGain(targetGainMillibels)
+                if (!existingEnhancer.enabled && targetGainMillibels > 0) {
+                    existingEnhancer.enabled = true
+                }
+            }.onFailure { error ->
+                Log.w(TAG, "Could not update native volume boost", error)
+            }
             return
         }
+
+        if (targetGainMillibels <= 0) return
 
         val sessionId = current.audioSessionId
         if (sessionId <= 0 || sessionId == loudnessEnhancerAttemptedSessionId) return

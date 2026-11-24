@@ -1125,8 +1125,12 @@ export default function ShakaMkvLab() {
         setSourceAudioTracks([]);
         setSelectedSourceAudioIndex("");
         audioSelectionGenerationRef.current += 1;
+        externalAudioShouldPlayRef.current = false;
+        programmaticVideoPauseRef.current = false;
         suppressAudioPauseRef.current = true;
         externalAudioStartTimeRef.current = 0;
+        audioBufferReadyRef.current = false;
+        clearExternalAudioSource();
         setExternalAudioActive(false);
         externalAudioActiveRef.current = false;
         setAudioConversionLoading(false);
@@ -1769,7 +1773,7 @@ export default function ShakaMkvLab() {
         externalAudioShouldPlayRef.current = true;
         if (!video || !audio || !sourceTrack) return;
 
-        if (!audio.currentSrc) {
+        if (!audio.getAttribute("src")) {
             const generation = ++audioSelectionGenerationRef.current;
             pauseVideoForAudioBuffer();
             setAudioConversionLoading(true);

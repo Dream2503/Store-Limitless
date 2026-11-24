@@ -191,21 +191,7 @@ internal class NativeMedia3Controller(
                         // PGS and VobSub are bitmap subtitle formats. The React
                         // caption overlay only accepts text, so render bitmap cues
                         // natively over the TextureView using Media3's SubtitleView.
-                        val bitmapCues = cueGroup.cues
-                            .filter { it.bitmap != null }
-                            .map { cue ->
-                                // PGS/VobSub subtitles are raster images, so
-                                // text-size settings cannot enlarge them. Scale
-                                // their declared width and height by the same 3x.
-                                cue.buildUpon().apply {
-                                    if (cue.bitmapHeight > 0f) {
-                                        setBitmapHeight((cue.bitmapHeight * 3f).coerceAtMost(1f))
-                                    }
-                                    if (cue.size > 0f) {
-                                        setSize((cue.size * 3f).coerceAtMost(1f))
-                                    }
-                                }.build()
-                            }
+                        val bitmapCues = cueGroup.cues.filter { it.bitmap != null }
                         subtitleView?.setCues(bitmapCues)
                         if (bitmapCues.isNotEmpty()) {
                             Log.d(TAG, "Rendering ${bitmapCues.size} bitmap subtitle cue(s)")
@@ -429,12 +415,8 @@ internal class NativeMedia3Controller(
             // view. Keep the view transparent and non-interactive so the React
             // player controls remain the only visible controls.
             setApplyEmbeddedStyles(true)
-            // Override embedded cue font sizes so the app's requested 3x scale
-            // applies consistently to native text subtitles as well.
-            setApplyEmbeddedFontSizes(false)
+            setApplyEmbeddedFontSizes(true)
             setUserDefaultTextSize()
-            setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * 3f)
-            setBottomPaddingFraction(SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION * 3f)
             isClickable = false
             isFocusable = false
             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO

@@ -844,6 +844,8 @@ preview depends on the browser's supported codecs; VLC can handle formats the br
 
 Treat the copied stream URL as a bearer link: anyone who has it can access the shared file, and the current signed-token format has no expiry timestamp.
 
+Subtitle captions use a 20px default font, with browser cues positioned higher above the progress controls and the Android caption overlay raised to 25% from the bottom edge. The existing `+` and `-` caption-size shortcuts remain available when captions are enabled.
+
 #### MKV track compatibility
 
 Desktop browser playback of `.mkv` and `.mk3d` files uses the production `ViewFile.jsx` player and Shaka's experimental Matroska path on the original byte-range stream. The in-player AUDIO, VIDEO (when multiple tracks exist), and CC selectors inventory audio sources using an independent Matroska EBML scan (up to 4 MiB), rather than depending on Shaka's discovered-track list alone. Browser-unsupported audio entries remain visible, disabled, and explicitly labelled unavailable with the codec/container compatibility reason. The Audio and CC selectors stay visible on MKV files even when a track inventory is empty, and the menus explain when no tracks were discovered. Video and subtitle source metadata continues to use Shaka's Matroska parser. Supported tracks continue playing directly from the original file; StoreLimitless does not demux or transcode alternate tracks. For a track the browser cannot decode, use **Copy stream URL** and open the original stream in VLC. Actual playback still depends on browser codec and container support.

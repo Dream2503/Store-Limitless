@@ -331,7 +331,7 @@ async def _read_clipboard_document(file: File) -> list[dict[str, object]]:
             if not isinstance(image_data, str):
                 continue
             try:
-                mime_type, _ = _validate_clipboard_image(image_data)
+                mime_type, image_size = _validate_clipboard_image(image_data)
             except HTTPException:
                 continue
             stored_mime_type = str(value.get("mime_type") or mime_type).lower()
@@ -343,6 +343,7 @@ async def _read_clipboard_document(file: File) -> list[dict[str, object]]:
                 "type": "image",
                 "image_data": image_data,
                 "mime_type": mime_type,
+                "size": image_size,
                 "name": name,
                 "created_at": created_at,
             })

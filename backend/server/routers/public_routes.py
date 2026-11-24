@@ -474,6 +474,282 @@ async def public_stream_head(token: str, request: Request) -> Response:
 _AUDIO_TRANSCODE_LOCKS: dict[str, asyncio.Lock] = {}
 
 
+_AUDIO_PREPARE_TASKS: dict[str, asyncio.Task[None]] = {}
+_AUDIO_PREPARE_STATUS: dict[str, dict[str, object]] = {}
+_AUDIO_PREPARE_SEMAPHORE = asyncio.Semaphore(1)
+
+
+def _prepared_audio_cache_path(file: File, audio_index: int) -> Path:
+    """Return the owner-scoped, reusable AAC-LC cache for one Matroska audio track."""
+
+    cache_key = sha256(
+        f"{file.username}:{_file_etag(file)}:{audio_index}:aac-lc-stereo-v1".encode("utf-8")
+    ).hexdigest()
+    return TRANSFER_PATH / "media-audio-cache" / f"{cache_key}.m4a"
+
+
+def _audio_prepare_job_key(file: File, audio_index: int) -> str:
+    """Return a non-sensitive in-memory key for one audio preparation job."""
+
+    return _prepared_audio_cache_path(file, audio_index).stem
+
+
+async def _run_background_audio_prepare(file: File, audio_index: int) -> None:
+    """Demux and transcode one incompatible audio track independently of any browser request."""
+
+    cache_path = _prepared_audio_cache_path(file, audio_index)
+    job_key = _audio_prepare_job_key(file, audio_index)
+    temporary_path = cache_path.with_name(
+        f"{cache_path.stem}.{uuid4().hex}.tmp.m4a"
+    )
+    server: asyncio.AbstractServer | None = None
+    process: asyncio.subprocess.Process | None = None
+    stderr_task: asyncio.Task[bytes] | None = None
+
+    try:
+        await asyncio.to_thread(cache_path.parent.mkdir, parents=True, exist_ok=True)
+
+        if cache_path.is_file() and cache_path.stat().st_size > 0:
+            _AUDIO_PREPARE_STATUS[job_key] = {
+                "status": "ready",
+                "output_seconds": 0.0,
+                "speed": "cached",
+                "size": cache_path.stat().st_size,
+            }
+            return
+
+        async with _AUDIO_PREPARE_SEMAPHORE:
+            if cache_path.is_file() and cache_path.stat().st_size > 0:
+                _AUDIO_PREPARE_STATUS[job_key] = {
+                    "status": "ready",
+                    "output_seconds": 0.0,
+                    "speed": "cached",
+                    "size": cache_path.stat().st_size,
+                }
+                return
+
+            _AUDIO_PREPARE_STATUS[job_key] = {
+                "status": "preparing",
+                "output_seconds": 0.0,
+                "speed": "starting",
+                "size": 0,
+            }
+
+            ffmpeg_path = await asyncio.to_thread(get_ffmpeg_path)
+            server, input_url = await _start_private_ffmpeg_input_server(file)
+
+            command = [
+                str(ffmpeg_path),
+                "-hide_banner",
+                "-loglevel", "error",
+                "-nostdin",
+                "-y",
+                "-i", input_url,
+                "-map", f"0:a:{audio_index}",
+                "-vn",
+                "-sn",
+                "-dn",
+                "-af", "aresample=48000,asetpts=PTS-STARTPTS",
+                "-c:a", "aac",
+                "-profile:a", "aac_low",
+                "-b:a", "192k",
+                "-ac", "2",
+                "-ar", "48000",
+                "-movflags", "+faststart",
+                "-progress", "pipe:1",
+                "-nostats",
+                "-f", "ipod",
+                str(temporary_path),
+            ]
+
+            write_log(
+                "INFO",
+                Database,
+                "MEDIA AUDIO PREPARE",
+                file.username,
+                f"Background audio preparation started file_id={file.id} "
+                f"audio_index={audio_index} output=AAC-LC",
+            )
+
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            if process.stdout is None or process.stderr is None:
+                raise RuntimeError("FFmpeg did not create progress/output pipes.")
+
+            stderr_task = asyncio.create_task(process.stderr.read())
+            latest_seconds = 0.0
+            latest_speed = "unknown"
+
+            while line := await process.stdout.readline():
+                key, separator, value = line.decode("ascii", "replace").strip().partition("=")
+                if not separator:
+                    continue
+
+                if key in {"out_time_us", "out_time_ms"}:
+                    try:
+                        latest_seconds = max(0.0, int(value) / 1_000_000)
+                    except ValueError:
+                        pass
+                elif key == "speed":
+                    latest_speed = value
+
+                if key == "progress":
+                    _AUDIO_PREPARE_STATUS[job_key] = {
+                        "status": "preparing",
+                        "output_seconds": round(latest_seconds, 2),
+                        "speed": latest_speed,
+                        "size": temporary_path.stat().st_size if temporary_path.exists() else 0,
+                    }
+
+            return_code = await process.wait()
+            stderr = await stderr_task
+
+            if return_code != 0:
+                detail = sanitize_sensitive_urls(
+                    stderr.decode("utf-8", "replace")
+                ).strip()[:700]
+                raise RuntimeError(
+                    detail or f"FFmpeg exited with status {return_code}."
+                )
+
+            if not temporary_path.is_file() or temporary_path.stat().st_size <= 0:
+                raise RuntimeError("FFmpeg finished without creating the prepared M4A file.")
+
+            await asyncio.to_thread(temporary_path.replace, cache_path)
+            _AUDIO_PREPARE_STATUS[job_key] = {
+                "status": "ready",
+                "output_seconds": round(latest_seconds, 2),
+                "speed": latest_speed,
+                "size": cache_path.stat().st_size,
+            }
+            write_log(
+                "INFO",
+                Database,
+                "MEDIA AUDIO PREPARE",
+                file.username,
+                f"Background audio preparation completed file_id={file.id} "
+                f"audio_index={audio_index} duration_seconds={latest_seconds:.2f} "
+                f"size={cache_path.stat().st_size}",
+            )
+
+    except asyncio.CancelledError:
+        _AUDIO_PREPARE_STATUS[job_key] = {
+            "status": "cancelled",
+            "output_seconds": 0.0,
+            "speed": "stopped",
+            "size": 0,
+        }
+        raise
+
+    except Exception as error:
+        detail = sanitize_sensitive_urls(str(error))[:700]
+        _AUDIO_PREPARE_STATUS[job_key] = {
+            "status": "failed",
+            "output_seconds": 0.0,
+            "speed": "failed",
+            "size": 0,
+            "error": detail,
+        }
+        write_log(
+            "ERROR",
+            Database,
+            "MEDIA AUDIO PREPARE",
+            file.username,
+            f"Background audio preparation failed file_id={file.id} "
+            f"audio_index={audio_index} error={type(error).__name__}: {detail}",
+        )
+
+    finally:
+        if process is not None and process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            await process.wait()
+
+        if stderr_task is not None and not stderr_task.done():
+            stderr_task.cancel()
+            await asyncio.gather(stderr_task, return_exceptions=True)
+
+        if temporary_path.exists():
+            temporary_path.unlink(missing_ok=True)
+
+        if server is not None:
+            server.close()
+            await server.wait_closed()
+
+
+async def _audio_prepare_status(file: File, audio_index: int) -> dict[str, object]:
+    """Return queued/preparing/ready state, recognizing a completed disk cache after restart."""
+
+    cache_path = _prepared_audio_cache_path(file, audio_index)
+    job_key = _audio_prepare_job_key(file, audio_index)
+
+    if cache_path.is_file() and cache_path.stat().st_size > 0:
+        return {
+            "status": "ready",
+            "output_seconds": 0.0,
+            "speed": "cached",
+            "size": cache_path.stat().st_size,
+        }
+
+    task = _AUDIO_PREPARE_TASKS.get(job_key)
+    current = _AUDIO_PREPARE_STATUS.get(job_key)
+    if task is not None and not task.done():
+        return current or {
+            "status": "queued",
+            "output_seconds": 0.0,
+            "speed": "queued",
+            "size": 0,
+        }
+
+    return current or {
+        "status": "not_started",
+        "output_seconds": 0.0,
+        "speed": "idle",
+        "size": 0,
+    }
+
+
+async def _start_background_audio_prepare(file: File, audio_index: int) -> dict[str, object]:
+    """Start preparation once and return without waiting for FFmpeg to finish."""
+
+    cache_path = _prepared_audio_cache_path(file, audio_index)
+    job_key = _audio_prepare_job_key(file, audio_index)
+
+    if cache_path.is_file() and cache_path.stat().st_size > 0:
+        state = {
+            "status": "ready",
+            "output_seconds": 0.0,
+            "speed": "cached",
+            "size": cache_path.stat().st_size,
+        }
+        _AUDIO_PREPARE_STATUS[job_key] = state
+        return state
+
+    task = _AUDIO_PREPARE_TASKS.get(job_key)
+    if task is None or task.done():
+        _AUDIO_PREPARE_STATUS[job_key] = {
+            "status": "queued",
+            "output_seconds": 0.0,
+            "speed": "queued",
+            "size": 0,
+        }
+        task = asyncio.create_task(
+            _run_background_audio_prepare(file, audio_index),
+            name=f"storelimitless-audio-prepare-{job_key[:12]}",
+        )
+        _AUDIO_PREPARE_TASKS[job_key] = task
+
+    return await _audio_prepare_status(file, audio_index)
+
+
+
+
 def _audio_transcode_cache_path(file: File, audio_index: int, channels: int) -> Path:
     """Build an owner-scoped cache path for one source audio stream."""
 
@@ -809,6 +1085,8 @@ async def _audio_cache_file_response(
         request: Request,
         *,
         head_only: bool,
+        content_type: str = 'audio/webm; codecs="opus"',
+        filename: str = "compatible-audio.webm",
 ) -> Response:
     """Serve a completed Opus/WebM cache file with byte-range seeking."""
 
@@ -871,8 +1149,8 @@ async def _audio_cache_file_response(
     length = end - start + 1
     headers = {
         "Accept-Ranges": "bytes",
-        "Content-Type": 'audio/webm; codecs="opus"',
-        "Content-Disposition": 'inline; filename="compatible-audio.webm"',
+        "Content-Type": content_type,
+        "Content-Disposition": f'inline; filename="{filename}"',
         "Cache-Control": "private, max-age=3600",
         "ETag": etag,
         "Content-Length": str(length),
@@ -905,7 +1183,7 @@ async def _audio_cache_file_response(
         read_range(),
         status_code=206 if partial else 200,
         headers=headers,
-        media_type="audio/webm",
+        media_type=content_type.split(";", 1)[0],
     )
 
 
@@ -992,6 +1270,97 @@ async def _public_compatible_audio_response(
         },
         media_type="audio/webm",
     )
+
+
+@router.post("/stream/{token}/audio/{audio_index}/prepare")
+async def prepare_private_audio_track(
+        token: str,
+        audio_index: int,
+        request: Request,
+) -> JSONResponse:
+    """Start demuxing one unsupported Matroska audio track in the background."""
+
+    if audio_index < 0 or audio_index > 31:
+        raise HTTPException(status_code=422, detail="Invalid audio track index.", headers=_public_cors_headers(request))
+
+    file = await _owned_public_file(token, request)
+    if not file.name.lower().endswith((".mkv", ".mka", ".mk3d")):
+        raise HTTPException(status_code=415, detail="Background audio preparation requires a Matroska file.", headers=_public_cors_headers(request))
+
+    state = await _start_background_audio_prepare(file, audio_index)
+    return JSONResponse(state, status_code=202 if state["status"] != "ready" else 200, headers=_public_cors_headers(request))
+
+
+@router.get("/stream/{token}/audio/{audio_index}/prepare/status")
+async def private_audio_prepare_status(
+        token: str,
+        audio_index: int,
+        request: Request,
+) -> JSONResponse:
+    """Poll progress for a background Matroska audio preparation job."""
+
+    if audio_index < 0 or audio_index > 31:
+        raise HTTPException(status_code=422, detail="Invalid audio track index.", headers=_public_cors_headers(request))
+
+    file = await _owned_public_file(token, request)
+    state = await _audio_prepare_status(file, audio_index)
+    return JSONResponse(state, headers=_public_cors_headers(request))
+
+
+async def _prepared_audio_response(
+        token: str,
+        audio_index: int,
+        request: Request,
+        *,
+        head_only: bool,
+) -> Response:
+    """Serve the completed background AAC-LC asset using authenticated byte ranges."""
+
+    if audio_index < 0 or audio_index > 31:
+        raise HTTPException(status_code=422, detail="Invalid audio track index.", headers=_public_cors_headers(request))
+
+    file = await _owned_public_file(token, request)
+    if not file.name.lower().endswith((".mkv", ".mka", ".mk3d")):
+        raise HTTPException(status_code=415, detail="Prepared audio is available for Matroska files only.", headers=_public_cors_headers(request))
+
+    cache_path = _prepared_audio_cache_path(file, audio_index)
+    if not cache_path.is_file() or cache_path.stat().st_size <= 0:
+        state = await _audio_prepare_status(file, audio_index)
+        return JSONResponse(
+            {"detail": "The audio track is not ready yet.", **state},
+            status_code=425,
+            headers={**_public_cors_headers(request), "Retry-After": "2"},
+        )
+
+    return await _audio_cache_file_response(
+        cache_path,
+        request,
+        head_only=head_only,
+        content_type="audio/mp4",
+        filename="prepared-audio.m4a",
+    )
+
+
+@router.get("/stream/{token}/audio/{audio_index}/prepared")
+async def get_prepared_private_audio(
+        token: str,
+        audio_index: int,
+        request: Request,
+) -> Response:
+    """Stream the prepared AAC-LC track with HTTP byte-range seeking."""
+
+    return await _prepared_audio_response(token, audio_index, request, head_only=False)
+
+
+@router.head("/stream/{token}/audio/{audio_index}/prepared")
+async def head_prepared_private_audio(
+        token: str,
+        audio_index: int,
+        request: Request,
+) -> Response:
+    """Return prepared audio metadata without reading the cache body."""
+
+    return await _prepared_audio_response(token, audio_index, request, head_only=True)
 
 
 @router.get("/stream/{token}/audio/{audio_index}")

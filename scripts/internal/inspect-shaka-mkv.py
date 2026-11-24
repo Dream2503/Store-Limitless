@@ -96,7 +96,10 @@ def inspect_cues(path: Path, executable: str) -> tuple[bool | None, str, str, in
 
 def safe_report_name(path: Path) -> str:
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", path.stem).strip("._-") or "mkv"
-    digest = hashlib.sha256(path.name.encode("utf-8", errors="replace")).hexdigest()[:8]
+    # Hash the resolved source path so same-named files from different folders
+    # do not overwrite each other's reports. The path itself is never exported.
+    identity = str(path.expanduser().resolve()) + ":" + str(path.stat().st_size)
+    digest = hashlib.sha256(identity.encode("utf-8", errors="replace")).hexdigest()[:8]
     return stem[:80] + "-" + digest + ".shaka-inspection.json"
 
 

@@ -315,6 +315,7 @@ with zipfile.ZipFile(apk) as archive:
         "AndroidManifest.xml",
         "assets/runtime/mobile-env.json",
         "assets/runtime/postgres-ca.crt",
+        "assets/runtime/build-info.json",
     }
     missing = required - names
     if missing:
@@ -326,6 +327,13 @@ with zipfile.ZipFile(apk) as archive:
         or b"-----END CERTIFICATE-----" not in certificate
     ):
         raise SystemExit("APK contains an invalid bundled Supabase root CA PEM.")
+
+    import json
+    build_info = json.loads(archive.read("assets/runtime/build-info.json"))
+    for key in ("backendFingerprint", "frontendFingerprint"):
+        value = build_info.get(key, "")
+        if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
+            raise SystemExit(f"APK contains an invalid Android runtime fingerprint: {key}.")
 
     if not any(name.startswith("lib/arm64-v8a/") for name in names):
         raise SystemExit("APK does not contain the ARM64 Android runtime.")

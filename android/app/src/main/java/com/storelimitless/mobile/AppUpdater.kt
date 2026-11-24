@@ -89,7 +89,10 @@ internal class AppUpdater(context: Context) {
         val updateDirectory = File(appContext.cacheDir, "updates").apply { mkdirs() }
         val cacheKey = asset.sha256 ?: asset.updatedAt.replace(Regex("[^A-Za-z0-9]"), "_")
         val downloadedApk = File(updateDirectory, "StoreLimitless-$cacheKey.apk")
-        val cachedFileIsUsable = downloadedApk.isFile &&
+        // Without GitHub's immutable SHA-256 digest, never trust a previously
+        // cached APK merely because its byte count happens to match.
+        val cachedFileIsUsable = asset.sha256 != null &&
+            downloadedApk.isFile &&
             downloadedApk.length() > 0L &&
             (asset.size <= 0L || downloadedApk.length() == asset.size)
 
@@ -122,6 +125,12 @@ internal class AppUpdater(context: Context) {
 
         val currentVersionCode = packageVersionCode(installedPackage)
         val candidateVersionCode = packageVersionCode(candidatePackage)
+        Log.i(
+            TAG,
+            "Verified release candidate version=${candidatePackage.versionName} " +
+                "versionCode=$candidateVersionCode sha256=$downloadedDigest; " +
+                "installed version=${installedPackage.versionName} versionCode=$currentVersionCode sha256=$installedDigest"
+        )
         if (candidateVersionCode <= currentVersionCode) {
             downloadedApk.delete()
             throw IllegalStateException(
@@ -164,6 +173,8 @@ internal class AppUpdater(context: Context) {
             readTimeout = READ_TIMEOUT_MS
             instanceFollowRedirects = true
             setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Cache-Control", "no-cache, no-store")
+            setRequestProperty("Pragma", "no-cache")
             setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
             setRequestProperty("User-Agent", "StoreLimitless-Android-Updater")
         }
@@ -243,6 +254,8 @@ internal class AppUpdater(context: Context) {
             readTimeout = DOWNLOAD_READ_TIMEOUT_MS
             instanceFollowRedirects = true
             setRequestProperty("Accept", "application/octet-stream")
+            setRequestProperty("Cache-Control", "no-cache, no-store")
+            setRequestProperty("Pragma", "no-cache")
             setRequestProperty("User-Agent", "StoreLimitless-Android-Updater")
         }
 

@@ -1,0 +1,337 @@
+const SHAKA_VERSION = "5.3.6";
+const SHAKA_URL = "https://cdn.jsdelivr.net/npm/shaka-player@" + SHAKA_VERSION + "/dist/shaka-player.experimental.js";
+
+let shakaLoadPromise = null;
+
+export function isMatroskaVideo(name) {
+    return /\.(mkv|mk3d)$/i.test(String(name || ""));
+}
+
+async function loadShaka() {
+    if (window.shaka?.Player) return window.shaka;
+    if (shakaLoadPromise) return shakaLoadPromise;
+
+    shakaLoadPromise = new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = SHAKA_URL;
+        script.async = true;
+        script.crossOrigin = "anonymous";
+        script.onload = () => {
+            if (window.shaka?.Player) resolve(window.shaka);
+            else reject(new Error("Shaka loaded, but its Player API was unavailable."));
+        };
+        script.onerror = () => reject(new Error("The browser could not load the MKV playback engine."));
+        document.head.appendChild(script);
+    }).catch((error) => {
+        shakaLoadPromise = null;
+        throw error;
+    });
+
+    return shakaLoadPromise;
+}
+
+function normalizeLanguage(value) {
+    const language = String(value || "und").trim().toLowerCase().split(/[-_]/, 1)[0];
+    const aliases = {
+        eng: "en", hin: "hi", jpn: "ja", fra: "fr", fre: "fr",
+        deu: "de", ger: "de", spa: "es", por: "pt", ita: "it",
+        zho: "zh", chi: "zh", und: "und",
+    };
+    return aliases[language] || language || "und";
+}
+
+function languageLabel(value) {
+    const language = normalizeLanguage(value);
+    const labels = {
+        en: "English", hi: "Hindi", ja: "Japanese", ko: "Korean", zh: "Chinese",
+        fr: "French", de: "German", es: "Spanish", pt: "Portuguese",
+        it: "Italian", ru: "Russian", und: "Unknown language",
+    };
+    return labels[language] || (language === "und" ? "Unknown language" : language.toUpperCase());
+}
+
+function subtitleCodecLabel(codecId) {
+    const value = String(codecId || "").toUpperCase();
+    const labels = {
+        "S_TEXT/UTF8": "application/x-subrip",
+        "S_TEXT/ASS": "text/x-ssa",
+        "S_TEXT/SSA": "text/x-ssa",
+        "S_TEXT/WEBVTT": "text/vtt",
+        "S_HDMV/PGS": "application/pgs",
+        "S_VOBSUB": "application/vobsub",
+    };
+    return labels[value] || codecId || "Unknown subtitle format";
+}
+
+function getSourceKind(track) {
+    if (Number(track.type) === 1) return "video";
+    if (Number(track.type) === 2) return "audio";
+    if (Number(track.type) === 17) return "text";
+    return "";
+}
+
+function buildSourceInventory(shaka, header) {
+    const codecTools = shaka?.mkv?.MatroskaCodecs;
+    if (!Array.isArray(header?.tracks) || !codecTools?.getCodecs || !codecTools?.getContentType) return [];
+
+    const mediaSource = window.ManagedMediaSource || window.MediaSource;
+    return header.tracks.map((track, index) => {
+        const kind = getSourceKind(track);
+        if (!kind) return null;
+
+        const codecs = codecTools.getCodecs(track) || "";
+        const contentType = kind === "text" ? "text" : codecTools.getContentType(track) || kind;
+        const usesWebm = codecTools.usesWebm?.(track.codecId) === true;
+        const usesRawMpegAudio = codecTools.usesRawMpegAudio?.(track.codecId) === true;
+        let mimeType = "";
+
+        if (kind === "audio" || kind === "video") {
+            mimeType = usesRawMpegAudio
+                ? "audio/mpeg"
+                : contentType + (usesWebm ? "/webm" : "/mp4") + (codecs ? '; codecs="' + codecs + '"' : "");
+        }
+
+        let mseSupported = kind === "text";
+        if (kind !== "text" && mimeType) {
+            try {
+                mseSupported = Boolean(mediaSource?.isTypeSupported?.(mimeType));
+            } catch {
+                mseSupported = false;
+            }
+        }
+
+        return {
+            id: "source-" + kind + "-" + String(track.number ?? index + 1) + "-" + index,
+            kind,
+            number: track.number ?? index + 1,
+            name: String(track.name || "").trim(),
+            language: track.language || "und",
+            codecId: track.codecId || "",
+            codecs,
+            mimeType,
+            mseSupported,
+            enabled: Boolean(track.enabled),
+            isDefault: Boolean(track.isDefault),
+            channels: Number(track.channels) || 0,
+            width: Number(track.width) || 0,
+            height: Number(track.height) || 0,
+            unsupportedEncoding: Boolean(track.unsupportedEncoding),
+        };
+    }).filter(Boolean);
+}
+
+async function inspectMatroskaSourceTracks(shaka, streamUrl) {
+    const parser = shaka?.mkv?.MatroskaIndexParser;
+    if (!parser?.parseHeader) return [];
+
+    try {
+        const response = await fetch(streamUrl, {
+            method: "GET",
+            headers: {Range: "bytes=0-65535"},
+            cache: "no-store",
+            credentials: "omit",
+        });
+        if (response.status !== 206) {
+            await response.body?.cancel().catch(() => {});
+            return [];
+        }
+
+        const header = parser.parseHeader(await response.arrayBuffer());
+        return buildSourceInventory(shaka, header);
+    } catch (error) {
+        console.warn("StoreLimitless could not inspect MKV track metadata:", error);
+        return [];
+    }
+}
+
+function getShakaTrackLists(player) {
+    return {
+        audio: player.getAudioTracks?.() || [],
+        video: player.getVideoTracks?.() || [],
+        text: player.getTextTracks?.() || [],
+    };
+}
+
+function describeShakaTrack(track, kind, index) {
+    const language = languageLabel(track.language);
+    const parts = [track.label, language !== "Unknown language" ? language : ""].filter(Boolean);
+    if (kind === "audio" && Number(track.channelsCount) > 0) parts.push(Number(track.channelsCount) + "ch");
+    if (kind === "video" && track.width && track.height) parts.push(track.width + "×" + track.height);
+
+    return {
+        id: "shaka-" + kind + "-" + String(track.id ?? index),
+        label: parts.join(" · ") || (kind[0].toUpperCase() + kind.slice(1) + " track " + (index + 1)),
+        language: track.language || "",
+        codec: track.codecs || track.mimeType || "",
+        supported: true,
+        selected: Boolean(track.active),
+        playerTrack: track,
+        reason: "",
+    };
+}
+
+function sourceTrackMatches(source, candidate) {
+    const sourceLanguage = normalizeLanguage(source.language);
+    const candidateLanguage = normalizeLanguage(candidate.language);
+    const languageMatches = sourceLanguage === "und" || candidateLanguage === "und" || sourceLanguage === candidateLanguage;
+    const sourceCodec = String(source.codecs || "").toLowerCase();
+    const candidateCodec = String(candidate.codecs || "").toLowerCase();
+    const codecMatches = sourceCodec && candidateCodec && sourceCodec === candidateCodec;
+    const labelMatches = source.name && candidate.label && source.name.toLowerCase() === String(candidate.label).toLowerCase();
+
+    if (!languageMatches) return false;
+    return Boolean(codecMatches || labelMatches || !sourceCodec);
+}
+
+function mapSourceTracks(sourceTracks, playerTracks) {
+    const result = {audio: [], video: [], text: []};
+
+    for (const kind of ["audio", "video", "text"]) {
+        const sources = sourceTracks.filter((track) => track.kind === kind);
+        const available = playerTracks[kind] || [];
+        const used = new Set();
+
+        if (!sources.length) {
+            result[kind] = available.map((track, index) => describeShakaTrack(track, kind, index));
+            continue;
+        }
+
+        result[kind] = sources.map((source, index) => {
+            const candidates = available
+                .map((track, candidateIndex) => ({track, candidateIndex}))
+                .filter(({track, candidateIndex}) => !used.has(candidateIndex) && sourceTrackMatches(source, track));
+
+            let match = candidates.length === 1 ? candidates[0] : candidates.find(({track}) => track.active);
+            if (!match && available.length === sources.length && !used.has(index)) {
+                match = {track: available[index], candidateIndex: index};
+            }
+            if (!match && sources.length === 1 && available.length === 1) {
+                match = {track: available[0], candidateIndex: 0};
+            }
+
+            if (match) used.add(match.candidateIndex);
+            const playerTrack = match?.track || null;
+            const supported = Boolean(playerTrack)
+                && (kind === "text" || source.mseSupported)
+                && !source.unsupportedEncoding;
+            const language = languageLabel(source.language);
+            const labelParts = [source.name, language !== "Unknown language" ? language : ""];
+            if (kind === "audio" && source.channels > 0) labelParts.push(source.channels + "ch");
+            if (kind === "video" && source.width > 0 && source.height > 0) labelParts.push(source.width + "×" + source.height);
+
+            return {
+                id: source.id,
+                label: labelParts.filter(Boolean).join(" · ") || (kind[0].toUpperCase() + kind.slice(1) + " track " + (index + 1)),
+                language: source.language,
+                codec: kind === "text" ? subtitleCodecLabel(source.codecId) : (source.codecs || source.codecId || "Unknown codec"),
+                supported,
+                selected: Boolean(playerTrack?.active),
+                playerTrack,
+                reason: supported ? "" : "Not supported by this browser",
+                sourceTrack: source,
+            };
+        });
+    }
+
+    return result;
+}
+
+export function readNativeVideoTracks(video) {
+    if (!video) return {audio: [], video: [], text: []};
+
+    const mapList = (list, kind) => Array.from(list || []).map((track, index) => ({
+        id: String(track.id || (kind + "-" + index)),
+        label: track.label || track.language || (kind[0].toUpperCase() + kind.slice(1) + " track " + (index + 1)),
+        language: track.language || "",
+        codec: track.codec || track.kind || "",
+        supported: true,
+        selected: kind === "audio"
+            ? Boolean(track.enabled)
+            : kind === "video"
+                ? Boolean(track.selected)
+                : track.mode === "showing",
+        nativeTrack: track,
+    }));
+
+    return {
+        audio: mapList(video.audioTracks, "audio"),
+        video: mapList(video.videoTracks, "video"),
+        text: mapList(Array.from(video.textTracks || []).filter((track) => track.kind === "captions" || track.kind === "subtitles"), "text"),
+    };
+}
+
+export function selectNativeVideoTrack(video, kind, selectedId = null) {
+    if (!video) return false;
+
+    if (kind === "audio") {
+        const tracks = Array.from(video.audioTracks || []);
+        const selected = tracks.find((track, index) => String(track.id || ("audio-" + index)) === String(selectedId));
+        if (!selected) return false;
+        tracks.forEach((track) => { track.enabled = track === selected; });
+        return true;
+    }
+
+    if (kind === "video") {
+        const tracks = Array.from(video.videoTracks || []);
+        const selected = tracks.find((track, index) => String(track.id || ("video-" + index)) === String(selectedId));
+        if (!selected) return false;
+        tracks.forEach((track) => { track.selected = track === selected; });
+        return true;
+    }
+
+    if (kind === "text") {
+        const tracks = Array.from(video.textTracks || []).filter((track) => track.kind === "captions" || track.kind === "subtitles");
+        const selected = selectedId === null
+            ? null
+            : tracks.find((track, index) => String(track.id || ("text-" + index)) === String(selectedId));
+        if (selectedId !== null && !selected) return false;
+        tracks.forEach((track) => { track.mode = track === selected ? "showing" : "disabled"; });
+        return true;
+    }
+
+    return false;
+}
+
+export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChanged) {
+    if (!video) throw new Error("The video element is not ready.");
+
+    const shaka = await loadShaka();
+    shaka.polyfill?.installAll?.();
+
+    const player = new shaka.Player();
+    await player.attach(video);
+
+    let sourceTracks = [];
+    const publishTracks = () => {
+        const mapped = mapSourceTracks(sourceTracks, getShakaTrackLists(player));
+        onTracksChanged?.(mapped);
+        return mapped;
+    };
+
+    const handleTracksChanged = () => publishTracks();
+    player.addEventListener("trackschanged", handleTracksChanged);
+    player.addEventListener("variantchanged", handleTracksChanged);
+    player.addEventListener("adaptation", handleTracksChanged);
+
+    try {
+        await player.load(streamUrl);
+        sourceTracks = await inspectMatroskaSourceTracks(shaka, streamUrl);
+        publishTracks();
+        return {
+            player,
+            refreshTracks: publishTracks,
+            destroy: () => {
+                player.removeEventListener("trackschanged", handleTracksChanged);
+                player.removeEventListener("variantchanged", handleTracksChanged);
+                player.removeEventListener("adaptation", handleTracksChanged);
+                return player.destroy();
+            },
+        };
+    } catch (error) {
+        player.removeEventListener("trackschanged", handleTracksChanged);
+        player.removeEventListener("variantchanged", handleTracksChanged);
+        player.removeEventListener("adaptation", handleTracksChanged);
+        await player.destroy().catch(() => {});
+        throw error;
+    }
+}

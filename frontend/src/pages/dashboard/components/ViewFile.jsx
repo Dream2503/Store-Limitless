@@ -5,6 +5,7 @@ import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils
 import {API_URL} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
+import {attachBrowserMatroskaPlayer, isMatroskaVideo, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
 
 /**
  * Keep video filenames on one line and scroll them like a station ticker only
@@ -174,6 +175,10 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const [showShortcuts, setShowShortcuts] = useState(false);
     const [textTracks, setTextTracks] = useState([]);
     const [nativeTracks, setNativeTracks] = useState({audio: [], video: [], text: []});
+    const [browserTracks, setBrowserTracks] = useState({audio: [], video: [], text: []});
+    const [browserShakaFailedFor, setBrowserShakaFailedFor] = useState("");
+    const browserShakaRef = useRef(null);
+    const browserShakaDestroyRef = useRef(null);
     const [trackMenuType, setTrackMenuType] = useState("");
     const [nativeCaptionLines, setNativeCaptionLines] = useState([]);
     const [captionsOn, setCaptionsOn] = useState(false);
@@ -186,6 +191,9 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const [activeSource, setActiveSource] = useState(streamUrl);
     const nativeBridge = useMemo(() => window.AndroidTransfers, []);
     const isNativeMedia3 = typeof nativeBridge?.openNativeVideo === "function";
+    const matroskaSource = isMatroskaVideo(file?.name);
+    const useBrowserShaka = Boolean(!isNativeMedia3 && matroskaSource && streamUrl && browserShakaFailedFor !== streamUrl);
+    const playerTrackGroups = isNativeMedia3 ? nativeTracks : browserTracks;
 
     // Keep the file-view toolbar synchronized with fullscreen state. The
     // Android Media3 bridge updates this state when system fullscreen changes,
@@ -193,6 +201,64 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     useEffect(() => {
         onFullscreenChange?.(fullscreen);
     }, [fullscreen, onFullscreenChange]);
+
+    // Desktop browsers use Shaka's experimental Matroska path for MKV files.
+    // It keeps the original stream, exposes selectable browser-compatible tracks,
+    // and retains source tracks as disabled entries when the browser cannot decode them.
+    useEffect(() => {
+        if (!useBrowserShaka || !active || !streamUrl) return undefined;
+
+        let cancelled = false;
+        setBrowserTracks({audio: [], video: [], text: []});
+        setTextTracks([]);
+        setCaptionsOn(false);
+        setTrackMenuType("");
+
+        const initialize = async () => {
+            try {
+                const controller = await attachBrowserMatroskaPlayer(
+                    videoRef.current,
+                    streamUrl,
+                    (tracks) => {
+                        if (cancelled) return;
+                        setBrowserTracks(tracks);
+                        setTextTracks(tracks.text);
+                        setCaptionsOn(tracks.text.some((track) => track.selected));
+                    },
+                );
+
+                if (cancelled) {
+                    await controller.destroy().catch(() => {});
+                    return;
+                }
+
+                browserShakaRef.current = controller.player;
+                browserShakaDestroyRef.current = controller.destroy;
+                controller.refreshTracks();
+                setPlaybackError("");
+            } catch (error) {
+                if (cancelled) return;
+                console.error("StoreLimitless browser MKV playback failed:", error);
+                browserShakaRef.current = null;
+                browserShakaDestroyRef.current = null;
+                setBrowserShakaFailedFor(streamUrl);
+                setBrowserTracks({audio: [], video: [], text: []});
+                setTextTracks([]);
+            }
+        };
+
+        void initialize();
+
+        return () => {
+            cancelled = true;
+            const destroy = browserShakaDestroyRef.current;
+            browserShakaDestroyRef.current = null;
+            browserShakaRef.current = null;
+            if (destroy) void destroy().catch((error) => {
+                console.warn("Could not release the browser MKV player:", error);
+            });
+        };
+    }, [active, streamUrl, useBrowserShaka]);
 
     // The Android Media3 engine supplies video frames and the timeline. React
     // remains responsible for the visible player controls and track menus.
@@ -459,24 +525,84 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     }, [fullscreen, isNativeMedia3, nativeBridge, revealControls]);
 
     const toggleCaptions = useCallback(() => {
-        if (isNativeMedia3) {
-            setTrackMenuType("text");
-            return;
-        }
-        const video = videoRef.current;
-        if (!video?.textTracks) return;
-        const tracks = Array.from(video.textTracks).filter((track) => track.kind === "captions" || track.kind === "subtitles");
-        if (!tracks.length) return;
-        const nextOn = !tracks.some((track) => track.mode === "showing");
-        tracks.forEach((track, index) => { track.mode = nextOn && index === 0 ? "showing" : "disabled"; });
-        setCaptionsOn(nextOn);
-    }, [isNativeMedia3]);
+        if (!playerTrackGroups.text.length) return;
+        setTrackMenuType("text");
+    }, [playerTrackGroups.text.length]);
 
     const updateTrackState = useCallback(() => {
-        const tracks = Array.from(videoRef.current?.textTracks || []).filter((track) => track.kind === "captions" || track.kind === "subtitles");
-        setTextTracks(tracks);
-        setCaptionsOn(tracks.some((track) => track.mode === "showing"));
+        if (browserShakaRef.current) return;
+        const tracks = readNativeVideoTracks(videoRef.current);
+        setBrowserTracks(tracks);
+        setTextTracks(tracks.text);
+        setCaptionsOn(tracks.text.some((track) => track.selected));
     }, []);
+
+    const turnCaptionsOff = useCallback(() => {
+        if (isNativeMedia3) {
+            nativeBridge.selectNativeVideoTrack?.("text", -1, -1);
+            setNativeCaptionLines([]);
+            setNativeTracks((current) => ({
+                ...current,
+                text: current.text.map((track) => ({...track, selected: false})),
+            }));
+        } else if (browserShakaRef.current) {
+            browserShakaRef.current.selectTextTrack(null);
+            browserShakaRef.current.setTextTrackVisibility?.(false);
+            setBrowserTracks((current) => ({
+                ...current,
+                text: current.text.map((track) => ({...track, selected: false})),
+            }));
+        } else {
+            selectNativeVideoTrack(videoRef.current, "text", null);
+            setBrowserTracks((current) => ({
+                ...current,
+                text: current.text.map((track) => ({...track, selected: false})),
+            }));
+        }
+        setTextTracks((current) => current.map((track) => ({...track, selected: false})));
+        setCaptionsOn(false);
+        setTrackMenuType("");
+    }, [isNativeMedia3, nativeBridge]);
+
+    const selectPlayerTrack = useCallback((kind, track) => {
+        if (!track?.supported) return;
+
+        if (isNativeMedia3) {
+            nativeBridge.selectNativeVideoTrack?.(kind, Number(track.groupIndex), Number(track.trackIndex));
+            if (kind === "text") setNativeCaptionLines([]);
+            setNativeTracks((current) => ({
+                ...current,
+                [kind]: current[kind].map((item) => ({...item, selected: item.id === track.id})),
+            }));
+        } else if (browserShakaRef.current && track.playerTrack) {
+            const player = browserShakaRef.current;
+            if (kind === "audio") player.selectAudioTrack(track.playerTrack, 3);
+            else if (kind === "video") player.selectVideoTrack(track.playerTrack, true, 3);
+            else {
+                player.selectTextTrack(track.playerTrack);
+                player.setTextTrackVisibility?.(true);
+            }
+            setBrowserTracks((current) => ({
+                ...current,
+                [kind]: current[kind].map((item) => ({...item, selected: item.id === track.id})),
+            }));
+        } else if (track.nativeTrack) {
+            const selected = selectNativeVideoTrack(videoRef.current, kind, track.id);
+            if (!selected) return;
+            setBrowserTracks((current) => ({
+                ...current,
+                [kind]: current[kind].map((item) => ({...item, selected: item.id === track.id})),
+            }));
+        } else {
+            return;
+        }
+
+        if (kind === "text") {
+            setCaptionsOn(true);
+            setNativeCaptionLines([]);
+        }
+        setTrackMenuType("");
+    }, [isNativeMedia3, nativeBridge]);
 
     const handleLoadedMetadata = useCallback((event) => {
         const video = event.currentTarget;
@@ -527,6 +653,12 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             nativeBridge.retryNativeVideo?.();
             return;
         }
+        if (matroskaSource && browserShakaFailedFor === streamUrl) {
+            setPlaybackError("");
+            setBuffering(true);
+            setBrowserShakaFailedFor("");
+            return;
+        }
         const video = videoRef.current;
         if (!video) return;
         setPlaybackError("");
@@ -545,7 +677,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             setBuffering(false);
             setPlaybackError(`Playback could not restart: ${error?.message || "unknown media error"}`);
         }
-    }, [isNativeMedia3, nativeBridge]);
+    }, [browserShakaFailedFor, isNativeMedia3, matroskaSource, nativeBridge, streamUrl]);
 
     const openWithAnotherPlayer = useCallback(() => {
         const bridge = window.AndroidTransfers;
@@ -898,18 +1030,23 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     }, [handleKeyboardShortcut]);
 
     useEffect(() => {
-        const tracks = videoRef.current?.textTracks;
-        if (!tracks || isNativeMedia3) return undefined;
-        tracks.addEventListener?.("addtrack", updateTrackState);
-        tracks.addEventListener?.("removetrack", updateTrackState);
-        tracks.addEventListener?.("change", updateTrackState);
+        const video = videoRef.current;
+        if (!video || isNativeMedia3 || useBrowserShaka) return undefined;
+        const collections = [video.audioTracks, video.videoTracks, video.textTracks].filter(Boolean);
+        collections.forEach((tracks) => {
+            tracks.addEventListener?.("addtrack", updateTrackState);
+            tracks.addEventListener?.("removetrack", updateTrackState);
+            tracks.addEventListener?.("change", updateTrackState);
+        });
         updateTrackState();
         return () => {
-            tracks.removeEventListener?.("addtrack", updateTrackState);
-            tracks.removeEventListener?.("removetrack", updateTrackState);
-            tracks.removeEventListener?.("change", updateTrackState);
+            collections.forEach((tracks) => {
+                tracks.removeEventListener?.("addtrack", updateTrackState);
+                tracks.removeEventListener?.("removetrack", updateTrackState);
+                tracks.removeEventListener?.("change", updateTrackState);
+            });
         };
-    }, [activeSource, isNativeMedia3, updateTrackState]);
+    }, [activeSource, isNativeMedia3, updateTrackState, useBrowserShaka]);
 
 
     useEffect(() => {
@@ -1020,14 +1157,15 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             onKeyDown={revealControls}
         >
             <style>{PLAYER_STYLES
+                + ".ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px;}"
                 + ".ytp-video::cue{font-size:" + captionFontSize + "px;background-color:transparent!important;text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 3px rgba(0,0,0,.85);}"
                 + (isNativeMedia3
-                    ? ".ytp-player.ytp-native-media3{background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px}.ytp-native-caption{position:absolute;z-index:14;left:4%;right:4%;bottom:12%;text-align:center;pointer-events:none;white-space:pre-line;color:#fff;background:transparent;font-size:" + captionFontSize + "px;line-height:1.35;padding:0;border:0;border-radius:0;-webkit-text-stroke:.35px rgba(0,0,0,.9);text-shadow:0 1px 2px rgba(0,0,0,.98),0 0 3px rgba(0,0,0,.9)}"
+                    ? ".ytp-player.ytp-native-media3{background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-native-caption{position:absolute;z-index:14;left:4%;right:4%;bottom:12%;text-align:center;pointer-events:none;white-space:pre-line;color:#fff;background:transparent;font-size:" + captionFontSize + "px;line-height:1.35;padding:0;border:0;border-radius:0;-webkit-text-stroke:.35px rgba(0,0,0,.9);text-shadow:0 1px 2px rgba(0,0,0,.98),0 0 3px rgba(0,0,0,.9)}"
                     : "")}</style>
             <video
                 ref={videoRef}
                 className="ytp-video"
-                src={isNativeMedia3 ? undefined : activeSource}
+                src={isNativeMedia3 || useBrowserShaka ? undefined : activeSource}
                 preload="metadata"
                 playsInline
                 controls={false}
@@ -1118,16 +1256,16 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                     <span className="ytp-time" aria-live="off">{formatTime(currentTime)} / {formatTime(duration)}</span>
                     <div className="ytp-spacer" />
 
-                    {isNativeMedia3 && nativeTracks.audio.length > 0 && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose audio track" title="Choose audio track" onClick={() => setTrackMenuType("audio")}>AUDIO {nativeTracks.audio.length}</button>}
-                    {isNativeMedia3 && nativeTracks.video.length > 1 && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose video track" title="Choose video track" onClick={() => setTrackMenuType("video")}>VIDEO {nativeTracks.video.length}</button>}
+                    {playerTrackGroups.audio.length > 0 && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose audio track" title="Choose audio track" onClick={() => setTrackMenuType("audio")}>AUDIO {playerTrackGroups.audio.length}</button>}
+                    {playerTrackGroups.video.length > 1 && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose video track" title="Choose video track" onClick={() => setTrackMenuType("video")}>VIDEO {playerTrackGroups.video.length}</button>}
 
-                    {textTracks.length > 0 && <button type="button" className="ytp-button" aria-label={captionsOn ? "Choose subtitles, currently on" : "Choose subtitles"} aria-pressed={captionsOn} title={captionsOn ? "Subtitle track (C)" : "Choose subtitles (C)"} onClick={toggleCaptions}><span style={{fontSize:12,fontWeight:800,letterSpacing:"-.5px",border:captionsOn?"1px solid #fff":"1px solid transparent",borderRadius:3,padding:"2px 3px"}}>CC</span></button>}
+                    {playerTrackGroups.text.length > 0 && <button type="button" className="ytp-button ytp-track-button" aria-label={captionsOn ? "Choose subtitles, currently on" : "Choose subtitles"} aria-pressed={captionsOn} title={captionsOn ? "Subtitle track (C)" : "Choose subtitles (C)"} onClick={toggleCaptions}><span style={{fontSize:12,fontWeight:800,letterSpacing:"-.5px",border:captionsOn?"1px solid #fff":"1px solid transparent",borderRadius:3,padding:"2px 3px"}}>CC</span></button>}
 
                     <button type="button" className="ytp-button" aria-label={fullscreen ? "Exit fullscreen" : "Full screen"} title={fullscreen ? "Exit fullscreen (F)" : "Full screen (F)"} onClick={() => void toggleFullscreen()}>{icon(fullscreen ? "exitFullscreen" : "fullscreen")}</button>
                 </div>
             </div>
 
-            {trackMenuType && isNativeMedia3 && <div className="ytp-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setTrackMenuType(""); }}>
+            {trackMenuType && <div className="ytp-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setTrackMenuType(""); }}>
                 <div className="ytp-modal" role="dialog" aria-modal="true" aria-labelledby="ytp-track-title">
                     <div className="ytp-modal-header">
                         <div id="ytp-track-title" className="ytp-modal-title">{trackMenuType === "audio" ? "Audio track" : trackMenuType === "video" ? "Video track" : "Subtitles"}</div>
@@ -1137,42 +1275,29 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                         {trackMenuType === "text" && <button
                             type="button"
                             className="flex w-full items-center gap-3 rounded px-2 py-3 text-left text-sm text-white hover:bg-white/5"
-                            onClick={() => {
-                                nativeBridge.selectNativeVideoTrack?.("text", -1, -1);
-                                setNativeCaptionLines([]);
-                                setCaptionsOn(false);
-                                setTrackMenuType("");
-                            }}
+                            onClick={turnCaptionsOff}
                         >
                             <span className="min-w-0 flex-1">Off</span>
-                            {!nativeTracks.text.some((track) => track.selected) && icon("check", 16)}
+                            {!playerTrackGroups.text.some((track) => track.selected) && icon("check", 16)}
                         </button>}
-                        {(nativeTracks[trackMenuType] || []).map((track) => (
+                        {(playerTrackGroups[trackMenuType] || []).map((track) => (
                             <button
                                 type="button"
                                 key={track.id}
                                 disabled={!track.supported}
-                                title={!track.supported ? "This track is present in the file but this device cannot decode it." : track.label}
+                                title={!track.supported ? (track.reason || (isNativeMedia3 ? "This track is present in the file but this device cannot decode it." : "This track is present in the file but this browser cannot decode it.")) : track.label}
                                 className="flex w-full items-center gap-3 rounded px-2 py-3 text-left text-sm text-white transition-colors hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-45"
-                                onClick={() => {
-                                    if (!track.supported) return;
-                                    nativeBridge.selectNativeVideoTrack?.(trackMenuType, Number(track.groupIndex), Number(track.trackIndex));
-                                    if (trackMenuType === "text") {
-                                        setCaptionsOn(true);
-                                        setNativeCaptionLines([]);
-                                    }
-                                    setTrackMenuType("");
-                                }}
+                                onClick={() => selectPlayerTrack(trackMenuType, track)}
                             >
                                 <span className="min-w-0 flex-1">
                                     <span className="block break-words">{track.label || track.language || "Unknown track"}</span>
-                                    {!track.supported && <span className="mt-0.5 block text-[11px] text-[#ffb1b5]">Not supported on this device</span>}
+                                    {!track.supported && <span className="mt-0.5 block text-[11px] text-[#ffb1b5]">{track.reason || (isNativeMedia3 ? "Not supported on this device" : "Not supported by this browser")}</span>}
                                     {track.codec && <span className="mt-0.5 block text-[10px] text-white/45">{track.codec}</span>}
                                 </span>
                                 {track.selected && icon("check", 16)}
                             </button>
                         ))}
-                        {!(nativeTracks[trackMenuType] || []).length && <p className="px-2 py-4 text-xs text-white/55">No tracks were discovered in this video.</p>}
+                        {!(playerTrackGroups[trackMenuType] || []).length && <p className="px-2 py-4 text-xs text-white/55">No tracks were discovered in this video.</p>}
                     </div>
                 </div>
             </div>}

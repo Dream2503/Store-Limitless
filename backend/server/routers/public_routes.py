@@ -948,7 +948,7 @@ async def _public_compatible_audio_response(
         )
 
     cache_path = _audio_transcode_cache_path(file, audio_index, channels)
-    if cache_path.is_file() and cache_path.stat().st_size > 0:
+    if start_seconds <= 0.05 and cache_path.is_file() and cache_path.stat().st_size > 0:
         return await _audio_cache_file_response(
             cache_path,
             request,

@@ -178,8 +178,9 @@ def fingerprint_sources(paths: list[Path]) -> str:
                 item for item in path.rglob("*")
                 if item.is_file() and "__pycache__" not in item.parts and item.suffix.lower() in {
                     ".py", ".js", ".jsx", ".ts", ".tsx", ".css", ".json", ".html",
-                    ".svg", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".woff",
-                    ".woff2", ".ttf", ".otf", ".mp4", ".webm",
+                    ".kt", ".java", ".xml", ".kts", ".gradle", ".properties",
+                    ".toml", ".yaml", ".yml", ".svg", ".png", ".jpg", ".jpeg",
+                    ".webp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".webm",
                 }
             )
     for file_path in sorted(set(files), key=lambda item: item.relative_to(ROOT).as_posix()):

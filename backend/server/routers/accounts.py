@@ -210,10 +210,9 @@ def _validate_clipboard_file(file_data: str) -> tuple[str, int]:
 
     mime_type = header[5:-7].strip().lower()
     mime_parts = mime_type.split("/", 1)
-    mime_token_characters = "!#    if not re.fullmatch(r"[a-z0-9][a-z0-9!#def _get_clipboard_file_sync(username: str) -> File | None:^_.+-]*/[a-z0-9][a-z0-9!#def _get_clipboard_file_sync(username: str) -> File | None:^_.+-]*", mime_type):
-        raise HTTPException(status_code=400, detail="Clipboard file MIME type is invalid")^_.+-"
+    mime_token_characters = "!#$&^_.+-"
     if len(mime_parts) != 2 or any(
-            not part or not all(character.isalnum() or character in mime_token_characters for character in part)
+            not part or not all(character.isascii() and (character.isalnum() or character in mime_token_characters) for character in part)
             for part in mime_parts
     ):
         raise HTTPException(status_code=400, detail="Clipboard file MIME type is invalid")

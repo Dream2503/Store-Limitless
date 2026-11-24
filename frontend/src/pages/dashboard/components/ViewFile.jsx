@@ -1018,7 +1018,6 @@ function VideoPlayer({file, streamUrl, active = true}) {
                     : "")}</style>
             <video
                 ref={videoRef}
-                autoPlay={active && !isNativeMedia3}
                 className="ytp-video"
                 src={isNativeMedia3 ? undefined : activeSource}
                 preload="metadata"

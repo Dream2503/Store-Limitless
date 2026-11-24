@@ -23,6 +23,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -121,7 +122,15 @@ internal class NativeMedia3Controller(
                     )
                     .build()
 
-                val exo = ExoPlayer.Builder(activity)
+                // Keep platform decoders first, then let the FFmpeg extension
+                // handle audio formats such as AC-3 when Android has no decoder.
+                // Decoder fallback also allows Media3 to try another platform
+                // decoder when the first matching codec cannot be initialized.
+                val renderersFactory = DefaultRenderersFactory(activity)
+                    .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                    .setEnableDecoderFallback(true)
+
+                val exo = ExoPlayer.Builder(activity, renderersFactory)
                     .setLoadControl(loadControl)
                     .setAudioAttributes(AudioAttributes.DEFAULT, true)
                     .setHandleAudioBecomingNoisy(true)

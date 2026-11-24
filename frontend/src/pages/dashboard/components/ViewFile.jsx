@@ -508,6 +508,11 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         if (video.paused || video.ended) {
             setPlaybackError("");
             setBuffering(true);
+            if (audioContextRef.current?.state === "suspended") {
+                void audioContextRef.current.resume().catch((error) => {
+                    console.warn("StoreLimitless could not resume browser audio:", error);
+                });
+            }
             armBufferWatchdog();
             void video.play()
                 .then(() => showCenterFeedback("play"))
@@ -668,8 +673,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     }, [changeVolume, volume]);
 
     const toggleMute = useCallback(() => {
-        const video = videoRef.current;
-        const nextMuted = isNativeMedia3 ? !muted : video ? !video.muted : !muted;
+        const nextMuted = !muted;
         if (isNativeMedia3) nativeBridge.setNativeVideoVolume?.(volume, nextMuted);
         else applyBrowserVolume(volume, nextMuted);
         setMuted(nextMuted);
@@ -1311,6 +1315,14 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             spaceHoldActiveRef.current = false;
             spaceKeyDownRef.current = false;
             longPressActiveRef.current = false;
+            audioGainRef.current?.disconnect();
+            audioSourceRef.current?.disconnect();
+            if (audioContextRef.current && audioContextRef.current.state !== "closed") {
+                void audioContextRef.current.close().catch(() => {});
+            }
+            audioGainRef.current = null;
+            audioSourceRef.current = null;
+            audioContextRef.current = null;
         };
     }, [isNativeMedia3, nativeBridge]);
 

@@ -1617,6 +1617,13 @@ export default function ShakaMkvLab() {
         }
     };
 
+    const onMediaVolumeChange = (event) => {
+        if (event.currentTarget === videoRef.current && externalAudioActiveRef.current) {
+            const video = videoRef.current;
+            if (video && !video.muted) video.muted = true;
+        }
+    };
+
     const onMediaError = (event) => {
         const mediaError = event.currentTarget?.error;
         const errorNames = {
@@ -1694,6 +1701,7 @@ export default function ShakaMkvLab() {
                     onSeeking={onMediaSeeking}
                     onTimeUpdate={onMediaTimeUpdate}
                     onRateChange={onMediaRateChange}
+                    onVolumeChange={onMediaVolumeChange}
                     onError={onMediaError}
                     onWaiting={onMediaWaiting}
                     onCanPlay={onMediaCanPlay}

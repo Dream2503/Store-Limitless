@@ -250,26 +250,61 @@ internal object EmbeddedPythonRuntime {
         transferDirectory: File,
         buildInfo: JSONObject
     ): Boolean {
-        val marker = File(context.filesDir, ".storelimitless-backend-build")
-        val expected = buildInfo.getString("backendFingerprint")
-        if (marker.isFile && marker.readText().trim() == expected) {
+        val backendMarker = File(context.filesDir, ".storelimitless-backend-build")
+        val expectedBackend = buildInfo.getString("backendFingerprint")
+        val backendChanged = !backendMarker.isFile ||
+            backendMarker.readText().trim() != expectedBackend
+
+        val frontendMarker = File(File(context.filesDir, FRONTEND_DIR), ".storelimitless-version")
+        val expectedFrontend = buildInfo.getString("frontendFingerprint")
+        val frontendChanged = !frontendMarker.isFile ||
+            frontendMarker.readText().trim() != expectedFrontend
+
+        if (!backendChanged && !frontendChanged) {
             return false
         }
 
-        Log.i(TAG, "Backend build changed; clearing disposable runtime caches.")
+        Log.i(
+            TAG,
+            "Runtime build changed; backendChanged=$backendChanged " +
+                "frontendChanged=$frontendChanged. Clearing disposable caches."
+        )
 
-        // These directories contain generated Python state and temporary data,
-        // not user files, transfer records, or the SQLite job/session database.
-        listOf(".cache", ".tmp", ".home").forEach { name ->
-            val directory = File(transferDirectory, name)
-            if (directory.exists()) {
-                check(directory.deleteRecursively()) {
-                    "Could not clear the old runtime cache: ${directory.absolutePath}"
+        if (backendChanged) {
+            // These directories contain generated Python state and temporary
+            // data, not user files, transfer records, or SQLite job/session state.
+            listOf(".cache", ".tmp", ".home").forEach { name ->
+                val directory = File(transferDirectory, name)
+                if (directory.exists()) {
+                    check(directory.deleteRecursively()) {
+                        "Could not clear the old runtime cache: ${directory.absolutePath}"
+                    }
                 }
+            }
+
+            // Remove Python bytecode caches that may shadow freshly packaged source.
+            context.filesDir.walkTopDown()
+                .filter { it.isDirectory && it.name == "__pycache__" }
+                .toList()
+                .forEach { directory ->
+                    check(directory.deleteRecursively()) {
+                        "Could not clear Python bytecode cache: ${directory.absolutePath}"
+                    }
+                }
+
+            val temporaryMarker = File(context.filesDir, backendMarker.name + ".tmp")
+            temporaryMarker.writeText(expectedBackend + "\n", Charsets.UTF_8)
+            if (backendMarker.exists()) {
+                check(backendMarker.delete()) { "Could not replace the backend build marker." }
+            }
+            check(temporaryMarker.renameTo(backendMarker)) {
+                "Could not save the backend build marker."
             }
         }
 
         // WebView HTTP cache and temporary updater downloads are disposable.
+        // Clear it for either frontend or backend changes so no old local API/UI
+        // response survives the newly installed package.
         if (context.cacheDir.exists()) {
             check(context.cacheDir.deleteRecursively()) {
                 "Could not clear the old application cache."
@@ -279,25 +314,7 @@ internal object EmbeddedPythonRuntime {
             "Could not recreate the application cache directory."
         }
 
-        // Remove Python bytecode caches that may shadow freshly packaged source.
-        context.filesDir.walkTopDown()
-            .filter { it.isDirectory && it.name == "__pycache__" }
-            .toList()
-            .forEach { directory ->
-                check(directory.deleteRecursively()) {
-                    "Could not clear Python bytecode cache: ${directory.absolutePath}"
-                }
-            }
-
-        val temporaryMarker = File(context.filesDir, marker.name + ".tmp")
-        temporaryMarker.writeText(expected + "\n", Charsets.UTF_8)
-        if (marker.exists()) {
-            check(marker.delete()) { "Could not replace the backend build marker." }
-        }
-        check(temporaryMarker.renameTo(marker)) {
-            "Could not save the backend build marker."
-        }
-        return true
+        return backendChanged
     }
 
     private fun installFrontendAssets(

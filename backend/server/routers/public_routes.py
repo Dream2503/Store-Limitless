@@ -536,7 +536,83 @@ async def _run_background_audio_prepare(file: File, audio_index: int) -> None:
             }
 
             ffmpeg_path = await asyncio.to_thread(get_ffmpeg_path)
+            ffprobe_path = ffmpeg_path.with_name(
+                "ffprobe.exe" if ffmpeg_path.suffix.lower() == ".exe" else "ffprobe"
+            )
             server, input_url = await _start_private_ffmpeg_input_server(file)
+
+            # A separate M4A file must preserve the source audio's offset relative
+            # to the first video track. M4A edit lists can normalize stream PTS in
+            # browser playback, so measure the offset and encode it as real silence.
+            probe = await asyncio.create_subprocess_exec(
+                str(ffprobe_path),
+                "-v", "error",
+                "-show_entries", "stream=codec_type,start_time",
+                "-of", "json",
+                input_url,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            probe_stdout, probe_stderr = await asyncio.wait_for(
+                probe.communicate(),
+                timeout=180,
+            )
+            if probe.returncode != 0:
+                detail = sanitize_sensitive_urls(
+                    probe_stderr.decode("utf-8", "replace")
+                ).strip()[:500]
+                raise RuntimeError(detail or "FFprobe could not inspect source track start times.")
+
+            probe_data = json.loads(probe_stdout.decode("utf-8", "replace"))
+            source_streams = probe_data.get("streams", [])
+            source_audio = [
+                stream for stream in source_streams
+                if stream.get("codec_type") == "audio"
+            ]
+            source_video = [
+                stream for stream in source_streams
+                if stream.get("codec_type") == "video"
+            ]
+            if audio_index >= len(source_audio):
+                raise RuntimeError(
+                    f"FFprobe found {len(source_audio)} audio streams, but track {audio_index} was requested."
+                )
+
+            def stream_start_time(stream: dict[str, object]) -> float:
+                try:
+                    return float(stream.get("start_time", 0.0))
+                except (TypeError, ValueError):
+                    return 0.0
+
+            video_start = stream_start_time(source_video[0]) if source_video else 0.0
+            audio_start = stream_start_time(source_audio[audio_index])
+            audio_offset = audio_start - video_start
+            offset_samples = round(abs(audio_offset) * 48000)
+
+            if offset_samples >= 48 and audio_offset > 0:
+                audio_filter = (
+                    "aresample=48000,asetpts=PTS-STARTPTS,"
+                    f"adelay={offset_samples}S:all=1"
+                )
+            elif offset_samples >= 48 and audio_offset < 0:
+                audio_filter = (
+                    "aresample=48000,"
+                    f"atrim=start_sample={offset_samples},"
+                    "asetpts=PTS-STARTPTS"
+                )
+            else:
+                audio_filter = "aresample=48000,asetpts=PTS-STARTPTS"
+
+            write_log(
+                "INFO",
+                Database,
+                "MEDIA AUDIO PREPARE",
+                file.username,
+                f"Source audio timing file_id={file.id} audio_index={audio_index} "
+                f"video_start={video_start:.6f} audio_start={audio_start:.6f} "
+                f"relative_offset={audio_offset:.6f}s",
+            )
 
             command = [
                 str(ffmpeg_path),
@@ -544,14 +620,12 @@ async def _run_background_audio_prepare(file: File, audio_index: int) -> None:
                 "-loglevel", "error",
                 "-nostdin",
                 "-y",
-                "-copyts",
-                "-start_at_zero",
                 "-i", input_url,
                 "-map", f"0:a:{audio_index}",
                 "-vn",
                 "-sn",
                 "-dn",
-                "-af", "aresample=48000",
+                "-af", audio_filter,
                 "-c:a", "aac",
                 "-profile:a", "aac_low",
                 "-b:a", "192k",

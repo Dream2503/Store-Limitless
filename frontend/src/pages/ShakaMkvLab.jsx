@@ -87,6 +87,7 @@ function createManualStream(id, codecType) {
         profile: "",
         pix_fmt: "",
         codec_tag_string: "",
+        level: "",
         width: "",
         height: "",
         avg_frame_rate: "",
@@ -327,7 +328,7 @@ export default function ShakaMkvLab() {
                         codec_type: stream.codec_type,
                         codec_name: stream.codec_name.trim().toLowerCase(),
                     };
-                    ["profile", "pix_fmt", "codec_tag_string", "avg_frame_rate"].forEach((field) => {
+                    ["profile", "pix_fmt", "codec_tag_string", "avg_frame_rate", "level"].forEach((field) => {
                         if (stream[field].trim()) result[field] = stream[field].trim();
                     });
                     ["width", "height", "bit_rate", "channels", "sample_rate"].forEach((field) => {
@@ -682,6 +683,9 @@ export default function ShakaMkvLab() {
                                     </label>
                                     <label className="text-[11px] text-white/55">Codec tag (video)
                                         <input className={inputClass} value={stream.codec_tag_string} onChange={(event) => updateManualStream(stream.id, "codec_tag_string", event.target.value)} placeholder="hvc1 / hev1"/>
+                                    </label>
+                                    <label className="text-[11px] text-white/55">Codec level (ffprobe level value)
+                                        <input className={inputClass} value={stream.level} onChange={(event) => updateManualStream(stream.id, "level", event.target.value)} placeholder="153"/>
                                     </label>
                                     <label className="text-[11px] text-white/55">Language
                                         <input className={inputClass} value={stream.language} onChange={(event) => updateManualStream(stream.id, "language", event.target.value)} placeholder="eng / hin"/>

@@ -604,6 +604,16 @@ class MainActivity : Activity() {
 
     private fun launchUpdateInstaller(apkFile: File) {
         try {
+            // Ask the embedded API/worker loop to shut down cleanly before
+            // Android replaces the APK. Persistent transfer records and user
+            // files are intentionally preserved; the next process compares
+            // the packaged backend fingerprint and rebuilds disposable caches.
+            EmbeddedPythonRuntime.stop()
+            if (::webView.isInitialized) {
+                webView.stopLoading()
+                webView.clearCache(true)
+            }
+
             val apkUri = FileProvider.getUriForFile(
                 this,
                 "$packageName.fileprovider",

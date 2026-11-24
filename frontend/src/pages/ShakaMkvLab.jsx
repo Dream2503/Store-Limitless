@@ -1693,6 +1693,14 @@ export default function ShakaMkvLab() {
 
     const onMediaSeeking = (event) => {
         if (!externalAudioActiveRef.current || event.currentTarget !== videoRef.current) return;
+        // Stop the old language during a scrub. Reopen the stream only after the
+        // browser has landed on the final seek position (onSeeked).
+        suppressAudioPauseRef.current = true;
+        audioRef.current?.pause();
+    };
+
+    const onMediaSeeked = (event) => {
+        if (!externalAudioActiveRef.current || event.currentTarget !== videoRef.current) return;
         const video = videoRef.current;
         if (video) restartExternalAudioAt(Math.max(0, video.currentTime || 0));
     };
@@ -1815,6 +1823,7 @@ export default function ShakaMkvLab() {
                     onPlaying={onMediaPlaying}
                     onPause={onMediaPause}
                     onSeeking={onMediaSeeking}
+                    onSeeked={onMediaSeeked}
                     onTimeUpdate={onMediaTimeUpdate}
                     onRateChange={onMediaRateChange}
                     onVolumeChange={onMediaVolumeChange}

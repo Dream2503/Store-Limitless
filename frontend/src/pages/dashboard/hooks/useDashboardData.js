@@ -143,7 +143,7 @@ export default function useDashboardData(currentFolder, navigate) {
             try {
                 // The backend returns active and trashed files/folders together,
                 // along with storage usage. This replaces a request per directory.
-                const treeData = await getJSON(`${API_URL}/auth/tree`, token);
+                const treeData = await getJSON(`${API_URL}/auth/tree?refresh=true`, token);
                 if (getToken() !== token) return;
                 const directoryData = treeData?.directories ?? treeData?.folders;
                 const fileData = treeData?.files;

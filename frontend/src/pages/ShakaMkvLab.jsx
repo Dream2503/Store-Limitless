@@ -2141,7 +2141,14 @@ export default function ShakaMkvLab() {
                 setAudioConversionLabel("");
                 externalAudioShouldPlayRef.current = false;
                 audioSelectionGenerationRef.current += 1;
-                clearExternalAudioSource();
+                if (externalAudioPreparedRef.current) {
+                    // Keep the fully prepared file loaded. Resume is an in-cache
+                    // seek/play operation and must not start another conversion.
+                    suppressAudioPauseRef.current = true;
+                    audioRef.current?.pause();
+                } else {
+                    clearExternalAudioSource();
+                }
             }
             setPlaying(false);
             appendLog("INFO", "Media playback paused.");
@@ -2166,6 +2173,14 @@ export default function ShakaMkvLab() {
         setExternalAudioPlaying(false);
         if (externalAudioShouldPlayRef.current) pauseVideoForAudioBuffer();
         audioSelectionGenerationRef.current += 1;
+
+        if (externalAudioPreparedRef.current) {
+            // Keep the cached source attached; only pause its clock during the seek.
+            suppressAudioPauseRef.current = true;
+            audioRef.current?.pause();
+            return;
+        }
+
         clearExternalAudioSource();
     };
 
@@ -2249,6 +2264,7 @@ export default function ShakaMkvLab() {
         };
         if (isExternalAudio && mediaError?.code !== 1) {
             externalAudioShouldPlayRef.current = false;
+            externalAudioPreparedRef.current = false;
             audioSelectionGenerationRef.current += 1;
             clearExternalAudioSource();
             externalAudioActiveRef.current = false;

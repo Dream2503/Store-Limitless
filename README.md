@@ -841,6 +841,36 @@ preview depends on the browser's supported codecs; VLC can handle formats the br
 
 Treat the copied stream URL as a bearer link: anyone who has it can access the shared file, and the current signed-token format has no expiry timestamp.
 
+#### Isolated Shaka MKV compatibility lab
+
+The authenticated `/shaka-mkv-lab` route is an isolated browser experiment. It does not replace the production HTML5 player, modify `ViewFile.jsx`, change the FastAPI streaming route, or touch Android Media3. It loads the pinned Shaka Player 5.3.6 **experimental** browser bundle from:
+
+`https://cdn.jsdelivr.net/npm/shaka-player@5.3.6/dist/shaka-player.experimental.js`
+
+The regular `shaka-player.compiled.js` build does not include the experimental Matroska parser. The exact upstream feature and build documentation is in the [Shaka Matroska (MKV) feature section](https://github.com/shaka-project/shaka-player/blob/main/README.md#matroska-mkv-features-experimental) and [Shaka build list](https://github.com/shaka-project/shaka-player/blob/main/README.md#builds). The parser requires an MKV Cues seek index, HTTP byte ranges, MSE, and browser decoding support for the selected codecs. The published subtitle list includes SRT, ASCII, SSA and ASS, but not PGS bitmap subtitles.
+
+Before browser testing, inspect the original media files locally:
+
+```bash
+# Ubuntu / Debian
+sudo apt install ffmpeg mkvtoolnix
+
+python3 scripts/internal/inspect-shaka-mkv.py \
+  --output-dir "$HOME/Downloads/shaka-inspections" \
+  "/path/to/10-bit-HEVC.mkv" \
+  "/path/to/AC3-multiple-audio.mkv" \
+  "/path/to/multiple-video-tracks.mkv" \
+  "/path/to/PGS-subtitles.mkv"
+```
+
+The helper runs `ffprobe` to inventory every stream and `mkvinfo --all --positions` to look for the Matroska Cues element. Upload each generated `.shaka-inspection.json` report to the lab. The script does not upload source media or expose local absolute paths in the JSON. A Cues result of “not verified” means MKVToolNix was unavailable or failed; do not treat it as a pass.
+
+Open `/shaka-mkv-lab` in each target browser, load the same real StoreLimitless file by ID, and attach its inspection JSON. Save one result per file/browser. `navigator.mediaCapabilities.decodingInfo()` results are estimates for the reported MSE codec configuration, not proof that the MKV demuxer or track switch works. The HEVC codec string is a candidate derived from ffprobe metadata and should be interpreted as such. Verify audio switching by listening, A/V sync manually, subtitle rendering separately, and seeking with the built-in test. Record dropped and decoded video-frame counters during playback.
+
+Test at minimum Chrome on Ubuntu and Chrome on Windows; add Edge and Firefox where available. PGS is expected to be unsupported by the documented MKV subtitle list. The hevc.js Shaka plugin is a separate HEVC-to-H.264 fMP4 segment transmuxer that uses WebAssembly decoding plus WebCodecs encoding; its documented Shaka integration is for fMP4 segment streams, not proven for this raw MKV parser. It is deliberately not enabled in the MKV lab. See the [hevc.js Shaka plugin documentation](https://www.hevcjs.dev/docs/shaka-plugin.html).
+
+Do not integrate Shaka into the production player unless the actual files pass playback, audio/video track switching, seeking, sync, and dropped-frame checks in the target browsers. If HEVC or AC-3 fails, stop the raw-MKV experiment and evaluate server-side stream-copy remuxing to fMP4 HLS/DASH, AC-3 to AAC conversion, and PGS-to-WebVTT OCR as a separate design. Do not add a custom browser demuxer or a custom WebCodecs playback pipeline as a shortcut.
+
 - `constants.js` centralizes the API URL, navigation entries, and shared keys/styles.
 - `utils.js` contains shared path, token, file-kind, route, and selection helpers. `getFileKind()` maps common code, configuration, text, Markdown,
   PDF, audio, and video extensions to their viewer types.

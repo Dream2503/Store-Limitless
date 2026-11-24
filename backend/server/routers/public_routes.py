@@ -1073,6 +1073,105 @@ async def _audio_cache_file_response(
     )
 
 
+async def _audio_segment_response(
+        token: str,
+        audio_index: int,
+        segment_index: int,
+        request: Request,
+        *,
+        head_only: bool,
+) -> Response:
+    """Serve one completed fMP4 audio segment with byte-range support."""
+
+    if audio_index < 0 or audio_index > 31 or segment_index < 0 or segment_index > 100000:
+        raise HTTPException(status_code=422, detail="Invalid audio track or segment index.", headers=_public_cors_headers(request))
+
+    file = await _owned_public_file(token, request)
+    if not file.name.lower().endswith((".mkv", ".mka", ".mk3d")):
+        raise HTTPException(status_code=415, detail="Audio segments are available for Matroska files only.", headers=_public_cors_headers(request))
+
+    cache_path = _audio_segment_cache_path(file, audio_index, segment_index)
+    if not cache_path.is_file() or cache_path.stat().st_size <= 0:
+        state = await _audio_segment_status(file, audio_index, segment_index)
+        return JSONResponse(
+            {"detail": "The requested audio segment is not ready yet.", **state},
+            status_code=425,
+            headers={**_public_cors_headers(request), "Retry-After": "1"},
+        )
+
+    return await _audio_cache_file_response(
+        cache_path,
+        request,
+        head_only=head_only,
+        content_type='audio/mp4; codecs="mp4a.40.2"',
+        filename=f"audio-segment-{segment_index}.mp4",
+    )
+
+
+@router.post("/stream/{token}/audio/{audio_index}/segments/{segment_index}/prepare")
+async def prepare_private_audio_segment(
+        token: str,
+        audio_index: int,
+        segment_index: int,
+        request: Request,
+) -> JSONResponse:
+    """Queue only one bounded source-time audio segment for background demuxing."""
+
+    if audio_index < 0 or audio_index > 31 or segment_index < 0 or segment_index > 100000:
+        raise HTTPException(status_code=422, detail="Invalid audio track or segment index.", headers=_public_cors_headers(request))
+
+    file = await _owned_public_file(token, request)
+    if not file.name.lower().endswith((".mkv", ".mka", ".mk3d")):
+        raise HTTPException(status_code=415, detail="Audio segment preparation requires a Matroska file.", headers=_public_cors_headers(request))
+
+    try:
+        state = await _start_audio_segment_prepare(file, audio_index, segment_index)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error), headers=_public_cors_headers(request)) from error
+    return JSONResponse(state, status_code=202 if state["status"] != "ready" else 200, headers=_public_cors_headers(request))
+
+
+@router.get("/stream/{token}/audio/{audio_index}/segments/{segment_index}/status")
+async def private_audio_segment_status(
+        token: str,
+        audio_index: int,
+        segment_index: int,
+        request: Request,
+) -> JSONResponse:
+    """Return whether one requested audio time window is queued, preparing or ready."""
+
+    if audio_index < 0 or audio_index > 31 or segment_index < 0 or segment_index > 100000:
+        raise HTTPException(status_code=422, detail="Invalid audio track or segment index.", headers=_public_cors_headers(request))
+
+    file = await _owned_public_file(token, request)
+    state = await _audio_segment_status(file, audio_index, segment_index)
+    return JSONResponse(state, headers=_public_cors_headers(request))
+
+
+@router.get("/stream/{token}/audio/{audio_index}/segments/{segment_index}")
+async def get_private_audio_segment(
+        token: str,
+        audio_index: int,
+        segment_index: int,
+        request: Request,
+) -> Response:
+    """Download one completed audio time window for MediaSource append."""
+
+    return await _audio_segment_response(token, audio_index, segment_index, request, head_only=False)
+
+
+@router.head("/stream/{token}/audio/{audio_index}/segments/{segment_index}")
+async def head_private_audio_segment(
+        token: str,
+        audio_index: int,
+        segment_index: int,
+        request: Request,
+) -> Response:
+    """Return metadata for one completed audio segment without reading its body."""
+
+    return await _audio_segment_response(token, audio_index, segment_index, request, head_only=True)
+
+
 @router.get("/download/{token}")
 async def public_download(token: str, request: Request) -> Response:
     """Download an attachment with byte ranges, validators, and resumable transfers."""

@@ -1678,6 +1678,7 @@ export default function ShakaMkvLab() {
     const onMediaPause = (event) => {
         const media = event.currentTarget;
         if (media === audioRef.current && suppressAudioPauseRef.current) return;
+        if (media === audioRef.current && mediaKind === "video" && !externalAudioActiveRef.current) return;
 
         if (media === videoRef.current && externalAudioActiveRef.current) {
             suppressAudioPauseRef.current = true;
@@ -1867,7 +1868,7 @@ export default function ShakaMkvLab() {
                                             + " · " + matroskaLanguageLabel(track.language)
                                             + " · " + matroskaCodecLabel(track.codecId)
                                             + " · " + (track.channels || 2) + " ch"
-                                            + (track.mseSupported ? " · Original" : " · AAC stereo fallback")}
+                                            + (track.mseSupported ? " · Original" : " · Opus stereo stream")}
                                     </option>
                                 ))
                                 : tracks.audio.map((track, index) => (

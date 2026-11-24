@@ -513,9 +513,26 @@ async def _stream_transcoded_audio(
         try:
             ffmpeg_path = await asyncio.to_thread(get_ffmpeg_path)
         except Exception as error:
+            write_log(
+                "ERROR",
+                Database,
+                "MEDIA AUDIO TRANSCODE",
+                file.username,
+                f"FFmpeg is unavailable for file_id={file.id} audio_index={audio_index}: "
+                f"{sanitize_sensitive_urls(str(error))[:400]}",
+            )
             raise RuntimeError(
                 "FFmpeg is required to convert this audio track for browser playback."
             ) from error
+
+        write_log(
+            "INFO",
+            Database,
+            "MEDIA AUDIO TRANSCODE",
+            file.username,
+            f"Starting progressive Opus/WebM stream file_id={file.id} "
+            f"audio_index={audio_index} start_seconds={start_seconds:.3f}",
+        )
 
         command = [
             str(ffmpeg_path),

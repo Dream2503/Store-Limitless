@@ -625,8 +625,9 @@ async def _run_audio_segment_prepare(
             # already trimmed by the input seek, while later audio gets exact
             # sample-based leading silence in the first segment.
             source_seek = max(0.0, video_start + segment_start)
-            if segment_index == 0 and source_offset > 0.001:
-                delay_samples = round(source_offset * 48000)
+            remaining_audio_delay = max(0.0, source_offset - segment_start)
+            if remaining_audio_delay > 0.001:
+                delay_samples = round(remaining_audio_delay * 48000)
                 audio_filter = (
                     "aresample=48000,asetpts=PTS-STARTPTS,"
                     f"adelay={delay_samples}S:all=1"

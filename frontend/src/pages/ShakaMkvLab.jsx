@@ -1787,8 +1787,9 @@ export default function ShakaMkvLab() {
 
         audioBufferReadyRef.current = true;
         audio.muted = false;
+        const playbackRequested = externalAudioShouldPlayRef.current;
 
-        if (shouldPlay) {
+        if (playbackRequested) {
             await audio.play().catch((error) => {
                 throw new Error("Chrome could not play the prepared Hindi audio: " + (error?.message || String(error)));
             });
@@ -2065,6 +2066,15 @@ export default function ShakaMkvLab() {
         );
         externalAudioShouldPlayRef.current = true;
         if (!video || !audio || !sourceTrack) return;
+
+        if (externalAudioPreparedRef.current && !audioBufferReadyRef.current) {
+            // The user pressed Play while the prepared file was being opened/searched.
+            // Remember intent and keep video paused; playPreparedSourceAudio resumes
+            // both elements as soon as the requested timestamp is seekable.
+            externalAudioShouldPlayRef.current = true;
+            pauseVideoForAudioBuffer();
+            return;
+        }
 
         if (!audio.getAttribute("src")) {
             const generation = ++audioSelectionGenerationRef.current;

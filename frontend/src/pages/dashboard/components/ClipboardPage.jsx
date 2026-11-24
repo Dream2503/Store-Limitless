@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import {useNavigate} from "react-router-dom";
-import {API_URL} from "../../../api.js";
+import {API_URL, getDirectUploadApiUrl} from "../../../api.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {endAuthSession, getToken} from "../utils.js";
 import {PDFDocumentViewer} from "./FileContentPreview.jsx";
@@ -354,13 +354,18 @@ export default function ClipboardPage() {
         setNotice("");
 
         try {
-            const response = await fetch(API_URL + "/auth/clipboard", {
+            // A near-10-MB file becomes a larger base64 JSON body. In Colab
+            // deployments send that body directly through the current Quick
+            // Tunnel, avoiding the stable Vercel proxy's request-body limits.
+            const clipboardApiUrl = fileDraft ? await getDirectUploadApiUrl() : API_URL;
+            const response = await fetch(clipboardApiUrl + "/auth/clipboard", {
                 method: "POST",
                 headers: {
                     Authorization: "Bearer " + token,
                     "Content-Type": "application/json",
                     Accept: "application/json",
                 },
+                cache: "no-store",
                 body: JSON.stringify(fileDraft
                     ? {file_data: fileDraft.dataUrl, mime_type: fileDraft.mimeType, name: fileDraft.name}
                     : {content: draft}),

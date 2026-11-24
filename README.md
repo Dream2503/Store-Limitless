@@ -844,7 +844,7 @@ preview depends on the browser's supported codecs; VLC can handle formats the br
 
 Treat the copied stream URL as a bearer link: anyone who has it can access the shared file, and the current signed-token format has no expiry timestamp.
 
-Subtitle captions use a 20px default font, with browser cues positioned higher above the progress controls and the Android caption overlay raised to 25% from the bottom edge. The existing `+` and `-` caption-size shortcuts remain available when captions are enabled.
+Subtitle captions use a 20px default font, with browser cues positioned higher above the progress controls and the Android caption overlay raised to 25% from the bottom edge. The existing `+` and `-` caption-size shortcuts remain available when captions are enabled. Video volume can be adjusted with the mouse wheel over the player or the volume slider, with a 0–200% range; browser audio uses Web Audio gain and Android Media3 uses LoudnessEnhancer for levels above 100%.
 
 #### MKV track compatibility
 

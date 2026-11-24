@@ -1354,7 +1354,8 @@ export default function ShakaMkvLab() {
         const streamUrl = activeStreamUrlRef.current;
         if (!audio || !video || !streamUrl) throw new Error("The audio/video elements are not ready.");
 
-        const start = Math.max(0, Number(targetTime) || 0);
+        const requestedStart = Math.max(0, Number(targetTime) || 0);
+        const start = requestedStart <= 0.05 ? 0 : requestedStart;
         externalAudioStartTimeRef.current = start;
         externalAudioActiveRef.current = true;
         setExternalAudioActive(true);

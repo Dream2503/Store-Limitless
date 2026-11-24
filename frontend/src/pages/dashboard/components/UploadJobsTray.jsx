@@ -108,7 +108,8 @@ function getItemProgress(item, status) {
 /*  Visual tokens                                                             */
 /* -------------------------------------------------------------------------- */
 
-const FILL = "bg-gradient-to-r from-[#279b68] to-[#3ecf8e]";
+const DOWNLOAD_FILL = "bg-gradient-to-r from-[#279b68] to-[#3ecf8e]";
+const UPLOAD_FILL = "bg-gradient-to-r from-[#3387c7] to-[#56c7db]";
 const TEXT = {
     success: "text-[#3ecf8e]", danger: "text-[#ff7278]", active: "text-[#e8f0eb]", muted: "text-[#8ca296]",
 };
@@ -140,12 +141,12 @@ function Icon({name, className = "", style}) {
     return <span className={`material-symbols-outlined shrink-0 ${className}`} style={style} aria-hidden="true">{name}</span>;
 }
 
-function ProgressBar({percent, muted = false, className = "", fillClassName = FILL, indeterminate = false}) {
+function ProgressBar({percent, muted = false, className = "", fillClassName = DOWNLOAD_FILL, indeterminate = false}) {
     return <div role="progressbar" aria-valuemin={0} aria-valuemax={100}
                 aria-valuenow={indeterminate ? undefined : Math.round(percent)}
                 aria-label={indeterminate ? "Progress amount unknown" : undefined}
                 className={`relative h-1 overflow-hidden rounded-full bg-[#29372e] ${className}`}>
-        <div className={`h-full rounded-full transition-[width] duration-500 ease-linear motion-reduce:transition-none ${indeterminate ? "w-1/3 animate-pulse" : ""} ${muted ? "bg-[#7f8f84]" : fillClassName}`}
+        <div className={`h-full rounded-full transition-[width] duration-500 ease-linear motion-reduce:transition-none ${indeterminate ? "w-1/3 animate-pulse" : ""} ${fillClassName} ${muted ? "opacity-40" : ""}`}
              style={indeterminate ? undefined : {width: `${percent}%`}}/>
     </div>;
 }
@@ -248,7 +249,7 @@ function ItemRow({
                 <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">
                     <span>Download</span><span className="font-mono tabular-nums">{downloadTotal > 0 ? downloadPercent.toFixed(0) + "%" : "…"}</span>
                 </div>
-                <ProgressBar percent={downloadPercent} muted indeterminate={downloadTotal <= 0}/>
+                <ProgressBar percent={downloadPercent} indeterminate={downloadTotal <= 0} fillClassName={DOWNLOAD_FILL}/>
                 {downloadTotal > 0
                     ? <TransferDetails transfer={downloadTransfer} total={downloadTotal} status="downloading" inline speed={downloadSpeed} eta={downloadEta}/>
                     : <p className="font-mono text-[11px] text-[#789083]">{formatFileSize(downloadTransfer)} downloaded · {formatRate(downloadSpeed)}</p>}
@@ -257,7 +258,7 @@ function ItemRow({
                 <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">
                     <span>Upload</span><span className="font-mono tabular-nums">{uploadTotal > 0 ? uploadPercent.toFixed(0) + "%" : "…"}</span>
                 </div>
-                <ProgressBar percent={uploadPercent} indeterminate={uploadTotal <= 0}/>
+                <ProgressBar percent={uploadPercent} indeterminate={uploadTotal <= 0} fillClassName={UPLOAD_FILL}/>
                 {uploadTotal > 0
                     ? <TransferDetails transfer={uploadTransfer} total={uploadTotal} status="uploading" inline speed={uploadSpeed} eta={uploadEta}/>
                     : <p className="font-mono text-[11px] text-[#789083]">{formatFileSize(uploadTransfer)} uploaded · {formatRate(uploadSpeed)}</p>}
@@ -266,12 +267,12 @@ function ItemRow({
             <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">
                 <span>Download complete</span><span className="font-mono tabular-nums">{downloadTotal > 0 ? "100%" : "Done"}</span>
             </div>
-            <ProgressBar percent={100} muted/>
+            <ProgressBar percent={100} fillClassName={DOWNLOAD_FILL}/>
             {downloadTotal > 0
                 ? <TransferDetails transfer={downloadTotal} total={downloadTotal} status="downloading" inline/>
                 : <p className="font-mono text-[11px] text-[#789083]">{formatFileSize(downloadTransfer)} downloaded</p>}
         </div> : showPercent && <div className="ml-[23px] mt-1.5 min-w-0 space-y-1">
-            <ProgressBar percent={percent} indeterminate={size <= 0}/>
+            <ProgressBar percent={percent} indeterminate={size <= 0} fillClassName={downloading ? DOWNLOAD_FILL : UPLOAD_FILL}/>
             <div className="flex min-w-0 items-center justify-between gap-2">
                 {size > 0
                     ? <TransferDetails transfer={transfer} total={size} status={status} inline
@@ -354,13 +355,13 @@ function TorrentLinkPanel({torrent, items, parentStatus, index}) {
                 <div className="flex items-center justify-between gap-2 text-[10px] text-[#9ab5a5]">
                     <span>Downloaded</span><span className="font-mono tabular-nums">{formatFileSize(downloadedBytes)} / {formatFileSize(totalBytes)} · {downloadPercent.toFixed(0)}%</span>
                 </div>
-                <ProgressBar percent={downloadPercent} muted/>
+                <ProgressBar percent={downloadPercent} fillClassName={DOWNLOAD_FILL}/>
             </div>
             <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2 text-[10px] text-[#9ab5a5]">
                     <span>Uploaded</span><span className="font-mono tabular-nums">{formatFileSize(uploadedBytes)} / {formatFileSize(totalBytes)} · {uploadPercent.toFixed(0)}%</span>
                 </div>
-                <ProgressBar percent={uploadPercent}/>
+                <ProgressBar percent={uploadPercent} fillClassName={UPLOAD_FILL}/>
             </div>
         </div>}
         <div className="space-y-0.5 p-1.5">
@@ -1072,7 +1073,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                         <ProgressBar
                             percent={storagePercent}
                             muted={isQueued}
-                            fillClassName="bg-gradient-to-r from-[#3387c7] to-[#56c7db]"
+                            fillClassName={UPLOAD_FILL}
                         />
                         {storageTotal > 0
                             ? storageTransfer > 0 && storageTransfer < storageTotal
@@ -1089,7 +1090,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                             <span className="font-medium text-[#a9d8bb]">Overall download</span>
                             <span className="font-mono tabular-nums text-[#c5d8cc]">{(isQueued ? 0 : torrentDownloadPercent).toFixed(1)}%</span>
                         </div>
-                        <ProgressBar percent={isQueued ? 0 : torrentDownloadPercent} muted={isQueued}/>
+                        <ProgressBar percent={isQueued ? 0 : torrentDownloadPercent} muted={isQueued} fillClassName={DOWNLOAD_FILL}/>
                         {total > 0
                             ? <TransferDetails
                                 transfer={isQueued ? 0 : torrentDownloadTransfer}
@@ -1111,7 +1112,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                         <ProgressBar
                             percent={isQueued ? 0 : torrentUploadPercent}
                             muted={isQueued}
-                            fillClassName="bg-gradient-to-r from-[#3387c7] to-[#56c7db]"
+                            fillClassName={UPLOAD_FILL}
                         />
                         {total > 0
                             ? <TransferDetails
@@ -1138,6 +1139,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                             percent={downloadPercent}
                             muted={isQueued}
                             indeterminate={downloadTotal <= 0}
+                            fillClassName={DOWNLOAD_FILL}
                         />
                         {downloadTotal > 0
                             ? <TransferDetails transfer={downloadTransfer} total={downloadTotal} status="downloading" inline speed={downloadSpeed} eta={downloadEta}/>
@@ -1163,7 +1165,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                             : <p className="text-[11px] tabular-nums text-[#789083]">Uploaded {formatFileSize(storageTransfer)} · {formatRate(uploadSpeed)}</p>}
                     </div>
                 </div> : isActive && <div className="mt-2.5 min-w-0 space-y-1">
-                    <ProgressBar percent={isQueued ? 0 : percent} muted={isQueued}/>
+                    <ProgressBar percent={isQueued ? 0 : percent} muted={isQueued} fillClassName={job.kind === "file" || !isDownloadingStage ? UPLOAD_FILL : DOWNLOAD_FILL}/>
                     <div className="flex min-w-0 items-center justify-between gap-2">
                         {!isQueued && <TransferDetails transfer={transfer} total={total}
                                                        status={job.status === "completed" ? "completed" : (/download/i.test(String(job.message || "")) ? "downloading" : "uploading")}

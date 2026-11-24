@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import cast
 from collections.abc import AsyncGenerator
 from urllib.parse import quote
-from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse

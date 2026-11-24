@@ -415,8 +415,12 @@ internal class NativeMedia3Controller(
             // view. Keep the view transparent and non-interactive so the React
             // player controls remain the only visible controls.
             setApplyEmbeddedStyles(true)
-            setApplyEmbeddedFontSizes(true)
+            // Override embedded cue font sizes so the app's requested 3x scale
+            // applies consistently to native text subtitles as well.
+            setApplyEmbeddedFontSizes(false)
             setUserDefaultTextSize()
+            setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * 3f)
+            setBottomPaddingFraction(SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION * 3f)
             isClickable = false
             isFocusable = false
             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO

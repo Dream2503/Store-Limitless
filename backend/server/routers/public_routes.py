@@ -120,7 +120,7 @@ def _public_cors_headers(request: Request) -> dict[str, str]:
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
         "Access-Control-Allow-Headers": "Authorization, Content-Type, Range, If-Range, If-None-Match, If-Modified-Since, Accept, Origin, X-Requested-With",
-        "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length, Content-Disposition, ETag",
+        "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length, Content-Disposition, ETag, X-StoreLimitless-Audio-Cache-Ready",
         "Vary": "Origin",
     }
 
@@ -475,40 +475,46 @@ _AUDIO_TRANSCODE_LOCKS: dict[str, asyncio.Lock] = {}
 
 
 def _audio_transcode_cache_path(file: File, audio_index: int, channels: int) -> Path:
-    """Build a private cache path from the immutable source file version and track settings."""
+    """Build an owner-scoped cache path for one source audio stream."""
 
     cache_key = sha256(
-        f"{file.username}:{_file_etag(file)}:{audio_index}:{channels}".encode("utf-8")
+        f"{file.username}:{_file_etag(file)}:{audio_index}:{channels}:opus".encode("utf-8")
     ).hexdigest()
-    return TRANSFER_PATH / "media-audio-cache" / f"{cache_key}.m4a"
+    return TRANSFER_PATH / "media-audio-cache" / f"{cache_key}.webm"
 
 
-async def _ensure_transcoded_audio(
+async def _stream_transcoded_audio(
         file: File,
         audio_index: int,
         channels: int,
-) -> Path:
-    """Transcode one Matroska audio stream to seekable AAC without re-encoding video."""
+        start_seconds: float,
+) -> AsyncGenerator[bytes]:
+    """Pipe selected source audio through FFmpeg and stream Opus/WebM as it is encoded."""
 
     cache_path = _audio_transcode_cache_path(file, audio_index, channels)
     lock = _AUDIO_TRANSCODE_LOCKS.setdefault(str(cache_path), asyncio.Lock())
 
     async with lock:
-        if cache_path.is_file() and cache_path.stat().st_size > 0:
-            return cache_path
+        cache_complete_file = start_seconds <= 0.05
+        if cache_complete_file and cache_path.is_file() and cache_path.stat().st_size > 0:
+            handle = await asyncio.to_thread(cache_path.open, "rb")
+            try:
+                while chunk := await asyncio.to_thread(handle.read, 64 * 1024):
+                    yield chunk
+            finally:
+                await asyncio.to_thread(handle.close)
+            return
 
         await asyncio.to_thread(cache_path.parent.mkdir, parents=True, exist_ok=True)
         temporary_path = cache_path.with_name(
-            f"{cache_path.stem}.{uuid4().hex}.tmp.m4a"
+            f"{cache_path.stem}.{uuid4().hex}.tmp.webm"
         )
 
         try:
             ffmpeg_path = await asyncio.to_thread(get_ffmpeg_path)
         except Exception as error:
-            raise HTTPException(
-                status_code=503,
-                detail="FFmpeg is required to convert this audio track for browser playback.",
-                headers={"Access-Control-Allow-Origin": "*"},
+            raise RuntimeError(
+                "FFmpeg is required to convert this audio track for browser playback."
             ) from error
 
         command = [
@@ -516,111 +522,174 @@ async def _ensure_transcoded_audio(
             "-hide_banner",
             "-loglevel", "error",
             "-nostdin",
-            "-y",
             "-i", "pipe:0",
+            "-ss", f"{max(0.0, start_seconds):.3f}",
             "-map", f"0:a:{audio_index}",
             "-vn",
             "-sn",
             "-dn",
-            "-c:a", "aac",
-            "-profile:a", "aac_low",
-            "-b:a", "384k" if channels >= 6 else "192k",
-            "-ac", str(channels),
-            "-movflags", "+faststart",
-            "-f", "ipod",
-            str(temporary_path),
+            "-c:a", "libopus",
+            "-application", "audio",
+            "-frame_duration", "20",
+            "-b:a", "160k",
+            "-vbr", "on",
+            "-ac", "2",
+            "-ar", "48000",
+            "-flush_packets", "1",
+            "-f", "webm",
+            "pipe:1",
         ]
 
         stream = await Stream.prepare(file)
         process: asyncio.subprocess.Process | None = None
+        input_task: asyncio.Task[bool] | None = None
         stderr_task: asyncio.Task[bytes] | None = None
+        cache_handle = None
+        output_bytes = 0
+        first_output_logged = False
+        input_complete = False
+
+        async def pump_source() -> bool:
+            """Feed the Discord-backed source into FFmpeg without buffering the whole file."""
+
+            if process is None or process.stdin is None:
+                raise RuntimeError("FFmpeg input pipe was not created.")
+
+            source_complete = True
+            source_iterator = stream.stream()
+            try:
+                async for source_chunk in source_iterator:
+                    try:
+                        process.stdin.write(source_chunk)
+                        await process.stdin.drain()
+                    except (BrokenPipeError, ConnectionResetError):
+                        source_complete = False
+                        break
+            finally:
+                await source_iterator.aclose()
+                process.stdin.close()
+                try:
+                    await process.stdin.wait_closed()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            return source_complete
 
         try:
             process = await asyncio.create_subprocess_exec(
                 *command,
                 stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            if process.stdin is None or process.stderr is None:
-                raise RuntimeError("FFmpeg did not create the required input/output pipes.")
+            if process.stdout is None or process.stderr is None:
+                raise RuntimeError("FFmpeg did not create its output pipes.")
 
-            # Drain stderr concurrently so a verbose FFmpeg failure cannot block
-            # the process while the Discord-backed source is still being streamed.
             stderr_task = asyncio.create_task(process.stderr.read())
+            input_task = asyncio.create_task(pump_source())
 
-            source_complete = True
-            source_iterator = stream.stream()
-            try:
-                async for chunk in source_iterator:
-                    try:
-                        process.stdin.write(chunk)
-                        await process.stdin.drain()
-                    except (BrokenPipeError, ConnectionResetError):
-                        # FFmpeg can reject an unsupported/malformed stream before
-                        # the source has finished downloading. Stop feeding bytes,
-                        # close the generator, then report FFmpeg's stderr below.
-                        source_complete = False
-                        break
-            finally:
-                await source_iterator.aclose()
+            if cache_complete_file:
+                cache_handle = await asyncio.to_thread(temporary_path.open, "wb")
 
-            process.stdin.close()
-            try:
-                await process.stdin.wait_closed()
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+            # This loop yields each Opus/WebM fragment as soon as FFmpeg creates
+            # it. It does not wait for the multi-gigabyte MKV input to finish.
+            while True:
+                output_chunk = await process.stdout.read(64 * 1024)
+                if not output_chunk:
+                    break
 
+                if not first_output_logged:
+                    first_output_logged = True
+                    write_log(
+                        "INFO",
+                        Database,
+                        "MEDIA AUDIO TRANSCODE",
+                        file.username,
+                        f"First browser-playable audio bytes ready file_id={file.id} "
+                        f"audio_index={audio_index} start_seconds={start_seconds:.3f}",
+                    )
+
+                output_bytes += len(output_chunk)
+                if cache_handle is not None:
+                    cache_handle.write(output_chunk)
+                yield output_chunk
+
+            input_complete = await input_task
             return_code = await process.wait()
             stderr = await stderr_task
 
-            if return_code != 0 or not source_complete:
+            if return_code != 0 or not input_complete or output_bytes == 0:
                 detail = sanitize_sensitive_urls(
                     stderr.decode("utf-8", "replace")
                 ).strip()[:600]
-                if not source_complete and not detail:
-                    detail = "FFmpeg closed its input before the complete source file was streamed."
+                if not detail:
+                    detail = (
+                        f"exit_code={return_code}, source_complete={input_complete}, "
+                        f"output_bytes={output_bytes}"
+                    )
                 write_log(
-                    "WARNING",
+                    "ERROR",
                     Database,
                     "MEDIA AUDIO TRANSCODE",
                     file.username,
-                    f"Audio transcode failed file_id={file.id} audio_index={audio_index} "
-                    f"exit_code={return_code} detail={detail!r}",
+                    f"Audio stream failed file_id={file.id} audio_index={audio_index} "
+                    f"start_seconds={start_seconds:.3f} detail={detail!r}",
                 )
-                raise HTTPException(
-                    status_code=422,
-                    detail="FFmpeg could not convert the selected audio track. Check its codec and track index.",
-                    headers={"Access-Control-Allow-Origin": "*"},
+                raise RuntimeError(
+                    "FFmpeg could not finish the selected audio stream. "
+                    "Check the server log for the FFmpeg diagnostic."
                 )
 
-            if not temporary_path.is_file() or temporary_path.stat().st_size <= 0:
-                raise RuntimeError("FFmpeg completed without producing an audio file.")
+            if cache_handle is not None:
+                cache_handle.flush()
+                cache_handle.close()
+                cache_handle = None
+                await asyncio.to_thread(temporary_path.replace, cache_path)
+                write_log(
+                    "INFO",
+                    Database,
+                    "MEDIA AUDIO TRANSCODE",
+                    file.username,
+                    f"Cached complete browser-compatible audio file_id={file.id} "
+                    f"audio_index={audio_index} channels=2 size={cache_path.stat().st_size}",
+                )
 
-            await asyncio.to_thread(temporary_path.replace, cache_path)
+        except asyncio.CancelledError:
+            raise
+
+        except Exception as error:
             write_log(
-                "INFO",
+                "ERROR",
                 Database,
                 "MEDIA AUDIO TRANSCODE",
                 file.username,
-                f"Created browser-compatible audio cache file_id={file.id} "
-                f"audio_index={audio_index} channels={channels} "
-                f"size={cache_path.stat().st_size}",
+                f"Audio stream aborted file_id={file.id} audio_index={audio_index} "
+                f"start_seconds={start_seconds:.3f} "
+                f"error={type(error).__name__}: {sanitize_sensitive_urls(str(error))[:500]}",
             )
-            return cache_path
+            raise
 
-        except BaseException:
+        finally:
+            if cache_handle is not None:
+                await asyncio.to_thread(cache_handle.close)
+
+            if input_task is not None and not input_task.done():
+                input_task.cancel()
+                await asyncio.gather(input_task, return_exceptions=True)
+
             if process is not None and process.returncode is None:
                 try:
                     process.kill()
                 except ProcessLookupError:
                     pass
                 await process.wait()
-            temporary_path.unlink(missing_ok=True)
+
             if stderr_task is not None and not stderr_task.done():
                 stderr_task.cancel()
                 await asyncio.gather(stderr_task, return_exceptions=True)
-            raise
+
+            if temporary_path.exists():
+                temporary_path.unlink(missing_ok=True)
 
 
 async def _audio_cache_file_response(
@@ -629,7 +698,7 @@ async def _audio_cache_file_response(
         *,
         head_only: bool,
 ) -> Response:
-    """Serve a cached AAC file with the same single-range semantics as normal streams."""
+    """Serve a completed Opus/WebM cache file with byte-range seeking."""
 
     size = cache_path.stat().st_size
     etag_source = f"{cache_path.name}:{size}:{cache_path.stat().st_mtime_ns}"
@@ -690,11 +759,12 @@ async def _audio_cache_file_response(
     length = end - start + 1
     headers = {
         "Accept-Ranges": "bytes",
-        "Content-Type": "audio/mp4",
-        "Content-Disposition": 'inline; filename="compatible-audio.m4a"',
+        "Content-Type": 'audio/webm; codecs="opus"',
+        "Content-Disposition": 'inline; filename="compatible-audio.webm"',
         "Cache-Control": "private, max-age=3600",
         "ETag": etag,
         "Content-Length": str(length),
+        "X-StoreLimitless-Audio-Cache-Ready": "1",
         "X-Content-Type-Options": "nosniff",
         "X-Accel-Buffering": "no",
         **_public_cors_headers(request),
@@ -723,7 +793,7 @@ async def _audio_cache_file_response(
         read_range(),
         status_code=206 if partial else 200,
         headers=headers,
-        media_type="audio/mp4",
+        media_type="audio/webm",
     )
 
 
@@ -731,11 +801,12 @@ async def _public_compatible_audio_response(
         token: str,
         audio_index: int,
         channels: int,
+        start_seconds: float,
         request: Request,
         *,
         head_only: bool,
 ) -> Response:
-    """Authorize a private stream, convert one unsupported audio stream, then serve its AAC cache."""
+    """Authorize one audio conversion and stream Opus/WebM immediately as FFmpeg encodes it."""
 
     if audio_index < 0 or audio_index > 31:
         raise HTTPException(
@@ -743,10 +814,16 @@ async def _public_compatible_audio_response(
             detail="Audio track index must be between 0 and 31.",
             headers=_public_cors_headers(request),
         )
-    if channels < 1 or channels > 8:
+    if channels != 2:
         raise HTTPException(
             status_code=422,
-            detail="Audio channel count must be between 1 and 8.",
+            detail="The browser compatibility stream uses two-channel audio.",
+            headers=_public_cors_headers(request),
+        )
+    if not 0 <= start_seconds <= 86400:
+        raise HTTPException(
+            status_code=422,
+            detail="Audio start time must be between 0 and 86400 seconds.",
             headers=_public_cors_headers(request),
         )
 
@@ -758,11 +835,50 @@ async def _public_compatible_audio_response(
             headers=_public_cors_headers(request),
         )
 
-    cache_path = await _ensure_transcoded_audio(file, audio_index, channels)
-    return await _audio_cache_file_response(
-        cache_path,
-        request,
-        head_only=head_only,
+    cache_path = _audio_transcode_cache_path(file, audio_index, channels)
+    if start_seconds <= 0.05 and cache_path.is_file() and cache_path.stat().st_size > 0:
+        return await _audio_cache_file_response(
+            cache_path,
+            request,
+            head_only=head_only,
+        )
+
+    if head_only:
+        return Response(
+            status_code=200,
+            headers={
+                "Accept-Ranges": "none",
+                "Content-Type": 'audio/webm; codecs="opus"',
+                "Cache-Control": "private, no-store",
+                "X-StoreLimitless-Audio-Cache-Ready": "0",
+                "X-Content-Type-Options": "nosniff",
+                **_public_cors_headers(request),
+            },
+        )
+
+    async def response_body() -> AsyncGenerator[bytes]:
+        async for chunk in _stream_transcoded_audio(
+            file,
+            audio_index,
+            channels,
+            start_seconds,
+        ):
+            yield chunk
+
+    return StreamingResponse(
+        response_body(),
+        status_code=200,
+        headers={
+            "Accept-Ranges": "none",
+            "Content-Type": 'audio/webm; codecs="opus"',
+            "Content-Disposition": 'inline; filename="compatible-audio.webm"',
+            "Cache-Control": "private, no-store, no-transform",
+            "X-StoreLimitless-Audio-Cache-Ready": "0",
+            "X-Content-Type-Options": "nosniff",
+            "X-Accel-Buffering": "no",
+            **_public_cors_headers(request),
+        },
+        media_type="audio/webm",
     )
 
 
@@ -771,14 +887,16 @@ async def public_stream_compatible_audio(
         token: str,
         audio_index: int,
         request: Request,
-        channels: int = Query(default=2, ge=1, le=8),
+        channels: int = Query(default=2, ge=2, le=2),
+        start: float = Query(default=0.0, ge=0.0, le=86400.0),
 ) -> Response:
-    """Transcode one selected Matroska audio stream to AAC for browsers that cannot decode it."""
+    """Transcode one Matroska audio stream to Opus/WebM and stream output immediately."""
 
     return await _public_compatible_audio_response(
         token,
         audio_index,
         channels,
+        start,
         request,
         head_only=False,
     )
@@ -789,14 +907,16 @@ async def public_stream_compatible_audio_head(
         token: str,
         audio_index: int,
         request: Request,
-        channels: int = Query(default=2, ge=1, le=8),
+        channels: int = Query(default=2, ge=2, le=2),
+        start: float = Query(default=0.0, ge=0.0, le=86400.0),
 ) -> Response:
-    """Return metadata for one cached/transcoded audio stream."""
+    """Return audio MIME/cache status without triggering a potentially long conversion."""
 
     return await _public_compatible_audio_response(
         token,
         audio_index,
         channels,
+        start,
         request,
         head_only=True,
     )

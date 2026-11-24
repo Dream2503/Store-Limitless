@@ -486,7 +486,7 @@ export function selectNativeVideoTrack(video, kind, selectedId = null) {
     return false;
 }
 
-export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChanged) {
+export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChanged, onPlaybackError) {
     if (!video) throw new Error("The video element is not ready.");
 
     const shaka = await loadShaka();
@@ -496,35 +496,98 @@ export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChan
     await player.attach(video);
 
     let sourceTracks = [];
+    let streamingRecoveryAttempts = 0;
+    let destroyed = false;
+    const retryParameters = {
+        timeout: 45000,
+        stallTimeout: 12000,
+        connectionTimeout: 15000,
+        maxAttempts: 4,
+        baseDelay: 1000,
+        backoffFactor: 2,
+        fuzzFactor: 0.5,
+    };
+
     const publishTracks = () => {
         const mapped = mapSourceTracks(sourceTracks, getShakaTrackLists(player));
         onTracksChanged?.(mapped);
         return mapped;
     };
 
+    const handleStreamingFailure = (error) => {
+        if (destroyed) return;
+
+        const criticalSeverity = shaka.util?.Error?.Severity?.CRITICAL;
+        if (error?.severity === criticalSeverity && streamingRecoveryAttempts < 2) {
+            streamingRecoveryAttempts += 1;
+            const retryDelay = Math.min(4, streamingRecoveryAttempts * 1.5);
+            const resumed = player.retryStreaming?.(retryDelay);
+            if (resumed) {
+                console.warn("StoreLimitless is retrying a stalled MKV stream.", {
+                    attempt: streamingRecoveryAttempts,
+                    retryDelay,
+                    errorCode: error.code,
+                });
+                return;
+            }
+        }
+
+        console.error("StoreLimitless could not automatically recover the MKV stream:", error);
+        onPlaybackError?.(error);
+    };
+
     const handleTracksChanged = () => publishTracks();
+    const handleVideoPlaying = () => { streamingRecoveryAttempts = 0; };
     player.addEventListener("trackschanged", handleTracksChanged);
     player.addEventListener("variantchanged", handleTracksChanged);
     player.addEventListener("adaptation", handleTracksChanged);
+    video.addEventListener("playing", handleVideoPlaying);
 
     try {
+        player.configure({
+            manifest: {retryParameters},
+            streaming: {
+                retryParameters,
+                bufferingGoal: 20,
+                rebufferingGoal: 4,
+                bufferBehind: 30,
+                stallEnabled: true,
+                stallThreshold: 3,
+                stallSkip: 0,
+                failureCallback: handleStreamingFailure,
+            },
+        });
+
         await player.load(streamUrl);
         sourceTracks = await inspectMatroskaSourceTracks(shaka, streamUrl);
         publishTracks();
-        return {
-            player,
-            refreshTracks: publishTracks,
-            destroy: () => {
-                player.removeEventListener("trackschanged", handleTracksChanged);
-                player.removeEventListener("variantchanged", handleTracksChanged);
-                player.removeEventListener("adaptation", handleTracksChanged);
-                return player.destroy();
-            },
+
+        const reload = async (startTime = 0) => {
+            const safeStartTime = Number.isFinite(Number(startTime))
+                ? Math.max(0, Number(startTime))
+                : 0;
+            streamingRecoveryAttempts = 0;
+            await player.load(streamUrl, safeStartTime);
+            sourceTracks = await inspectMatroskaSourceTracks(shaka, streamUrl);
+            publishTracks();
         };
+
+        const destroy = () => {
+            destroyed = true;
+            player.removeEventListener("trackschanged", handleTracksChanged);
+            player.removeEventListener("variantchanged", handleTracksChanged);
+            player.removeEventListener("adaptation", handleTracksChanged);
+            video.removeEventListener("playing", handleVideoPlaying);
+            return player.destroy();
+        };
+
+        return {player, refreshTracks: publishTracks, reload, destroy};
     } catch (error) {
+        destroyed = true;
         player.removeEventListener("trackschanged", handleTracksChanged);
         player.removeEventListener("variantchanged", handleTracksChanged);
         player.removeEventListener("adaptation", handleTracksChanged);
+        video.removeEventListener("playing", handleVideoPlaying);
         await player.destroy().catch(() => {});
         throw error;
     }

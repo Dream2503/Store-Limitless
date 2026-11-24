@@ -3,34 +3,91 @@ import {useNavigate} from "react-router-dom";
 import {API_URL} from "../../../api.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {endAuthSession, getToken} from "../utils.js";
+import {PDFDocumentViewer} from "./FileContentPreview.jsx";
 
 const CLIPBOARD_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const MAX_CLIPBOARD_FILE_BYTES = 10 * 1024 * 1024;
 
 function readBlobAsDataUrl(blob) {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => typeof reader.result === "string"
             ? resolve(reader.result)
-            : reject(new Error("Could not read the clipboard image."));
-        reader.onerror = () => reject(new Error("Could not read the clipboard image."));
+            : reject(new Error("Could not read this clipboard file."));
+        reader.onerror = () => reject(new Error("Could not read this clipboard file."));
         reader.readAsDataURL(blob);
     });
 }
 
-async function prepareClipboardImage(source) {
-    if (!source || !CLIPBOARD_IMAGE_TYPES.has(source.type)) {
-        throw new Error("Paste a PNG, JPEG, or WebP image.");
-    }
-
-    // Preserve the original screenshot without resizing or quality reduction.
-    const dataUrl = await readBlobAsDataUrl(source);
-    const extension = source.type === "image/jpeg" ? "jpg" : source.type.split("/")[1];
-    return {
-        dataUrl,
-        mimeType: source.type,
-        name: source.name || `Clipboard image.${extension}`,
-        size: source.size,
+function inferClipboardMimeType(file) {
+    if (file.type) return file.type.toLowerCase();
+    const extension = String(file.name || "").split(".").pop().toLowerCase();
+    const knownTypes = {
+        pdf: "application/pdf",
+        mp3: "audio/mpeg",
+        m4a: "audio/mp4",
+        aac: "audio/aac",
+        wav: "audio/wav",
+        ogg: "audio/ogg",
+        opus: "audio/opus",
+        flac: "audio/flac",
+        mp4: "video/mp4",
+        mkv: "video/x-matroska",
+        png: "image/png",
+        jpg: "image/jpeg",
+        jpeg: "image/jpeg",
+        webp: "image/webp",
+        gif: "image/gif",
+        avif: "image/avif",
+        svg: "image/svg+xml",
     };
+    return knownTypes[extension] || "application/octet-stream";
+}
+
+async function prepareClipboardFile(source) {
+    if (!(source instanceof Blob)) throw new Error("Choose or paste a file first.");
+    if (source.size >= MAX_CLIPBOARD_FILE_BYTES) {
+        throw new Error("Clipboard files must be strictly smaller than 10 MB.");
+    }
+    if (source.size <= 0) throw new Error("Empty files cannot be saved to the clipboard.");
+
+    const dataUrl = await readBlobAsDataUrl(source);
+    const mimeType = inferClipboardMimeType(source);
+    const name = String(source.name || "Clipboard file").trim().slice(0, 255) || "Clipboard file";
+    return {dataUrl, mimeType, name, size: source.size};
+}
+
+function getClipboardItemData(item) {
+    if (item?.type === "image") return item.image_data || "";
+    if (item?.type === "file") return item.file_data || "";
+    return "";
+}
+
+function getClipboardItemMimeType(item) {
+    if (item?.mime_type) return String(item.mime_type).toLowerCase();
+    const header = getClipboardItemData(item).split(",", 1)[0] || "";
+    return header.startsWith("data:") ? header.slice(5).replace(";base64", "").toLowerCase() : "";
+}
+
+function isClipboardImage(item) {
+    return item?.type === "image" || getClipboardItemMimeType(item).startsWith("image/");
+}
+
+function isClipboardPreviewable(item) {
+    const mimeType = getClipboardItemMimeType(item);
+    return isClipboardImage(item) || mimeType === "application/pdf" || mimeType.startsWith("audio/");
+}
+
+function clipboardDataToBlob(dataUrl, fallbackMimeType = "application/octet-stream") {
+    const [header, encoded] = String(dataUrl || "").split(",", 2);
+    if (!encoded) throw new Error("This saved clipboard file is empty or invalid.");
+    const mimeType = header?.startsWith("data:")
+        ? header.slice(5).replace(";base64", "")
+        : fallbackMimeType;
+    const binary = atob(encoded);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return new Blob([bytes], {type: mimeType || fallbackMimeType});
 }
 
 async function copyImageToClipboard(item) {
@@ -115,16 +172,18 @@ export default function ClipboardPage() {
     const [refreshing, setRefreshing] = useState(false);
     const [composerOpen, setComposerOpen] = useState(false);
     const [draft, setDraft] = useState("");
-    const [imageDraft, setImageDraft] = useState(null);
-    const [preparingImage, setPreparingImage] = useState(false);
+    const [fileDraft, setFileDraft] = useState(null);
+    const [preparingFile, setPreparingFile] = useState(false);
     const [saving, setSaving] = useState(false);
     const [deletingId, setDeletingId] = useState(null);
     const [copiedId, setCopiedId] = useState(null);
-    const [previewImage, setPreviewImage] = useState(null);
+    const [previewItem, setPreviewItem] = useState(null);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
     const textareaRef = useRef(null);
+    const fileInputRef = useRef(null);
     const feedbackTimerRef = useRef(null);
+    const [previewUrl, setPreviewUrl] = useState("");
 
     const loadClipboard = useCallback(async ({quiet = false} = {}) => {
         const token = getToken();
@@ -172,11 +231,24 @@ export default function ClipboardPage() {
     }, []);
 
     useEffect(() => {
-        if (!previewImage) return undefined;
+        if (!previewItem) {
+            setPreviewUrl("");
+            return undefined;
+        }
+
+        let objectUrl = "";
+        try {
+            const dataUrl = getClipboardItemData(previewItem);
+            const blob = clipboardDataToBlob(dataUrl, getClipboardItemMimeType(previewItem));
+            objectUrl = URL.createObjectURL(blob);
+            setPreviewUrl(objectUrl);
+        } catch (previewError) {
+            setError(previewError instanceof Error ? previewError.message : "Could not prepare this preview.");
+        }
 
         const previousOverflow = document.body.style.overflow;
         const handleKeyDown = (event) => {
-            if (event.key === "Escape") setPreviewImage(null);
+            if (event.key === "Escape") setPreviewItem(null);
         };
 
         document.body.style.overflow = "hidden";
@@ -184,42 +256,68 @@ export default function ClipboardPage() {
         return () => {
             document.body.style.overflow = previousOverflow;
             window.removeEventListener("keydown", handleKeyDown);
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
         };
-    }, [previewImage]);
+    }, [previewItem]);
 
     const openComposer = useCallback(() => {
         setDraft("");
-        setImageDraft(null);
-        setPreparingImage(false);
+        setFileDraft(null);
+        setPreparingFile(false);
         setError("");
         setNotice("");
         setComposerOpen(true);
     }, []);
 
-    const handlePagePaste = useCallback(async (event) => {
-        const imageItem = Array.from(event.clipboardData?.items || [])
-            .find((item) => item.kind === "file" && item.type.startsWith("image/"));
-        const imageFile = imageItem?.getAsFile?.();
+    const chooseFile = useCallback(() => {
+        setError("");
+        fileInputRef.current?.click();
+    }, []);
 
-        if (imageFile) {
+    const handleFileSelected = useCallback(async (event) => {
+        const selected = event.target.files?.[0];
+        event.target.value = "";
+        if (!selected) return;
+
+        setPreparingFile(true);
+        setDraft("");
+        setFileDraft(null);
+        setComposerOpen(true);
+        setError("");
+        setNotice("");
+        try {
+            const prepared = await prepareClipboardFile(selected);
+            setFileDraft(prepared);
+            setNotice("File added. Save it to sync it with your other devices.");
+        } catch (fileError) {
+            setError(fileError instanceof Error ? fileError.message : "Could not add this file.");
+        } finally {
+            setPreparingFile(false);
+        }
+    }, []);
+
+    const handlePagePaste = useCallback(async (event) => {
+        const clipboardItems = Array.from(event.clipboardData?.items || []);
+        const pastedFile = Array.from(event.clipboardData?.files || []).find((file) => file instanceof File)
+            || clipboardItems.find((item) => item.kind === "file")?.getAsFile?.();
+
+        if (pastedFile) {
             event.preventDefault();
-            if (preparingImage) return;
-            setPreparingImage(true);
+            if (preparingFile) return;
+            setPreparingFile(true);
             setDraft("");
-            setImageDraft(null);
+            setFileDraft(null);
             setComposerOpen(true);
             setError("");
             setNotice("");
             try {
-                const prepared = await prepareClipboardImage(imageFile);
-                setDraft("");
-                setImageDraft(prepared);
-                setComposerOpen(true);
-                setNotice("Image pasted. Save it to sync it with your other devices.");
+                const prepared = await prepareClipboardFile(pastedFile);
+                setFileDraft(prepared);
+                setNotice("File pasted. Save it to sync it with your other devices.");
             } catch (pasteError) {
-                setError(pasteError instanceof Error ? pasteError.message : "Could not paste this image.");
+                setError(pasteError instanceof Error ? pasteError.message : "Could not paste this file.");
             } finally {
-                setPreparingImage(false);
+                setPreparingFile(false);
             }
             return;
         }
@@ -233,11 +331,11 @@ export default function ClipboardPage() {
 
         event.preventDefault();
         setDraft(pastedText);
-        setImageDraft(null);
+        setFileDraft(null);
         setError("");
         setNotice("");
         setComposerOpen(true);
-    }, [composerOpen, preparingImage]);
+    }, [composerOpen, preparingFile]);
 
     const saveClip = useCallback(async (event) => {
         event.preventDefault();
@@ -246,8 +344,8 @@ export default function ClipboardPage() {
             navigate("/login", {replace: true});
             return;
         }
-        if (!imageDraft && !draft.trim()) {
-            setError("Paste or type text, or paste an image, before saving.");
+        if (!fileDraft && !draft.trim()) {
+            setError("Paste or type text, add a file, or write some text before saving.");
             textareaRef.current?.focus();
             return;
         }
@@ -263,8 +361,8 @@ export default function ClipboardPage() {
                     "Content-Type": "application/json",
                     Accept: "application/json",
                 },
-                body: JSON.stringify(imageDraft
-                    ? {image_data: imageDraft.dataUrl, name: imageDraft.name}
+                body: JSON.stringify(fileDraft
+                    ? {file_data: fileDraft.dataUrl, mime_type: fileDraft.mimeType, name: fileDraft.name}
                     : {content: draft}),
             });
             const payload = await response.json().catch(() => null);
@@ -281,22 +379,51 @@ export default function ClipboardPage() {
             setItems((current) => [payload, ...current]);
             setComposerOpen(false);
             setDraft("");
-            setImageDraft(null);
-            setNotice(imageDraft
-                ? "Image saved. It is now available anywhere you sign in."
-                : "Saved. This text is now available anywhere you sign in.");
+            setFileDraft(null);
+            setNotice(fileDraft
+                ? "File saved. It is now available anywhere you sign in."
+                : "Text saved. It is now available anywhere you sign in.");
         } catch (saveError) {
             setError(saveError instanceof Error ? saveError.message : "Could not save this clipboard entry.");
         } finally {
             setSaving(false);
         }
-    }, [draft, imageDraft, navigate]);
+    }, [draft, fileDraft, navigate]);
+
+    const downloadClip = useCallback((item) => {
+        try {
+            const blob = clipboardDataToBlob(getClipboardItemData(item), getClipboardItemMimeType(item));
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement("a");
+            anchor.href = url;
+            anchor.download = item.name || "clipboard-file";
+            anchor.style.display = "none";
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+            setNotice("File download started.");
+        } catch (downloadError) {
+            setError(downloadError instanceof Error ? downloadError.message : "Could not download this clipboard file.");
+        }
+    }, []);
 
     const copyClip = useCallback(async (item) => {
         try {
-            const isImage = item.type === "image" && item.image_data;
-            if (isImage) await copyImageToClipboard(item);
-            else await copyTextToClipboard(item.content);
+            const mimeType = getClipboardItemMimeType(item);
+            const isImage = item.type === "image"
+                || (item.type === "file" && CLIPBOARD_IMAGE_TYPES.has(mimeType));
+            if (isImage) {
+                const imageItem = item.type === "image"
+                    ? item
+                    : {...item, type: "image", image_data: item.file_data};
+                await copyImageToClipboard(imageItem);
+            } else if (item.type === "file") {
+                downloadClip(item);
+                return;
+            } else {
+                await copyTextToClipboard(item.content);
+            }
             setCopiedId(item.id);
             setNotice(isImage ? "Image copied to this device's clipboard." : "Text copied to this device's clipboard.");
             if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
@@ -304,7 +431,7 @@ export default function ClipboardPage() {
         } catch (copyError) {
             setError(copyError instanceof Error ? copyError.message : "Could not copy this clipboard entry.");
         }
-    }, []);
+    }, [downloadClip]);
 
     const deleteClip = useCallback(async (item) => {
         const token = getToken();
@@ -342,6 +469,13 @@ export default function ClipboardPage() {
     }, [navigate]);
 
     return <div className="clipboard-page min-h-screen" onPaste={handlePagePaste}>
+        <input
+            ref={fileInputRef}
+            type="file"
+            className="hidden"
+            onChange={handleFileSelected}
+            aria-label="Choose a clipboard file"
+        />
         <header className="clipboard-topbar sticky top-0 z-40 flex min-h-14 items-center justify-between gap-3 border-b px-4 py-2.5 sm:px-6">
             <div className="flex min-w-0 items-center gap-3">
                 <button type="button" onClick={() => navigate("/home")}
@@ -354,7 +488,7 @@ export default function ClipboardPage() {
                     </div>
                     <div className="min-w-0">
                         <h1 className="truncate text-sm font-semibold">Cross-device clipboard</h1>
-                        <p className="clipboard-muted hidden text-[11px] sm:block">Your saved text and images, wherever you sign in</p>
+                        <p className="clipboard-muted hidden text-[11px] sm:block">Text and files under 10 MB, wherever you sign in</p>
                     </div>
                 </div>
             </div>
@@ -377,10 +511,16 @@ export default function ClipboardPage() {
                         Save text and screenshots here, then pick them up from another device using the same account.
                     </p>
                 </div>
-                <button type="button" onClick={openComposer} className="clipboard-primary-button">
-                    <span className="material-symbols-outlined text-[19px]" aria-hidden="true">add</span>
-                    New clip
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" onClick={chooseFile} className="clipboard-secondary-button">
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">upload_file</span>
+                        Add file
+                    </button>
+                    <button type="button" onClick={openComposer} className="clipboard-primary-button">
+                        <span className="material-symbols-outlined text-[19px]" aria-hidden="true">edit_note</span>
+                        Write text
+                    </button>
+                </div>
             </div>
 
             <div className="clipboard-hint mb-6 flex items-start gap-3 rounded-xl border px-4 py-3.5">
@@ -388,7 +528,7 @@ export default function ClipboardPage() {
                 <div>
                     <p className="text-xs font-semibold">Synced to your account</p>
                     <p className="clipboard-muted mt-1 text-xs leading-5">
-                        Press Ctrl+V anywhere on this page to save copied text or a screenshot as a new entry. Refresh this page on another device to see the latest clips.
+                        Press Ctrl+V to paste copied text or any file. You can also choose Add file. Files must be strictly smaller than 10 MB. Images, audio, and PDFs can be previewed here.
                     </p>
                 </div>
             </div>
@@ -399,24 +539,27 @@ export default function ClipboardPage() {
             {composerOpen && <form onSubmit={saveClip} className="clipboard-composer mb-6 overflow-hidden rounded-xl border">
                 <div className="clipboard-card-heading flex items-center justify-between gap-3 border-b px-4 py-3">
                     <div className="flex min-w-0 items-center gap-2">
-                        <span className="material-symbols-outlined clipboard-accent" aria-hidden="true">{imageDraft ? "image" : "edit_note"}</span>
-                        <h3 className="text-sm font-semibold">{imageDraft ? "New clipboard image" : "New clipboard text"}</h3>
+                        <span className="material-symbols-outlined clipboard-accent" aria-hidden="true">{fileDraft ? "attach_file" : "edit_note"}</span>
+                        <h3 className="text-sm font-semibold">{fileDraft ? "New clipboard file" : "New clipboard text"}</h3>
                     </div>
                     <span className="clipboard-muted text-[10px] tabular-nums">
-                        {imageDraft ? "Image ready" : preparingImage ? "Preparing image…" : `${draft.length.toLocaleString()} characters`}
+                        {fileDraft ? "File ready" : preparingFile ? "Preparing file…" : `${draft.length.toLocaleString()} characters`}
                     </span>
                 </div>
                 <div className="p-4">
-                    {imageDraft && <div className="clipboard-image-draft mb-4 flex flex-wrap items-start gap-3 rounded-lg border p-3">
-                        <img src={imageDraft.dataUrl} alt={imageDraft.name} className="clipboard-image-draft-preview"/>
+                    {fileDraft && <div className="clipboard-image-draft mb-4 flex flex-wrap items-start gap-3 rounded-lg border p-3">
+                        {fileDraft.mimeType.startsWith("image/") && <img src={fileDraft.dataUrl} alt={fileDraft.name} className="clipboard-image-draft-preview"/>}
+                        {!fileDraft.mimeType.startsWith("image/") && <div className="clipboard-empty-icon flex h-20 w-20 shrink-0 items-center justify-center rounded-lg">
+                            <span className="material-symbols-outlined text-[34px]" aria-hidden="true">{fileDraft.mimeType === "application/pdf" ? "picture_as_pdf" : fileDraft.mimeType.startsWith("audio/") ? "audio_file" : "draft"}</span>
+                        </div>}
                         <div className="min-w-0 flex-1">
-                            <p className="truncate text-xs font-semibold">{imageDraft.name}</p>
-                            <p className="clipboard-muted mt-1 text-[11px]">{(imageDraft.size / 1024).toFixed(0)} KB · {imageDraft.mimeType}</p>
-                            <button type="button" onClick={() => setImageDraft(null)} disabled={saving}
-                                className="clipboard-secondary-button mt-2">Remove image</button>
+                            <p className="truncate text-xs font-semibold">{fileDraft.name}</p>
+                            <p className="clipboard-muted mt-1 text-[11px]">{(fileDraft.size / 1024).toFixed(0)} KB · {fileDraft.mimeType}</p>
+                            <button type="button" onClick={() => setFileDraft(null)} disabled={saving}
+                                className="clipboard-secondary-button mt-2">Remove file</button>
                         </div>
                     </div>}
-                    {!imageDraft && <textarea
+                    {!fileDraft && <textarea
                         ref={textareaRef}
                         autoFocus
                         value={draft}
@@ -434,15 +577,19 @@ export default function ClipboardPage() {
                         className="clipboard-textarea w-full resize-y rounded-lg border px-3 py-3 text-sm leading-6 outline-none"
                     />}
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                        <p className="clipboard-muted text-[11px]">
-                            {preparingImage ? "Preparing screenshot…" : "Ctrl+Enter to save"}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <p className="clipboard-muted text-[11px] mr-2">
+                                {preparingFile ? "Preparing file…" : "Ctrl+Enter to save"}
+                            </p>
+                            <button type="button" onClick={chooseFile} disabled={saving || preparingFile}
+                                    className="clipboard-secondary-button">Add file</button>
+                        </div>
                         <div className="flex items-center gap-2">
-                            <button type="button" onClick={() => {setComposerOpen(false); setDraft(""); setImageDraft(null); setError("");}}
-                                    disabled={saving || preparingImage} className="clipboard-secondary-button">Cancel</button>
-                            <button type="submit" disabled={saving || preparingImage || (!imageDraft && !draft.trim())} className="clipboard-primary-button">
+                            <button type="button" onClick={() => {setComposerOpen(false); setDraft(""); setFileDraft(null); setError("");}}
+                                    disabled={saving || preparingFile} className="clipboard-secondary-button">Cancel</button>
+                            <button type="submit" disabled={saving || preparingFile || (!fileDraft && !draft.trim())} className="clipboard-primary-button">
                                 <span className="material-symbols-outlined text-[17px]" aria-hidden="true">{saving ? "progress_activity" : "save"}</span>
-                                {saving ? "Saving…" : imageDraft ? "Save image" : "Save text"}
+                                {saving ? "Saving…" : fileDraft ? "Save file" : "Save text"}
                             </button>
                         </div>
                     </div>
@@ -466,7 +613,7 @@ export default function ClipboardPage() {
                     </div>
                     <p className="text-sm font-semibold">Your clipboard is empty</p>
                     <p className="clipboard-muted mx-auto mt-2 max-w-md text-xs leading-5">
-                        Create your first clip by pasting text or a screenshot with Ctrl+V. It will be waiting for you on your other devices.
+                        Paste text or a file with Ctrl+V, choose Add file, or write text. Files must be strictly smaller than 10 MB.
                     </p>
                     <button type="button" onClick={openComposer} className="clipboard-secondary-button mt-5">
                         <span className="material-symbols-outlined text-[17px]" aria-hidden="true">add</span>
@@ -475,78 +622,121 @@ export default function ClipboardPage() {
                 </div>
             ) : (
                 <div className="space-y-3">
-                    {items.map((item) => <article key={item.id} className="clipboard-entry overflow-hidden rounded-xl border">
-                        <div className="clipboard-card-heading flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5">
-                            <div className="flex min-w-0 items-center gap-2">
-                                <span className="material-symbols-outlined clipboard-accent text-[18px]" aria-hidden="true">{item.type === "image" ? "image" : "description"}</span>
-                                <span className="clipboard-muted text-[11px]">{formatCreatedAt(item.created_at)}</span>
+                    {items.map((item) => {
+                        const isFile = item.type === "file" || item.type === "image";
+                        const mimeType = getClipboardItemMimeType(item);
+                        const image = isClipboardImage(item);
+                        const previewable = isClipboardPreviewable(item);
+                        const dataUrl = getClipboardItemData(item);
+                        const imageCanCopy = image && CLIPBOARD_IMAGE_TYPES.has(mimeType);
+                        return <article key={item.id} className="clipboard-entry overflow-hidden rounded-xl border">
+                            <div className="clipboard-card-heading flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5">
+                                <div className="flex min-w-0 items-center gap-2">
+                                    <span className="material-symbols-outlined clipboard-accent text-[18px]" aria-hidden="true">
+                                        {image ? "image" : mimeType === "application/pdf" ? "picture_as_pdf" : mimeType.startsWith("audio/") ? "audio_file" : isFile ? "attach_file" : "description"}
+                                    </span>
+                                    <div className="min-w-0">
+                                        <p className="clipboard-muted text-[11px]">{formatCreatedAt(item.created_at)}</p>
+                                        {isFile && <p className="truncate text-xs font-medium">{item.name || "Clipboard file"}</p>}
+                                    </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    {previewable && <button type="button" onClick={() => setPreviewItem(item)}
+                                            className="clipboard-entry-copy" aria-label={"Preview " + (item.name || "clipboard item")}>
+                                        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">visibility</span>
+                                        <span>Preview</span>
+                                    </button>}
+                                    {isFile && <button type="button" onClick={() => downloadClip(item)}
+                                            className="clipboard-entry-copy" aria-label={"Download " + (item.name || "clipboard file")}>
+                                        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">download</span>
+                                        <span>Download</span>
+                                    </button>}
+                                    {(item.type === "text" || imageCanCopy || item.type === "image") && <button type="button" onClick={() => void copyClip(item)}
+                                            className="clipboard-entry-copy"
+                                            aria-label={image ? "Copy image to device clipboard" : "Copy entire text"}
+                                            title={image ? "Copy image" : "Copy entire text"}>
+                                        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">{copiedId === item.id ? "check" : "content_copy"}</span>
+                                        <span>{copiedId === item.id ? "Copied" : image ? "Copy image" : "Copy"}</span>
+                                    </button>}
+                                    <button type="button" onClick={() => void deleteClip(item)}
+                                            disabled={deletingId === item.id}
+                                            className="clipboard-entry-delete" aria-label="Delete clipboard entry" title="Delete entry">
+                                        <span className="material-symbols-outlined text-[17px]" aria-hidden="true">{deletingId === item.id ? "progress_activity" : "delete"}</span>
+                                        <span className="hidden sm:inline">{deletingId === item.id ? "Deleting…" : "Delete"}</span>
+                                    </button>
+                                </div>
                             </div>
-                            <div className="flex items-center gap-2">
-                                <button type="button" onClick={() => void copyClip(item)}
-                                        className="clipboard-entry-copy"
-                                        aria-label={item.type === "image" ? "Copy image to device clipboard" : "Copy entire text"}
-                                        title={item.type === "image" ? "Copy image" : "Copy entire text"}>
-                                    <span className="material-symbols-outlined text-[16px]" aria-hidden="true">{copiedId === item.id ? "check" : "content_copy"}</span>
-                                    <span>{copiedId === item.id ? "Copied" : item.type === "image" ? "Copy image" : "Copy"}</span>
-                                </button>
-                                <button type="button" onClick={() => void deleteClip(item)}
-                                        disabled={deletingId === item.id}
-                                        className="clipboard-entry-delete" aria-label="Delete clipboard entry" title="Delete entry">
-                                    <span className="material-symbols-outlined text-[17px]" aria-hidden="true">{deletingId === item.id ? "progress_activity" : "delete"}</span>
-                                    <span className="hidden sm:inline">{deletingId === item.id ? "Deleting…" : "Delete"}</span>
-                                </button>
-                            </div>
-                        </div>
-                        {item.type === "image" && item.image_data
-                            ? <div className="clipboard-image-preview px-4 py-3">
-                                <button
-                                    type="button"
-                                    onClick={() => setPreviewImage(item)}
-                                    className="inline-block cursor-zoom-in rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-[#3ecf8e] focus-visible:ring-offset-2"
-                                    aria-haspopup="dialog"
-                                    aria-label={"Open image preview: " + (item.name || "Saved clipboard image")}
-                                >
-                                    <img src={item.image_data} alt={item.name || "Saved clipboard image"} loading="lazy"/>
-                                </button>
-                                <p className="clipboard-muted mt-2 text-[10px]">{item.name || "Clipboard image"}</p>
-                            </div>
-                            : <pre className="clipboard-entry-content whitespace-pre px-4 py-4 text-sm leading-6">{item.content}</pre>}
-                    </article>)}
+                            {item.type === "text"
+                                ? <pre className="clipboard-entry-content whitespace-pre px-4 py-4 text-sm leading-6">{item.content}</pre>
+                                : image && dataUrl
+                                    ? <div className="clipboard-image-preview px-4 py-3">
+                                        <button type="button" onClick={() => setPreviewItem(item)}
+                                                className="inline-block cursor-zoom-in rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-[#3ecf8e] focus-visible:ring-offset-2"
+                                                aria-haspopup="dialog" aria-label={"Open image preview: " + (item.name || "Saved image")}>
+                                            <img src={dataUrl} alt={item.name || "Saved clipboard image"} loading="lazy"/>
+                                        </button>
+                                        <p className="clipboard-muted mt-2 text-[10px]">{item.name || "Clipboard image"} · {((item.size || 0) / 1024).toFixed(0)} KB</p>
+                                    </div>
+                                    : <div className="clipboard-image-preview flex flex-wrap items-center gap-3 px-4 py-4">
+                                        <span className="clipboard-empty-icon flex h-12 w-12 shrink-0 items-center justify-center rounded-lg">
+                                            <span className="material-symbols-outlined text-[24px]" aria-hidden="true">{mimeType === "application/pdf" ? "picture_as_pdf" : mimeType.startsWith("audio/") ? "audio_file" : "attach_file"}</span>
+                                        </span>
+                                        <div className="min-w-0 flex-1">
+                                            <p className="truncate text-xs font-medium">{item.name || "Clipboard file"}</p>
+                                            <p className="clipboard-muted mt-1 text-[10px]">{((item.size || 0) / 1024).toFixed(0)} KB · {mimeType || "Unknown file type"}</p>
+                                        </div>
+                                    </div>}
+                        </article>;
+                    })}
                 </div>
             )}
         </main>
 
-        {previewImage && (
+        {previewItem && previewUrl && (
             <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6">
                 <button
                     type="button"
-                    onClick={() => setPreviewImage(null)}
+                    onClick={() => setPreviewItem(null)}
                     className="absolute inset-0 cursor-zoom-out bg-black/85 backdrop-blur-sm"
-                    aria-label="Close image preview"
+                    aria-label="Close clipboard preview"
                 />
                 <section
                     role="dialog"
                     aria-modal="true"
-                    aria-label={previewImage.name || "Image preview"}
-                    className="relative z-10 flex max-h-full max-w-full flex-col items-center"
+                    aria-label={previewItem.name || "Clipboard preview"}
+                    className="relative z-10 flex h-[min(88vh,900px)] w-[min(96vw,1100px)] max-w-full flex-col overflow-hidden rounded-xl border border-white/15 bg-[#111713] shadow-2xl"
                 >
-                    <button
-                        type="button"
-                        onClick={() => setPreviewImage(null)}
-                        className="mb-2 inline-flex h-10 w-10 items-center justify-center self-end rounded-full border border-white/20 bg-white/10 text-white transition hover:bg-white/20"
-                        aria-label="Close image preview"
-                        title="Close preview"
-                    >
-                        <span className="material-symbols-outlined" aria-hidden="true">close</span>
-                    </button>
-                    <img
-                        src={previewImage.image_data}
-                        alt={previewImage.name || "Saved clipboard image"}
-                        className="block max-h-[calc(100vh-6rem)] max-w-[94vw] rounded-lg object-contain shadow-2xl"
-                    />
-                    <p className="mt-3 max-w-[94vw] truncate text-xs text-white/75">
-                        {previewImage.name || "Clipboard image"}
-                    </p>
+                    <header className="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
+                        <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-white">{previewItem.name || "Clipboard preview"}</p>
+                            <p className="mt-0.5 truncate text-[10px] text-white/50">{getClipboardItemMimeType(previewItem)}</p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setPreviewItem(null)}
+                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white transition hover:bg-white/20"
+                            aria-label="Close preview"
+                            title="Close preview"
+                        >
+                            <span className="material-symbols-outlined" aria-hidden="true">close</span>
+                        </button>
+                    </header>
+                    <div className="min-h-0 flex-1 overflow-hidden bg-[#090d0b]">
+                        {isClipboardImage(previewItem) ? (
+                            <div className="flex h-full items-center justify-center overflow-auto p-3">
+                                <img src={previewUrl} alt={previewItem.name || "Clipboard image"}
+                                     className="block max-h-full max-w-full object-contain"/>
+                            </div>
+                        ) : getClipboardItemMimeType(previewItem) === "application/pdf" ? (
+                            <PDFDocumentViewer streamUrl={previewUrl} fileName={previewItem.name}/>
+                        ) : getClipboardItemMimeType(previewItem).startsWith("audio/") ? (
+                            <div className="flex h-full flex-col items-center justify-center gap-6 p-6">
+                                <span className="material-symbols-outlined text-7xl text-[#3ecf8e]" aria-hidden="true">audio_file</span>
+                                <p className="max-w-full truncate text-sm font-medium text-white">{previewItem.name}</p>
+                                <audio controls preload="metadata" src={previewUrl} className="w-full max-w-2xl"/>
+                            </div>
+                        ) : <div className="flex h-full items-center justify-center p-6 text-sm text-white/60">Preview is not supported for this file type.</div>}
+                    </div>
                 </section>
             </div>
         )}

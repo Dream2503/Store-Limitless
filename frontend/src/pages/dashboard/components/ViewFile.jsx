@@ -1020,9 +1020,9 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             onKeyDown={revealControls}
         >
             <style>{PLAYER_STYLES
-                + ".ytp-video::cue{font-size:" + captionFontSize + "px;}"
+                + ".ytp-video::cue{font-size:" + captionFontSize + "px;background-color:transparent!important;text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 3px rgba(0,0,0,.85);}"
                 + (isNativeMedia3
-                    ? ".ytp-player.ytp-native-media3{background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px}.ytp-native-caption{position:absolute;z-index:14;left:4%;right:4%;bottom:12%;text-align:center;pointer-events:none;white-space:pre-line;color:#fff;text-shadow:0 2px 4px #000;background:rgba(0,0,0,.6);font-size:" + captionFontSize + "px;line-height:1.35;padding:2px 6px;border-radius:4px}"
+                    ? ".ytp-player.ytp-native-media3{background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px}.ytp-native-caption{position:absolute;z-index:14;left:4%;right:4%;bottom:12%;text-align:center;pointer-events:none;white-space:pre-line;color:#fff;background:transparent;font-size:" + captionFontSize + "px;line-height:1.35;padding:0;border:0;border-radius:0;-webkit-text-stroke:.35px rgba(0,0,0,.9);text-shadow:0 1px 2px rgba(0,0,0,.98),0 0 3px rgba(0,0,0,.9)}"
                     : "")}</style>
             <video
                 ref={videoRef}

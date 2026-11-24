@@ -306,6 +306,7 @@ export default function ShakaMkvLab() {
                 cuesPresent: typeof report.cuesPresent === "boolean" ? report.cuesPresent : null,
                 cuesEvidence: report.cuesEvidence || "",
                 cuesTool: report.cuesTool || "",
+                cuesError: report.cuesError || "",
                 ffprobeError: report.ffprobeError || "",
                 ffprobe: report.ffprobe,
             };
@@ -490,6 +491,7 @@ export default function ShakaMkvLab() {
                 cuesPresent: inspection ? inspection.cuesPresent : null,
                 cuesEvidence: inspection ? inspection.cuesEvidence : "",
                 cuesTool: inspection ? inspection.cuesTool : "",
+                cuesError: inspection ? inspection.cuesError : "",
                 ffprobeStreams: inspection ? inspection.ffprobe.streams.map((stream) => ({
                     index: stream.index,
                     codecType: stream.codec_type,
@@ -612,6 +614,7 @@ export default function ShakaMkvLab() {
                             <Pill value={streams.filter((stream) => stream.codec_type === "subtitle").length + " subtitle"}/>
                         </div>
                         {inspection.cuesEvidence && <p className="mt-2 break-words text-white/45">Cues evidence: {inspection.cuesEvidence}</p>}
+                        {inspection.cuesError && <p className="mt-2 text-amber-200">mkvinfo: {inspection.cuesError}</p>}
                         {inspection.ffprobeError && <p className="mt-2 text-red-300">ffprobe: {inspection.ffprobeError}</p>}
                     </div>}
                     {inspectionError && <p className="text-xs text-red-300">{inspectionError}</p>}

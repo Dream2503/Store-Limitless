@@ -222,6 +222,50 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         onFullscreenChange?.(fullscreen);
     }, [fullscreen, onFullscreenChange]);
 
+    const clearBufferWatchdog = useCallback(() => {
+        if (bufferWatchdogRef.current !== null) {
+            window.clearTimeout(bufferWatchdogRef.current);
+            bufferWatchdogRef.current = null;
+        }
+    }, []);
+
+    const armBufferWatchdog = useCallback(() => {
+        clearBufferWatchdog();
+        bufferWatchdogTimeRef.current = videoRef.current?.currentTime || 0;
+        bufferWatchdogRef.current = window.setTimeout(() => {
+            bufferWatchdogRef.current = null;
+            const video = videoRef.current;
+            if (!active || !video || video.ended) {
+                setBuffering(false);
+                return;
+            }
+            if (video.paused) {
+                setBuffering(false);
+                setPlaybackError("Playback did not start or resume. Check the connection, then retry playback.");
+                return;
+            }
+
+            const currentTime = Number(video.currentTime) || 0;
+            if (currentTime > bufferWatchdogTimeRef.current + 0.25) {
+                // Playback is still progressing. Give the next buffer wait its own window.
+                armBufferWatchdog();
+                return;
+            }
+
+            console.error("StoreLimitless video playback made no progress while buffering.", {
+                currentTime,
+                readyState: video.readyState,
+                networkState: video.networkState,
+                source: video.currentSrc || activeSource,
+            });
+            video.pause();
+            setPlaying(false);
+            setBuffering(false);
+            setPlaybackError("The video stream stopped delivering data for 45 seconds. Check your connection, then retry playback. The retry will resume from the current position.");
+        }, 45000);
+    }, [active, activeSource, clearBufferWatchdog]);
+
+
     // Desktop browsers use Shaka's experimental Matroska path for MKV files.
     // It keeps the original stream, exposes selectable browser-compatible tracks,
     // and retains source tracks as disabled entries when the browser cannot decode them.
@@ -444,49 +488,6 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             }, 3000);
         }
     }, [isNativeMedia3, playing, showShortcuts]);
-
-    const clearBufferWatchdog = useCallback(() => {
-        if (bufferWatchdogRef.current !== null) {
-            window.clearTimeout(bufferWatchdogRef.current);
-            bufferWatchdogRef.current = null;
-        }
-    }, []);
-
-    const armBufferWatchdog = useCallback(() => {
-        clearBufferWatchdog();
-        bufferWatchdogTimeRef.current = videoRef.current?.currentTime || 0;
-        bufferWatchdogRef.current = window.setTimeout(() => {
-            bufferWatchdogRef.current = null;
-            const video = videoRef.current;
-            if (!active || !video || video.ended) {
-                setBuffering(false);
-                return;
-            }
-            if (video.paused) {
-                setBuffering(false);
-                setPlaybackError("Playback did not start or resume. Check the connection, then retry playback.");
-                return;
-            }
-
-            const currentTime = Number(video.currentTime) || 0;
-            if (currentTime > bufferWatchdogTimeRef.current + 0.25) {
-                // Playback is still progressing. Give the next buffer wait its own window.
-                armBufferWatchdog();
-                return;
-            }
-
-            console.error("StoreLimitless video playback made no progress while buffering.", {
-                currentTime,
-                readyState: video.readyState,
-                networkState: video.networkState,
-                source: video.currentSrc || activeSource,
-            });
-            video.pause();
-            setPlaying(false);
-            setBuffering(false);
-            setPlaybackError("The video stream stopped delivering data for 45 seconds. Check your connection, then retry playback. The retry will resume from the current position.");
-        }, 45000);
-    }, [active, activeSource, clearBufferWatchdog]);
 
     const togglePlayback = useCallback(() => {
         const video = videoRef.current;

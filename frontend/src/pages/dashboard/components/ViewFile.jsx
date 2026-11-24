@@ -181,7 +181,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const [playing, setPlaying] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
     const [duration, setDuration] = useState(0);
-    const [volume, setVolume] = useState(() => readSavedNumber("storelimitless-player-volume", 1, 0, 1));
+    const [volume, setVolume] = useState(() => readSavedNumber("storelimitless-player-volume", 1, 0, 2));
     const [muted, setMuted] = useState(() => readSavedBoolean("storelimitless-player-muted", false));
     const [playbackRate, setPlaybackRate] = useState(() => readSavedNumber("storelimitless-player-speed", 1, 0.25, 2));
     const [fullscreen, setFullscreen] = useState(false);
@@ -357,7 +357,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             if (Number.isFinite(Number(state.bufferedPercent))) setBufferedPercent(Math.max(0, Math.min(100, Number(state.bufferedPercent))));
             if (typeof state.playing === "boolean") setPlaying(state.playing);
             if (typeof state.buffering === "boolean") setBuffering(state.buffering);
-            if (Number.isFinite(Number(state.volume))) setVolume(Math.max(0, Math.min(1, Number(state.volume))));
+            if (Number.isFinite(Number(state.volume))) setVolume(Math.max(0, Math.min(2, Number(state.volume))));
             if (typeof state.muted === "boolean") setMuted(state.muted);
             // Playback speed is React-owned. Do not copy Media3's temporary
             // long-press 2× rate back into the user's persistent speed setting.
@@ -573,24 +573,108 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         if (feedback) showSeekFeedback(seconds);
     }, [currentTime, duration, isNativeMedia3, nativeBridge, showSeekFeedback]);
 
-    const changeVolume = useCallback((nextVolume, feedback = true) => {
+    const audioContextRef = useRef(null);
+    const audioSourceRef = useRef(null);
+    const audioGainRef = useRef(null);
+
+    const ensureBrowserAudioGraph = useCallback(() => {
         const video = videoRef.current;
-        const next = Math.max(0, Math.min(1, Math.round(nextVolume * 100) / 100));
+        if (!video) return false;
+        if (audioGainRef.current && audioContextRef.current) return true;
+
+        const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextConstructor) return false;
+
+        let context = null;
+        try {
+            context = new AudioContextConstructor();
+            const source = context.createMediaElementSource(video);
+            const gain = context.createGain();
+            gain.gain.value = 1;
+            source.connect(gain);
+            gain.connect(context.destination);
+
+            audioContextRef.current = context;
+            audioSourceRef.current = source;
+            audioGainRef.current = gain;
+            // Web Audio now owns volume scaling. Keep the media element at unity.
+            video.volume = 1;
+            video.muted = false;
+            void context.resume().catch((error) => {
+                console.warn("StoreLimitless could not resume the browser audio context:", error);
+            });
+            return true;
+        } catch (error) {
+            console.warn("StoreLimitless could not initialize browser audio amplification:", error);
+            if (context) void context.close().catch(() => {});
+            return false;
+        }
+    }, []);
+
+    const applyBrowserVolume = useCallback((nextVolume, nextMuted) => {
+        const video = videoRef.current;
+        if (!video) return false;
+
+        if (nextVolume > 1 || audioGainRef.current) {
+            if (!audioGainRef.current && !ensureBrowserAudioGraph()) {
+                video.volume = 1;
+                video.muted = nextMuted;
+                return false;
+            }
+
+            const context = audioContextRef.current;
+            const gain = audioGainRef.current;
+            if (!context || !gain) return false;
+
+            video.volume = 1;
+            video.muted = false;
+            gain.gain.setTargetAtTime(nextMuted ? 0 : nextVolume, context.currentTime, 0.015);
+            if (context.state === "suspended") {
+                void context.resume().catch((error) => {
+                    console.warn("StoreLimitless could not resume browser audio amplification:", error);
+                });
+            }
+            return true;
+        }
+
+        video.volume = Math.min(1, nextVolume);
+        video.muted = nextMuted;
+        return true;
+    }, [ensureBrowserAudioGraph]);
+
+    const changeVolume = useCallback((nextVolume, feedback = true) => {
+        const next = Math.max(0, Math.min(2, Math.round(nextVolume * 100) / 100));
         setVolume(next);
-        if (isNativeMedia3) nativeBridge.setNativeVideoVolume?.(next, next === 0);
-        else if (video) { video.volume = next; video.muted = next === 0; }
-        setMuted(next === 0);
+        const nextMuted = next === 0;
+        if (isNativeMedia3) nativeBridge.setNativeVideoVolume?.(next, nextMuted);
+        else {
+            const applied = applyBrowserVolume(next, nextMuted);
+            if (feedback && next > 1 && !applied) {
+                showCenterFeedback("volume", "Audio boost unavailable");
+                setMuted(nextMuted);
+                return;
+            }
+        }
+        setMuted(nextMuted);
         if (feedback) showCenterFeedback("volume", Math.round(next * 100) + "%");
-    }, [isNativeMedia3, nativeBridge, showCenterFeedback]);
+    }, [applyBrowserVolume, isNativeMedia3, nativeBridge, showCenterFeedback]);
+
+    const handleVolumeWheel = useCallback((event) => {
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
+        event.preventDefault();
+        const step = Math.max(0.01, Math.min(0.1, Math.abs(event.deltaY) * 0.0005));
+        changeVolume(volume + (event.deltaY < 0 ? step : -step));
+    }, [changeVolume, volume]);
 
     const toggleMute = useCallback(() => {
         const video = videoRef.current;
         const nextMuted = isNativeMedia3 ? !muted : video ? !video.muted : !muted;
         if (isNativeMedia3) nativeBridge.setNativeVideoVolume?.(volume, nextMuted);
-        else if (video) video.muted = nextMuted;
+        else applyBrowserVolume(volume, nextMuted);
         setMuted(nextMuted);
-        showCenterFeedback(nextMuted ? "muted" : "volume", nextMuted ? "Muted" : Math.round((video?.volume ?? volume) * 100) + "%");
-    }, [isNativeMedia3, muted, nativeBridge, showCenterFeedback, volume]);
+        showCenterFeedback(nextMuted ? "muted" : "volume", nextMuted ? "Muted" : Math.round(volume * 100) + "%");
+    }, [applyBrowserVolume, isNativeMedia3, muted, nativeBridge, showCenterFeedback, volume]);
 
     const toggleFullscreen = useCallback(async () => {
         const target = wrapRef.current;
@@ -695,8 +779,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         setPlaybackError("");
         setDuration(Number.isFinite(video.duration) ? video.duration : 0);
         setCurrentTime(video.currentTime || 0);
-        video.volume = volume;
-        video.muted = muted;
+        applyBrowserVolume(volume, muted);
         video.playbackRate = playbackRate;
         updateBuffered();
         updateTrackState();
@@ -706,7 +789,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             restorePlaybackRef.current = null;
             if (pending.playing) void video.play().catch(() => {});
         }
-    }, [muted, playbackRate, updateBuffered, updateTrackState, volume]);
+    }, [applyBrowserVolume, muted, playbackRate, updateBuffered, updateTrackState, volume]);
 
     const handleVideoError = useCallback((event) => {
         const video = event.currentTarget;
@@ -1263,6 +1346,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             role="region"
             aria-label="Video player"
             onMouseMove={revealControls}
+            onWheel={handleVolumeWheel}
             onMouseEnter={revealControls}
             onMouseLeave={() => {
                 const stillPlaying = isNativeMedia3 ? playing : Boolean(videoRef.current && !videoRef.current.paused);
@@ -1291,6 +1375,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             <video
                 ref={videoRef}
                 className="ytp-video"
+                crossOrigin="anonymous"
                 src={isNativeMedia3 || useBrowserShaka ? undefined : activeSource}
                 preload="metadata"
                 playsInline
@@ -1325,7 +1410,12 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 onCanPlay={() => { setBuffering(false); clearBufferWatchdog(); }}
                 onPlaying={() => { setBuffering(false); clearBufferWatchdog(); }}
                 onEnded={() => { setPlaying(false); setBuffering(false); clearBufferWatchdog(); setControlsVisible(true); }}
-                onVolumeChange={(event) => { setVolume(event.currentTarget.volume); setMuted(event.currentTarget.muted); }}
+                onVolumeChange={(event) => {
+                    if (!audioGainRef.current) {
+                        setVolume(event.currentTarget.volume);
+                        setMuted(event.currentTarget.muted);
+                    }
+                }}
                 onRateChange={(event) => {
                     // The temporary 2× hold must not overwrite the user's saved speed.
                     if (!longPressActiveRef.current && !spaceHoldActiveRef.current) {
@@ -1379,7 +1469,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                     <button type="button" className="ytp-button" aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause (K)" : "Play (K)"} onClick={togglePlayback}>{icon(playing ? "pause" : "play")}</button>
                     <div className="ytp-volume">
                         <button type="button" className="ytp-button" aria-label={muted || volume === 0 ? "Unmute" : "Mute"} title={muted || volume === 0 ? "Unmute (M)" : "Mute (M)"} onClick={() => { toggleMute(); setVolumeExpanded((value) => !value); }}>{icon(muted || volume === 0 ? "muted" : "volume")}</button>
-                        <input className="ytp-volume-slider" type="range" min={0} max={1} step={0.01} value={muted ? 0 : volume} aria-label="Volume" title={"Volume " + Math.round(volume * 100) + "%"} onChange={(event) => changeVolume(Number(event.target.value))} />
+                        <input className="ytp-volume-slider" type="range" min={0} max={2} step={0.01} value={muted ? 0 : volume} aria-label="Volume" title={"Volume " + Math.round(volume * 100) + "%"} onChange={(event) => changeVolume(Number(event.target.value))} />
                     </div>
                     <span className="ytp-time" aria-live="off">{formatTime(currentTime)} / {formatTime(duration)}</span>
                     <div className="ytp-spacer" />

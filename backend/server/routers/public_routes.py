@@ -475,7 +475,7 @@ _AUDIO_SEGMENT_SECONDS = 10.0
 _AUDIO_SEGMENT_TASKS: dict[str, asyncio.Task[None]] = {}
 _AUDIO_SEGMENT_STATUS: dict[str, dict[str, object]] = {}
 _AUDIO_SEGMENT_SEMAPHORE = asyncio.Semaphore(1)
-_AUDIO_START_OFFSETS: dict[str, float] = {}
+_AUDIO_START_OFFSETS: dict[str, tuple[float, float]] = {}
 _AUDIO_START_OFFSET_LOCKS: dict[str, asyncio.Lock] = {}
 
 
@@ -494,7 +494,7 @@ def _audio_segment_job_key(file: File, audio_index: int, segment_index: int) -> 
     return _audio_segment_cache_path(file, audio_index, segment_index).stem
 
 
-async def _probe_source_audio_offset(file: File, audio_index: int) -> float:
+async def _probe_source_audio_offset(file: File, audio_index: int) -> tuple[float, float]:
     """Read only Matroska stream metadata and cache the selected audio/video start offset."""
 
     timing_key = sha256(
@@ -550,7 +550,7 @@ async def _probe_source_audio_offset(file: File, audio_index: int) -> float:
             video_start = start_time(video_streams[0]) if video_streams else 0.0
             audio_start = start_time(audio_streams[audio_index])
             offset = audio_start - video_start
-            _AUDIO_START_OFFSETS[timing_key] = offset
+            _AUDIO_START_OFFSETS[timing_key] = (video_start, offset)
 
             write_log(
                 "INFO",
@@ -561,7 +561,7 @@ async def _probe_source_audio_offset(file: File, audio_index: int) -> float:
                 f"video_start={video_start:.6f} audio_start={audio_start:.6f} "
                 f"relative_offset={offset:.6f}s",
             )
-            return offset
+            return video_start, offset
         finally:
             if process is not None and process.returncode is None:
                 process.kill()
@@ -616,24 +616,20 @@ async def _run_audio_segment_prepare(
             }
 
             ffmpeg_path = await asyncio.to_thread(get_ffmpeg_path)
-            source_offset = await _probe_source_audio_offset(file, audio_index)
+            video_start, source_offset = await _probe_source_audio_offset(file, audio_index)
             server, input_url = await _start_private_ffmpeg_input_server(file)
 
-            # Each job opens only the requested 10-second time window. Matroska
-            # Cues and HTTP Range requests let FFmpeg seek to nearby source chunks.
-            # The first segment alone accounts for any audio stream start offset.
+            # The player's time zero is the first video stream timestamp, not
+            # necessarily the Matroska file timestamp. Seek to video_start + the
+            # requested playback window so audio which begins before video is
+            # already trimmed by the input seek, while later audio gets exact
+            # sample-based leading silence in the first segment.
+            source_seek = max(0.0, video_start + segment_start)
             if segment_index == 0 and source_offset > 0.001:
                 delay_samples = round(source_offset * 48000)
                 audio_filter = (
                     "aresample=48000,asetpts=PTS-STARTPTS,"
                     f"adelay={delay_samples}S:all=1"
-                )
-            elif segment_index == 0 and source_offset < -0.001:
-                trim_samples = round(abs(source_offset) * 48000)
-                audio_filter = (
-                    "aresample=48000,"
-                    f"atrim=start_sample={trim_samples},"
-                    "asetpts=PTS-STARTPTS"
                 )
             else:
                 audio_filter = "aresample=48000,asetpts=PTS-STARTPTS"
@@ -644,7 +640,7 @@ async def _run_audio_segment_prepare(
                 "-loglevel", "error",
                 "-nostdin",
                 "-y",
-                "-ss", f"{segment_start:.3f}",
+                "-ss", f"{source_seek:.3f}",
                 "-i", input_url,
                 "-map", f"0:a:{audio_index}",
                 "-vn",
@@ -671,8 +667,8 @@ async def _run_audio_segment_prepare(
                 "MEDIA AUDIO SEGMENT",
                 file.username,
                 f"Segment demux started file_id={file.id} audio_index={audio_index} "
-                f"segment={segment_index} time={segment_start:.3f}-{segment_end:.3f}s "
-                f"source_offset={source_offset:.6f}s",
+                f"segment={segment_index} playback_time={segment_start:.3f}-{segment_end:.3f}s "
+                f"source_seek={source_seek:.3f}s source_offset={source_offset:.6f}s",
             )
 
             process = await asyncio.create_subprocess_exec(

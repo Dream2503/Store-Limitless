@@ -549,6 +549,7 @@ async def _ensure_transcoded_audio(
             # the process while the Discord-backed source is still being streamed.
             stderr_task = asyncio.create_task(process.stderr.read())
 
+            source_complete = True
             source_iterator = stream.stream()
             try:
                 async for chunk in source_iterator:
@@ -559,6 +560,7 @@ async def _ensure_transcoded_audio(
                         # FFmpeg can reject an unsupported/malformed stream before
                         # the source has finished downloading. Stop feeding bytes,
                         # close the generator, then report FFmpeg's stderr below.
+                        source_complete = False
                         break
             finally:
                 await source_iterator.aclose()
@@ -572,10 +574,12 @@ async def _ensure_transcoded_audio(
             return_code = await process.wait()
             stderr = await stderr_task
 
-            if return_code != 0:
+            if return_code != 0 or not source_complete:
                 detail = sanitize_sensitive_urls(
                     stderr.decode("utf-8", "replace")
                 ).strip()[:600]
+                if not source_complete and not detail:
+                    detail = "FFmpeg closed its input before the complete source file was streamed."
                 write_log(
                     "WARNING",
                     Database,
@@ -607,7 +611,10 @@ async def _ensure_transcoded_audio(
 
         except BaseException:
             if process is not None and process.returncode is None:
-                process.kill()
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
                 await process.wait()
             temporary_path.unlink(missing_ok=True)
             if stderr_task is not None and not stderr_task.done():

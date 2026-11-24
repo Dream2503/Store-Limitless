@@ -755,6 +755,8 @@ export default function ShakaMkvLab() {
     const videoRef = useRef(null);
     const audioRef = useRef(null);
     const activeMediaRef = useRef(null);
+    const activeStreamUrlRef = useRef("");
+    const externalAudioActiveRef = useRef(false);
     const playerRef = useRef(null);
     const logAreaRef = useRef(null);
     const logsRef = useRef([]);
@@ -767,6 +769,11 @@ export default function ShakaMkvLab() {
     const [loaded, setLoaded] = useState(false);
     const [logs, setLogs] = useState([]);
     const [tracks, setTracks] = useState({audio: [], video: [], text: []});
+    const [sourceAudioTracks, setSourceAudioTracks] = useState([]);
+    const [selectedSourceAudioIndex, setSelectedSourceAudioIndex] = useState("");
+    const [externalAudioActive, setExternalAudioActive] = useState(false);
+    const [audioConversionLoading, setAudioConversionLoading] = useState(false);
+    const [audioConversionLabel, setAudioConversionLabel] = useState("");
     const [selectedTracks, setSelectedTracks] = useState({audio: "", video: "", text: ""});
     const [rangeStatus, setRangeStatus] = useState("Not tested");
     const [decodedFrames, setDecodedFrames] = useState(null);
@@ -1028,6 +1035,12 @@ export default function ShakaMkvLab() {
         setLoaded(false);
         setPlaying(false);
         setTracks({audio: [], video: [], text: []});
+        setSourceAudioTracks([]);
+        setSelectedSourceAudioIndex("");
+        setExternalAudioActive(false);
+        externalAudioActiveRef.current = false;
+        setAudioConversionLoading(false);
+        setAudioConversionLabel("");
         setSelectedTracks({audio: "", video: "", text: ""});
         setRangeStatus("Checking…");
         setDecodedFrames(null);
@@ -1064,6 +1077,7 @@ export default function ShakaMkvLab() {
                 element.load();
             }
             activeMediaRef.current = null;
+            activeStreamUrlRef.current = "";
 
             const token = getToken();
             if (!token) throw new Error("Your StoreLimitless login has expired. Sign in again.");
@@ -1087,6 +1101,7 @@ export default function ShakaMkvLab() {
 
             appendLog("SUCCESS", "Private stream link created. The signed token is intentionally hidden from logs.");
             const streamUrl = API_URL + "/public/stream/" + encodeURIComponent(linkData.public_token);
+            activeStreamUrlRef.current = streamUrl;
 
             const streamInfo = await checkByteRanges(streamUrl);
             const classification = classifyMediaStream(streamInfo.contentType, streamInfo.filename);
@@ -1111,6 +1126,10 @@ export default function ShakaMkvLab() {
             });
 
             await runBrowserCodecPreflight(appendLog);
+            const sourceAudio = classification.isMatroska
+                ? await inspectMatroskaAudioTracks(streamUrl, appendLog)
+                : [];
+            setSourceAudioTracks(sourceAudio);
 
             let shakaPlaybackActive = classification.strategy === "shaka";
             if (shakaPlaybackActive) {
@@ -1209,6 +1228,20 @@ export default function ShakaMkvLab() {
                     });
                     const discovered = refreshTracks(player, true);
                     await runMediaCapabilities(discovered);
+                    if (sourceAudio.length) {
+                        const activeTrack = discovered.audio.find((track) => track.active);
+                        const matchingSource = activeTrack
+                            ? sourceAudio.find((sourceTrack) =>
+                                matchSourceAudioTrack(sourceTrack, [activeTrack]) !== null)
+                            : null;
+                        const initialSource = matchingSource
+                            || sourceAudio.find((track) => track.isDefault && track.mseSupported)
+                            || sourceAudio.find((track) => track.mseSupported)
+                            || sourceAudio[0];
+                        if (initialSource) {
+                            setSelectedSourceAudioIndex(String(initialSource.audioIndex));
+                        }
+                    }
                 }
             }
 
@@ -1270,6 +1303,131 @@ export default function ShakaMkvLab() {
             setRangeStatus((current) => current === "Checking…" ? "Not completed" : current);
         } finally {
             setLoading(false);
+        }
+    };
+
+    const stopExternalAudio = () => {
+        const audio = audioRef.current;
+        const video = videoRef.current;
+        if (audio) {
+            audio.pause();
+            audio.removeAttribute("src");
+            audio.load();
+        }
+        externalAudioActiveRef.current = false;
+        setExternalAudioActive(false);
+        setAudioConversionLoading(false);
+        setAudioConversionLabel("");
+        if (video) video.muted = false;
+    };
+
+    const selectSourceAudioTrack = async (value) => {
+        const sourceTrack = sourceAudioTracks.find((item) => String(item.audioIndex) === String(value));
+        const player = playerRef.current;
+        if (!sourceTrack || !player) return;
+
+        const available = player.getAudioTracks ? player.getAudioTracks() : [];
+        const shakaTrack = sourceTrack.mseSupported
+            ? matchSourceAudioTrack(sourceTrack, available)
+            : null;
+
+        if (shakaTrack) {
+            stopExternalAudio();
+            try {
+                if (!shakaTrack.active) player.selectAudioTrack(shakaTrack, 3);
+                setSelectedSourceAudioIndex(String(sourceTrack.audioIndex));
+                appendLog("SUCCESS", "Selected the original browser-compatible Matroska audio track.", {
+                    trackNumber: sourceTrack.number,
+                    audioIndex: sourceTrack.audioIndex,
+                    name: sourceTrack.name,
+                    language: sourceTrack.language,
+                    codec: sourceTrack.codecId,
+                    shakaTrackId: shakaTrack.id,
+                });
+            } catch (error) {
+                appendLog("ERROR", "Could not select the compatible audio track.", error.message || String(error));
+            }
+            return;
+        }
+
+        const video = videoRef.current;
+        const audio = audioRef.current;
+        const streamUrl = activeStreamUrlRef.current;
+        if (!video || !audio || !streamUrl) {
+            appendLog("ERROR", "The browser-compatible audio fallback is not available for this media session.");
+            return;
+        }
+
+        setAudioConversionLoading(true);
+        setAudioConversionLabel(sourceTrack.name || sourceTrack.language || ("Audio track " + (sourceTrack.audioIndex + 1)));
+        appendLog("INFO", "Converting the selected unsupported audio track to AAC. The video remains on its original stream.", {
+            trackNumber: sourceTrack.number,
+            audioIndex: sourceTrack.audioIndex,
+            language: sourceTrack.language,
+            codecId: sourceTrack.codecId,
+            channels: sourceTrack.channels || 2,
+        });
+
+        try {
+            audio.pause();
+            audio.removeAttribute("src");
+            audio.load();
+
+            const channels = Math.max(1, Math.min(8, Math.round(sourceTrack.channels || 2)));
+            const compatibleAudioUrl = streamUrl + "/audio/" + sourceTrack.audioIndex
+                + "?channels=" + channels;
+            const metadataReady = waitForMediaMetadata(audio, 15 * 60 * 1000);
+            audio.preload = "auto";
+            audio.src = compatibleAudioUrl;
+            audio.load();
+
+            const ready = await metadataReady;
+            if (!ready) {
+                const code = audio.error?.code ?? null;
+                throw new Error(code
+                    ? "AAC fallback stream failed in the browser media element (MediaError " + code + ")."
+                    : "Timed out waiting for the converted audio stream metadata.");
+            }
+
+            const targetTime = Math.max(0, video.currentTime || 0);
+            if (Number.isFinite(audio.duration) && audio.duration > 0) {
+                audio.currentTime = Math.min(targetTime, Math.max(0, audio.duration - 0.1));
+            }
+            audio.volume = 1;
+            audio.muted = false;
+            video.muted = true;
+            externalAudioActiveRef.current = true;
+            setExternalAudioActive(true);
+            setSelectedSourceAudioIndex(String(sourceTrack.audioIndex));
+
+            if (!video.paused) {
+                try {
+                    await audio.play();
+                } catch (playError) {
+                    appendLog("WARN", "AAC audio was prepared, but the browser blocked automatic audio start. Press Play on the audio control below.", {
+                        error: playError?.message || String(playError),
+                    });
+                }
+            }
+
+            appendLog("SUCCESS", "Unsupported audio track is now playing through the cached AAC compatibility stream.", {
+                audioIndex: sourceTrack.audioIndex,
+                language: sourceTrack.language,
+                channels,
+                durationSeconds: Number.isFinite(audio.duration) ? Math.round(audio.duration) : null,
+                sourceVideoMuted: true,
+            });
+        } catch (error) {
+            externalAudioActiveRef.current = false;
+            setExternalAudioActive(false);
+            video.muted = false;
+            appendLog("ERROR", "Could not prepare the AAC compatibility stream for this audio track.", {
+                name: error?.name || "Error",
+                message: error?.message || String(error),
+            });
+        } finally {
+            setAudioConversionLoading(false);
+            setAudioConversionLabel("");
         }
     };
 
@@ -1372,9 +1530,34 @@ export default function ShakaMkvLab() {
         if (player) void player.destroy();
     }, []);
 
+    const onMediaPlay = (event) => {
+        const media = event.currentTarget;
+        if (media === audioRef.current && mediaKind === "video" && externalAudioActiveRef.current) {
+            const video = videoRef.current;
+            if (video && video.paused) {
+                video.play().catch((error) => appendLog("WARN", "Could not start video with the external audio control.", error.message || String(error)));
+            }
+        }
+    };
+
     const onMediaPlaying = (event) => {
         const media = event.currentTarget;
+        if (media === audioRef.current && mediaKind === "video" && externalAudioActiveRef.current) {
+            setPlaying(true);
+            return;
+        }
+
         setPlaying(true);
+        if (media === videoRef.current && externalAudioActiveRef.current && audioRef.current) {
+            const audio = audioRef.current;
+            if (Number.isFinite(media.currentTime) && Math.abs(audio.currentTime - media.currentTime) > 0.25) {
+                audio.currentTime = Math.max(0, media.currentTime);
+            }
+            if (audio.paused) {
+                audio.play().catch((error) => appendLog("WARN", "External AAC audio did not start automatically.", error.message || String(error)));
+            }
+        }
+
         appendLog("SUCCESS", "Media playback started.", {
             mediaKind,
             currentTimeSeconds: Number((media.currentTime || 0).toFixed(2)),
@@ -1383,9 +1566,53 @@ export default function ShakaMkvLab() {
         });
     };
 
-    const onMediaPause = () => {
+    const onMediaPause = (event) => {
+        const media = event.currentTarget;
+        if (media === videoRef.current && externalAudioActiveRef.current) {
+            audioRef.current?.pause();
+        } else if (media === audioRef.current && mediaKind === "video" && externalAudioActiveRef.current) {
+            if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
+            return;
+        }
         setPlaying(false);
         appendLog("INFO", "Media playback paused.");
+    };
+
+    const onMediaSeeking = (event) => {
+        if (!externalAudioActiveRef.current) return;
+        const media = event.currentTarget;
+        const video = videoRef.current;
+        const audio = audioRef.current;
+        if (!video || !audio || audio.readyState < 1) return;
+
+        if (media === video && Math.abs(audio.currentTime - video.currentTime) > 0.15) {
+            audio.currentTime = Math.max(0, video.currentTime);
+        } else if (media === audio && Math.abs(video.currentTime - audio.currentTime) > 0.15) {
+            video.currentTime = Math.max(0, audio.currentTime);
+        }
+    };
+
+    const onMediaTimeUpdate = (event) => {
+        if (!externalAudioActiveRef.current || event.currentTarget !== videoRef.current) return;
+        const video = videoRef.current;
+        const audio = audioRef.current;
+        if (!video || !audio || audio.readyState < 2 || audio.seeking || video.seeking) return;
+        if (Math.abs(audio.currentTime - video.currentTime) > 0.45) {
+            audio.currentTime = Math.max(0, video.currentTime);
+        }
+    };
+
+    const onMediaRateChange = (event) => {
+        if (!externalAudioActiveRef.current) return;
+        const media = event.currentTarget;
+        const video = videoRef.current;
+        const audio = audioRef.current;
+        if (!video || !audio) return;
+        if (media === video && audio.playbackRate !== video.playbackRate) {
+            audio.playbackRate = video.playbackRate;
+        } else if (media === audio && video.playbackRate !== audio.playbackRate) {
+            video.playbackRate = audio.playbackRate;
+        }
     };
 
     const onMediaError = (event) => {
@@ -1398,6 +1625,7 @@ export default function ShakaMkvLab() {
         };
         appendLog("ERROR", "Browser media element reported an error.", {
             mediaKind,
+            element: event.currentTarget === audioRef.current ? "audio" : "video",
             code: mediaError?.code ?? null,
             codeName: errorNames[mediaError?.code] || "UNKNOWN",
             message: mediaError?.message || "The browser did not provide a media error message. Check codec/container support and the network log.",
@@ -1409,7 +1637,7 @@ export default function ShakaMkvLab() {
     const onMediaLoadedMetadata = (event) => {
         const media = event.currentTarget;
         appendLog("INFO", "Browser media metadata became available.", {
-            mediaKind,
+            mediaKind: event.currentTarget === audioRef.current && mediaKind === "video" ? "external-audio" : mediaKind,
             durationSeconds: Number.isFinite(media.duration) ? Math.round(media.duration) : null,
             videoWidth: media.videoWidth || null,
             videoHeight: media.videoHeight || null,

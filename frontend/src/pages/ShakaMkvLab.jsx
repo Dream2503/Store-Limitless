@@ -117,6 +117,96 @@ function responseHeader(headers, wantedName) {
     return key ? headers[key] : "";
 }
 
+async function runBrowserCodecPreflight(appendLog) {
+    const mediaSource = window.ManagedMediaSource || window.MediaSource;
+    appendLog("INFO", "Checking this browser's MediaSource codec support before parsing the MKV.", {
+        secureContext: window.isSecureContext,
+        mediaSourceAvailable: Boolean(mediaSource),
+        mediaSourceTypeCheckAvailable: Boolean(mediaSource?.isTypeSupported),
+        mediaCapabilitiesAvailable: Boolean(navigator.mediaCapabilities?.decodingInfo),
+        videoDecoderAvailable: typeof window.VideoDecoder === "function",
+        userAgent: navigator.userAgent,
+    });
+
+    if (!mediaSource?.isTypeSupported) {
+        appendLog("ERROR", "MediaSource.isTypeSupported() is unavailable in this browser.");
+        return;
+    }
+
+    const candidates = [
+        {kind: "video", label: "HEVC Main 8-bit", codec: "hvc1.1.6.L120.B0"},
+        {kind: "video", label: "HEVC Main 10-bit · level 4.1", codec: "hvc1.2.4.L123.B0"},
+        {kind: "video", label: "HEVC Main 10-bit · level 4.2", codec: "hvc1.2.4.L126.B0"},
+        {kind: "video", label: "HEVC Main 10-bit · level 5.1", codec: "hvc1.2.4.L153.B0"},
+        {kind: "video", label: "H.264 High", codec: "avc1.640028"},
+        {kind: "video", label: "VP9 Profile 0", codec: "vp09.00.40.08"},
+        {kind: "audio", label: "AC-3", codec: "ac-3"},
+        {kind: "audio", label: "E-AC-3", codec: "ec-3"},
+        {kind: "audio", label: "AAC-LC", codec: "mp4a.40.2"},
+        {kind: "audio", label: "Opus", codec: "opus"},
+        {kind: "audio", label: "MP3", codec: "mp3"},
+        {kind: "audio", label: "FLAC", codec: "flac"},
+        {kind: "audio", label: "Vorbis", codec: "vorbis"},
+    ];
+
+    for (const candidate of candidates) {
+        const mimeType = candidate.kind + '/mp4; codecs="' + candidate.codec + '"';
+        let mseSupported = false;
+        try {
+            mseSupported = Boolean(mediaSource.isTypeSupported(mimeType));
+        } catch (error) {
+            appendLog("WARN", "MediaSource codec check threw an exception.", {
+                codec: candidate.label,
+                mimeType,
+                error: error?.message || String(error),
+            });
+        }
+
+        appendLog(mseSupported ? "SUCCESS" : "WARN", "MediaSource codec support candidate.", {
+            codec: candidate.label,
+            mimeType,
+            supported: mseSupported,
+        });
+
+        if (!navigator.mediaCapabilities?.decodingInfo) continue;
+        const codecConfig = {contentType: mimeType};
+        if (candidate.kind === "video") {
+            Object.assign(codecConfig, {
+                width: 1920,
+                height: 1080,
+                bitrate: 20000000,
+                framerate: 60,
+            });
+        } else {
+            Object.assign(codecConfig, {
+                channels: candidate.codec === "ac-3" || candidate.codec === "ec-3" ? "6" : "2",
+                bitrate: candidate.codec === "ac-3" || candidate.codec === "ec-3" ? 640000 : 192000,
+                samplerate: 48000,
+            });
+        }
+
+        try {
+            const result = await navigator.mediaCapabilities.decodingInfo({
+                type: "media-source",
+                [candidate.kind]: codecConfig,
+            });
+            appendLog(result.supported ? "SUCCESS" : "WARN", "MediaCapabilities codec estimate.", {
+                codec: candidate.label,
+                supported: Boolean(result.supported),
+                smooth: Boolean(result.smooth),
+                powerEfficient: Boolean(result.powerEfficient),
+            });
+        } catch (error) {
+            appendLog("WARN", "MediaCapabilities query could not evaluate this candidate.", {
+                codec: candidate.label,
+                error: error?.message || String(error),
+            });
+        }
+    }
+
+    appendLog("INFO", "Codec preflight uses standard MP4/MSE codec candidates because Shaka repackages MKV tracks for browser playback. These are browser capability probes, not extracted metadata from this file.");
+}
+
 const inputClass = "h-11 min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0b100d] px-3 text-sm text-white outline-none placeholder:text-white/30 focus:border-emerald-500/60 disabled:opacity-40";
 const buttonClass = "inline-flex h-11 items-center justify-center rounded-lg border border-white/10 bg-white/[0.07] px-4 text-sm font-medium text-white transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40";
 const primaryButtonClass = "inline-flex h-11 items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-700 px-5 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-40";
@@ -401,6 +491,8 @@ export default function ShakaMkvLab() {
             const shaka = await loadShaka();
             shaka.polyfill.installAll();
             appendLog("SUCCESS", "Shaka experimental bundle loaded.");
+
+            await runBrowserCodecPreflight(appendLog);
 
             if (!videoRef.current) throw new Error("The test video element is not mounted.");
             const player = new shaka.Player();

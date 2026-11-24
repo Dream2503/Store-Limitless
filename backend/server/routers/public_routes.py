@@ -504,6 +504,7 @@ async def _run_background_audio_prepare(file: File, audio_index: int) -> None:
     )
     server: asyncio.AbstractServer | None = None
     process: asyncio.subprocess.Process | None = None
+    probe_process: asyncio.subprocess.Process | None = None
     stderr_task: asyncio.Task[bytes] | None = None
 
     try:
@@ -544,7 +545,7 @@ async def _run_background_audio_prepare(file: File, audio_index: int) -> None:
             # A separate M4A file must preserve the source audio's offset relative
             # to the first video track. M4A edit lists can normalize stream PTS in
             # browser playback, so measure the offset and encode it as real silence.
-            probe = await asyncio.create_subprocess_exec(
+            probe_process = await asyncio.create_subprocess_exec(
                 str(ffprobe_path),
                 "-v", "error",
                 "-show_entries", "stream=codec_type,start_time",
@@ -554,11 +555,13 @@ async def _run_background_audio_prepare(file: File, audio_index: int) -> None:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
+            if probe_process.stdout is None or probe_process.stderr is None:
+                raise RuntimeError("FFprobe did not create its metadata pipes.")
             probe_stdout, probe_stderr = await asyncio.wait_for(
-                probe.communicate(),
+                probe_process.communicate(),
                 timeout=180,
             )
-            if probe.returncode != 0:
+            if probe_process.returncode != 0:
                 detail = sanitize_sensitive_urls(
                     probe_stderr.decode("utf-8", "replace")
                 ).strip()[:500]
@@ -740,6 +743,13 @@ async def _run_background_audio_prepare(file: File, audio_index: int) -> None:
         )
 
     finally:
+        if probe_process is not None and probe_process.returncode is None:
+            try:
+                probe_process.kill()
+            except ProcessLookupError:
+                pass
+            await probe_process.wait()
+
         if process is not None and process.returncode is None:
             try:
                 process.kill()

@@ -112,10 +112,14 @@ dependent on the decoders supplied by the device. Decoder fallback allows
 Media3 to try alternate platform codecs but cannot add a video codec the device
 does not provide.
 
-The engine handles audio focus and headset removal, and renders text subtitle
-cues over the existing player surface. The initial buffer threshold is
-2.5 seconds, the rebuffer threshold is 6 seconds, and the configured buffer
-window is 15–90 seconds.
+The engine handles audio focus and headset removal. Text subtitle cues continue
+through the StoreLimitless React caption overlay, preserving the existing visual
+style. Bitmap subtitle cues (including PGS and VobSub) are rendered by a native
+Media3 `SubtitleView` layered above the TextureView and kept inside the measured
+video frame. The native bitmap overlay is cleared when subtitles are turned off,
+another text track is selected, or the player is released. The initial buffer
+threshold is 2.5 seconds, the rebuffer threshold is 6 seconds, and the configured
+buffer window is 15–90 seconds.
 
 Track counts and menus include every track Media3 extracts from the container,
 not only tracks marked supported by the current device. An unsupported track
@@ -127,9 +131,9 @@ extractor discovers from the actual file. If Media3 discovers only one audio
 track, inspect its extractor diagnostics and the file itself rather than
 assuming the other language is selectable. Container/extractor support and
 hardware decoder availability still apply; this is not a promise of VLC's full
-codec coverage. Complex ASS styling and bitmap subtitle variants should be
-validated against real files and devices. Desktop playback continues to use
-the existing browser HTML media player and is not routed through Media3.
+codec coverage. Complex ASS styling still depends on the cue properties
+supported by Media3's subtitle renderer. Desktop playback continues to use the
+existing browser HTML media player and is not routed through Media3.
 
 ## Features not yet native on Android
 

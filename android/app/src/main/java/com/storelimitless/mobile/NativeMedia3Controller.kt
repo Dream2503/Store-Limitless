@@ -457,7 +457,8 @@ internal class NativeMedia3Controller(
             else -> Locale.forLanguageTag(language).getDisplayLanguage(Locale.getDefault())
                 .takeIf { it.isNotBlank() }
                 ?.replaceFirstChar { char -> if (char.isLowerCase()) char.titlecase(Locale.getDefault()) else char.toString() }
-                ?: value
+                ?: value?.takeIf { it.isNotBlank() }
+                ?: "Unknown"
         }
     }
 

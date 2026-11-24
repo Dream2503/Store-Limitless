@@ -218,8 +218,8 @@ function readEbmlVint(bytes, offset, keepMarker) {
     }
 
     const unknownSize = !keepMarker && value === ((1n << BigInt(7 * length)) - 1n);
-    if (value > BigInt(Number.MAX_SAFE_INTEGER)) return null;
-    return {value: Number(value), length, unknownSize};
+    if (!unknownSize && value > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+    return {value: unknownSize ? 0 : Number(value), length, unknownSize};
 }
 
 function readEbmlElement(bytes, offset) {
@@ -498,7 +498,7 @@ async function inspectMkvTracks(shaka, streamUrl, appendLog) {
     const IndexParser = shaka?.mkv?.MatroskaIndexParser;
     const CodecTools = shaka?.mkv?.MatroskaCodecs;
     if (!IndexParser?.parseHeader || !CodecTools?.getCodecs || !CodecTools?.getContentType) {
-        appendLog("WARN", "Shaka's internal Matroska metadata parser is not exposed by this experimental bundle.");
+        appendLog("INFO", "Shaka's internal Matroska metadata parser is not exposed; the lab's independent EBML TrackEntry scanner is used to inventory all source audio tracks.");
         return;
     }
 
@@ -1365,7 +1365,7 @@ export default function ShakaMkvLab() {
             audioIndex: sourceTrack.audioIndex,
             language: sourceTrack.language,
             codecId: sourceTrack.codecId,
-            channels: sourceTrack.channels || 2,
+            sourceChannels: sourceTrack.channels || 2,
         });
 
         try {
@@ -1373,7 +1373,9 @@ export default function ShakaMkvLab() {
             audio.removeAttribute("src");
             audio.load();
 
-            const channels = Math.max(1, Math.min(8, Math.round(sourceTrack.channels || 2)));
+            // Stereo AAC is the most broadly compatible browser fallback. The
+            // source track's original channel count remains visible in the selector.
+            const channels = 2;
             const compatibleAudioUrl = streamUrl + "/audio/" + sourceTrack.audioIndex
                 + "?channels=" + channels;
             const metadataReady = waitForMediaMetadata(audio, 15 * 60 * 1000);

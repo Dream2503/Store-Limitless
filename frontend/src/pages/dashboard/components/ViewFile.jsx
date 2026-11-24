@@ -127,7 +127,7 @@ function raiseTextTrackCues(track) {
         // upward so they remain clear of the player's progress/control bar.
         if (cue && (cue.line === "auto" || cue.line === -1)) {
             try {
-                cue.line = -15;
+                cue.line = 5;
             } catch {
                 // Some browser text-track implementations expose read-only cues.
             }
@@ -205,7 +205,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const [trackMenuType, setTrackMenuType] = useState("");
     const [nativeCaptionLines, setNativeCaptionLines] = useState([]);
     const [captionsOn, setCaptionsOn] = useState(false);
-    const [captionFontSize, setCaptionFontSize] = useState(60);
+    const [captionFontSize, setCaptionFontSize] = useState(40);
     const [nativeCaptionFontSize, setNativeCaptionFontSize] = useState(20);
     const [bufferedPercent, setBufferedPercent] = useState(0);
     const [hoverProgress, setHoverProgress] = useState({x: 0, time: 0, visible: false});

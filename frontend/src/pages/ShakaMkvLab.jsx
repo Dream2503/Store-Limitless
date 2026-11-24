@@ -69,6 +69,33 @@ function trackLabel(track, kind, index) {
     ].filter(Boolean).join(" · ");
 }
 
+function matroskaCodecLabel(codecId) {
+    const labels = {
+        A_EAC3: "E-AC-3",
+        A_AC3: "AC-3",
+        A_AAC: "AAC",
+        A_OPUS: "Opus",
+        "A_MPEG/L3": "MP3",
+        A_FLAC: "FLAC",
+        A_VORBIS: "Vorbis",
+    };
+    return labels[codecId] || codecId || "Unknown codec";
+}
+
+function matroskaLanguageLabel(language) {
+    const labels = {
+        en: "English", eng: "English",
+        hi: "Hindi", hin: "Hindi",
+        ja: "Japanese", jpn: "Japanese",
+        fr: "French", fra: "French", fre: "French",
+        de: "German", deu: "German", ger: "German",
+        es: "Spanish", spa: "Spanish",
+        und: "Unknown language",
+    };
+    const value = String(language || "und").toLowerCase();
+    return labels[value] || value;
+}
+
 function enumLabel(enumObject, value) {
     const match = Object.entries(enumObject || {}).find(([, enumValue]) => enumValue === value);
     return match ? match[0] + " (" + value + ")" : String(value ?? "unknown");
@@ -1366,6 +1393,7 @@ export default function ShakaMkvLab() {
             language: sourceTrack.language,
             codecId: sourceTrack.codecId,
             sourceChannels: sourceTrack.channels || 2,
+            fallbackChannels: 2,
         });
 
         try {
@@ -1749,8 +1777,8 @@ export default function ShakaMkvLab() {
                                 ? sourceAudioTracks.map((track, index) => (
                                     <option key={"source-audio-" + track.number} value={String(track.audioIndex)}>
                                         {(track.name || ("Audio track " + (index + 1)))
-                                            + " · " + (track.language || "und")
-                                            + " · " + (track.codecId || "unknown")
+                                            + " · " + matroskaLanguageLabel(track.language)
+                                            + " · " + matroskaCodecLabel(track.codecId)
                                             + " · " + (track.channels || 2) + " ch"
                                             + (track.mseSupported ? " · Original" : " · AAC stereo fallback")}
                                     </option>

@@ -127,7 +127,7 @@ function raiseTextTrackCues(track) {
         // upward so they remain clear of the player's progress/control bar.
         if (cue && (cue.line === "auto" || cue.line === -1)) {
             try {
-                cue.line = 5;
+                cue.line = 20;
             } catch {
                 // Some browser text-track implementations expose read-only cues.
             }
@@ -497,6 +497,80 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         }
     }, [isNativeMedia3, playing, showShortcuts]);
 
+    const audioContextRef = useRef(null);
+    const audioSourceRef = useRef(null);
+    const audioCompressorRef = useRef(null);
+    const audioGainRef = useRef(null);
+
+    const ensureBrowserAudioGraph = useCallback(() => {
+        const video = videoRef.current;
+        if (!video) return false;
+        if (audioGainRef.current && audioCompressorRef.current && audioContextRef.current) return true;
+
+        const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextConstructor) return false;
+
+        let context = null;
+        let source = null;
+        let compressor = null;
+        let gain = null;
+        try {
+            context = new AudioContextConstructor();
+            source = context.createMediaElementSource(video);
+
+            // Force multichannel movie audio through the standard speaker
+            // downmix before compression. For 5.1 input this folds the center
+            // dialogue channel into both stereo outputs instead of losing it.
+            compressor = context.createDynamicsCompressor();
+            compressor.channelCount = 2;
+            compressor.channelInterpretation = "speakers";
+            compressor.threshold.value = -28;
+            compressor.knee.value = 18;
+            compressor.ratio.value = 4.5;
+            compressor.attack.value = 0.003;
+            compressor.release.value = 0.25;
+
+            gain = context.createGain();
+            gain.channelInterpretation = "speakers";
+            gain.gain.value = 1;
+
+            source.connect(compressor);
+            compressor.connect(gain);
+            gain.connect(context.destination);
+
+            // Laptop speakers and headphones are normally stereo. Make the
+            // output layout explicit so the browser applies a speaker-aware
+            // 5.1-to-stereo matrix (including the center/dialogue channel).
+            try {
+                const destination = context.destination;
+                const availableChannels = Number(destination.maxChannelCount) || 2;
+                destination.channelCount = Math.max(1, Math.min(2, availableChannels));
+                destination.channelInterpretation = "speakers";
+            } catch (error) {
+                console.warn("StoreLimitless could not set a stereo browser audio output:", error);
+            }
+
+            audioContextRef.current = context;
+            audioSourceRef.current = source;
+            audioCompressorRef.current = compressor;
+            audioGainRef.current = gain;
+            // Web Audio now owns volume scaling. Keep the media element at unity.
+            video.volume = 1;
+            video.muted = false;
+            void context.resume().catch((error) => {
+                console.warn("StoreLimitless could not resume the browser audio context:", error);
+            });
+            return true;
+        } catch (error) {
+            console.warn("StoreLimitless could not initialize browser audio processing:", error);
+            source?.disconnect();
+            compressor?.disconnect();
+            gain?.disconnect();
+            if (context) void context.close().catch(() => {});
+            return false;
+        }
+    }, []);
+
     const togglePlayback = useCallback(() => {
         const video = videoRef.current;
         if (isNativeMedia3) {
@@ -516,10 +590,24 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         if (video.paused || video.ended) {
             setPlaybackError("");
             setBuffering(true);
-            if (audioContextRef.current?.state === "suspended") {
-                void audioContextRef.current.resume().catch((error) => {
-                    console.warn("StoreLimitless could not resume browser audio:", error);
-                });
+            if (ensureBrowserAudioGraph()) {
+                const context = audioContextRef.current;
+                const gain = audioGainRef.current;
+                video.volume = 1;
+                video.muted = false;
+                if (context && gain) {
+                    gain.gain.setTargetAtTime(muted ? 0 : volumeRef.current, context.currentTime, 0.015);
+                    if (context.state === "suspended") {
+                        void context.resume().catch((error) => {
+                            console.warn("StoreLimitless could not resume browser audio:", error);
+                        });
+                    }
+                }
+            } else {
+                // Keep native HTML media audio as a safe fallback if Web Audio
+                // is unavailable on this browser.
+                video.volume = Math.min(1, volumeRef.current);
+                video.muted = muted;
             }
             armBufferWatchdog();
             void video.play()
@@ -538,7 +626,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             showCenterFeedback("pause");
         }
         revealControls();
-    }, [armBufferWatchdog, isNativeMedia3, nativeBridge, playing, revealControls, showCenterFeedback]);
+    }, [armBufferWatchdog, ensureBrowserAudioGraph, isNativeMedia3, muted, nativeBridge, playing, revealControls, showCenterFeedback]);
 
     // Keep hidden persistent viewers silent while the dashboard view is active.
     useEffect(() => {
@@ -585,44 +673,6 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         setCurrentTime(next);
         if (feedback) showSeekFeedback(seconds);
     }, [currentTime, duration, isNativeMedia3, nativeBridge, showSeekFeedback]);
-
-    const audioContextRef = useRef(null);
-    const audioSourceRef = useRef(null);
-    const audioGainRef = useRef(null);
-
-    const ensureBrowserAudioGraph = useCallback(() => {
-        const video = videoRef.current;
-        if (!video) return false;
-        if (audioGainRef.current && audioContextRef.current) return true;
-
-        const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
-        if (!AudioContextConstructor) return false;
-
-        let context = null;
-        try {
-            context = new AudioContextConstructor();
-            const source = context.createMediaElementSource(video);
-            const gain = context.createGain();
-            gain.gain.value = 1;
-            source.connect(gain);
-            gain.connect(context.destination);
-
-            audioContextRef.current = context;
-            audioSourceRef.current = source;
-            audioGainRef.current = gain;
-            // Web Audio now owns volume scaling. Keep the media element at unity.
-            video.volume = 1;
-            video.muted = false;
-            void context.resume().catch((error) => {
-                console.warn("StoreLimitless could not resume the browser audio context:", error);
-            });
-            return true;
-        } catch (error) {
-            console.warn("StoreLimitless could not initialize browser audio amplification:", error);
-            if (context) void context.close().catch(() => {});
-            return false;
-        }
-    }, []);
 
     const applyBrowserVolume = useCallback((nextVolume, nextMuted) => {
         const video = videoRef.current;
@@ -1383,11 +1433,13 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             spaceKeyDownRef.current = false;
             longPressActiveRef.current = false;
             audioGainRef.current?.disconnect();
+            audioCompressorRef.current?.disconnect();
             audioSourceRef.current?.disconnect();
             if (audioContextRef.current && audioContextRef.current.state !== "closed") {
                 void audioContextRef.current.close().catch(() => {});
             }
             audioGainRef.current = null;
+            audioCompressorRef.current = null;
             audioSourceRef.current = null;
             audioContextRef.current = null;
         };

@@ -871,24 +871,25 @@ and trashed file metadata, and the total storage usage in one response. To keep 
 scoped
 to the current account token.
 
-- **Initial dashboard load:** when there is no matching in-memory cache for the signed-in account, the hook fetches `/auth/tree` once for the complete
-  file/folder tree and storage total. The endpoint scopes its data to the authenticated username.
-- **Folder navigation:** changing the `/home/...` route switches the visible directory slice from the cached tree instead of issuing another full-tree
+- **Initial dashboard load and full refresh:** the hook requests `GET /auth/tree?refresh=true`. Before assembling the response, the backend
+  invalidates the signed-in account's cached User record and reloads it from PostgreSQL. The existing `Redis.set(User)` path then replaces that
+  account's `directories` and `files` cache hashes from PostgreSQL before the tree is read.
+- **Website and Android:** desktop uses the Redis server; Android uses the same Redis facade backed by `SQLiteRedisClient`. Both platforms call the
+  same authenticated refresh endpoint. The Android pull-to-refresh gesture reloads the bundled React app, which then performs this PostgreSQL-backed
+  refresh. The website's browser reload follows the same path.
+- **Cache safety:** refresh is scoped to the authenticated username. It rebuilds only that account's User/Directory/File metadata cache; upload batches,
+  job progress, transfer sessions, login sessions, and unrelated Redis/SQLite keys are preserved. A failed PostgreSQL/cache refresh returns an error
+  rather than silently presenting the stale tree as fresh.
+- **Folder navigation:** changing the `/home/...` route switches the visible directory slice from the in-memory tree instead of issuing another full-tree
   request.
-- **Explicit Refresh:** the dashboard's Refresh control fetches `/auth/tree` again, replacing the cached tree with current server data.
-- **Browser reload:** the cache exists only in JavaScript memory, not in `localStorage`; a hard reload such as F5 recreates the module state and
-  triggers
-  a fresh full-tree request.
 - **Local changes and uploads:** operations that affect a single folder can still use `GET /auth/directory?directory=...` to refresh just that
-  directory
-  rather than reloading the entire account tree. Completed uploads are synchronized to their target directories by the upload-job hook.
-- **Recursive folder size:** the hook sums file sizes in a folder and all descendants, using the cached file/folder records. Missing or invalid size
+  directory rather than reloading the entire account tree. Completed uploads are synchronized to their target directories by the upload-job hook.
+- **Recursive folder size:** the hook sums file sizes in a folder and all descendants, using the refreshed file/folder records. Missing or invalid size
   values contribute zero. The value is exposed as `total_size_bytes` for the details dialog.
 
 The single-tree endpoint reduces request count during initial/full loading, but does not eliminate other application requests such as upload-job
-polling.
-The cache is a performance optimization, not durable storage. PostgreSQL remains the source of truth for metadata. If a change bypasses the normal
-refresh path, use the dashboard Refresh control to reconcile the client tree with server data.
+polling. PostgreSQL remains the source of truth for account and filesystem metadata; Redis/SQLite store rebuildable metadata caches and transient
+coordination/job state.
 
 ### Upload progress and job behavior
 

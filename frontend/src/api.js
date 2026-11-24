@@ -20,9 +20,9 @@ const STABLE_API_PROXY_ORIGIN = "https://cdn-storelimitless.vercel.app";
 const TUNNEL_DISCOVERY_TIMEOUT_MS = 10000;
 
 /**
- * Resolve the current Cloudflare Quick Tunnel only for browser file-byte uploads.
- * The stable Vercel API origin remains responsible for job creation, progress,
- * authentication and all other metadata operations.
+ * Resolve the current Cloudflare Quick Tunnel for browser file-byte and large
+ * payload transfers such as cross-device clipboard files. The stable Vercel API
+ * origin remains responsible for normal metadata operations.
  *
  * Local and custom/self-hosted API configurations continue using API_URL directly.
  *

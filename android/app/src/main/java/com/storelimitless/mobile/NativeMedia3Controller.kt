@@ -365,13 +365,9 @@ internal class NativeMedia3Controller(
         val (contentWidth, contentHeight) = if (ratio.isFinite() && ratio > 0f) {
             val containerRatio = containerWidth.toFloat() / containerHeight.toFloat()
             if (containerRatio > ratio) {
-                containerHeight * ratio
-                    .toInt()
-                    .coerceAtLeast(1) to containerHeight
+                (containerHeight * ratio).roundToInt().coerceAtLeast(1) to containerHeight
             } else {
-                containerWidth to (containerWidth / ratio)
-                    .toInt()
-                    .coerceAtLeast(1)
+                containerWidth to (containerWidth / ratio).roundToInt().coerceAtLeast(1)
             }
         } else {
             containerWidth to containerHeight

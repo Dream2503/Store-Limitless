@@ -127,7 +127,7 @@ function raiseTextTrackCues(track) {
         // upward so they remain clear of the player's progress/control bar.
         if (cue && (cue.line === "auto" || cue.line === -1)) {
             try {
-                cue.line = 20;
+                cue.line = -5;
             } catch {
                 // Some browser text-track implementations expose read-only cues.
             }

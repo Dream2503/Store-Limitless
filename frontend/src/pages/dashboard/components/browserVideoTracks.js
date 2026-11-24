@@ -227,7 +227,15 @@ function mapSourceTracks(sourceTracks, playerTracks) {
                 supported,
                 selected: Boolean(playerTrack?.active),
                 playerTrack,
-                reason: supported ? "" : "Not supported by this browser",
+                reason: supported
+                    ? ""
+                    : source.unsupportedEncoding
+                        ? "This Matroska track uses an encoding feature that Shaka cannot process in this browser."
+                        : !source.codecs
+                            ? "Shaka could not identify a browser-compatible codec string for this track."
+                            : !source.mseSupported
+                                ? "This browser does not support " + (source.codecs || source.codecId || "this codec") + " through MediaSource for the Matroska playback path."
+                                : "MediaSource reports this codec as supported, but Shaka did not expose this source track for browser playback.",
                 sourceTrack: source,
             };
         });

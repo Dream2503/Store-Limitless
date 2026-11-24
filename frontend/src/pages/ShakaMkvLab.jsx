@@ -117,6 +117,154 @@ function responseHeader(headers, wantedName) {
     return key ? headers[key] : "";
 }
 
+async function inspectMkvTracks(shaka, streamUrl, appendLog) {
+    const IndexParser = shaka?.mkv?.MatroskaIndexParser;
+    const CodecTools = shaka?.mkv?.MatroskaCodecs;
+    if (!IndexParser?.parseHeader || !CodecTools?.getCodecs || !CodecTools?.getContentType) {
+        appendLog("WARN", "Shaka's internal Matroska metadata parser is not exposed by this experimental bundle.");
+        return;
+    }
+
+    appendLog("INFO", "Reading the first 64 KiB to inspect the actual MKV track metadata.");
+    try {
+        const response = await fetch(streamUrl, {
+            method: "GET",
+            headers: {Range: "bytes=0-65535"},
+            cache: "no-store",
+            credentials: "omit",
+        });
+        const contentRange = response.headers.get("content-range") || "";
+        if (response.status !== 206) {
+            await response.body?.cancel().catch(() => {});
+            throw new Error("MKV header probe expected HTTP 206 but received HTTP " + response.status + ".");
+        }
+
+        const buffer = await response.arrayBuffer();
+        const header = IndexParser.parseHeader(buffer);
+        const trackType = (value) => ({
+            1: "VIDEO",
+            2: "AUDIO",
+            17: "SUBTITLE",
+        }[value] || "UNKNOWN (" + value + ")");
+
+        appendLog("SUCCESS", "Shaka parsed the actual Matroska header.", {
+            requestedBytes: 65536,
+            receivedBytes: buffer.byteLength,
+            contentRange,
+            durationSeconds: header.duration ?? null,
+            cuesOffset: header.cuesOffset ?? null,
+            firstClusterOffset: header.firstClusterOffset ?? null,
+            timecodeScale: header.timecodeScale,
+            tracksFound: header.tracks.length,
+        });
+
+        if (!header.tracks.length) {
+            appendLog("ERROR", "The parsed MKV header contains no complete TrackEntry records.");
+            return;
+        }
+
+        for (const track of header.tracks) {
+            const contentType = CodecTools.getContentType(track);
+            const codecs = CodecTools.getCodecs(track);
+            const usesWebm = CodecTools.usesWebm?.(track.codecId) === true;
+            const item = {
+                trackNumber: track.number,
+                trackType: trackType(track.type),
+                codecId: track.codecId || "missing",
+                codecString: codecs || null,
+                contentType: contentType || null,
+                language: track.language || "und",
+                name: track.name || "",
+                enabled: Boolean(track.enabled),
+                default: Boolean(track.isDefault),
+                width: track.width ?? null,
+                height: track.height ?? null,
+                channels: track.channels ?? null,
+                sampleRate: track.sampleRate ?? null,
+                codecPrivateBytes: track.codecPrivate?.byteLength ?? 0,
+                unsupportedEncoding: Boolean(track.unsupportedEncoding),
+                hasDolbyVisionConfig: Boolean(track.dolbyVisionConfig),
+                usesWebmContainer: usesWebm,
+            };
+
+            if (!codecs) {
+                appendLog("WARN", "Shaka cannot create a supported codec string for this MKV track.", item);
+                continue;
+            }
+
+            appendLog("TRACK", "Actual MKV track discovered.", item);
+
+            if (contentType !== "audio" && contentType !== "video") continue;
+            const mime = contentType + (usesWebm ? "/webm" : "/mp4")
+                + '; codecs="' + codecs + '"';
+            let mseSupported = false;
+            try {
+                const mse = window.ManagedMediaSource || window.MediaSource;
+                mseSupported = Boolean(mse?.isTypeSupported?.(mime));
+            } catch (error) {
+                appendLog("WARN", "Exact MKV track MediaSource check threw an exception.", {
+                    trackNumber: track.number,
+                    mime,
+                    error: error?.message || String(error),
+                });
+            }
+
+            appendLog(mseSupported ? "SUCCESS" : "ERROR", "Exact MKV track MediaSource support.", {
+                trackNumber: track.number,
+                trackType: contentType,
+                mime,
+                supported: mseSupported,
+            });
+
+            if (navigator.mediaCapabilities?.decodingInfo) {
+                const config = {contentType: mime};
+                if (contentType === "video") {
+                    Object.assign(config, {
+                        width: Number(track.width) || 1920,
+                        height: Number(track.height) || 1080,
+                        bitrate: 20000000,
+                        framerate: 60,
+                    });
+                } else {
+                    Object.assign(config, {
+                        channels: String(track.channels || 2),
+                        bitrate: (track.channels || 2) >= 6 ? 640000 : 192000,
+                        samplerate: Number(track.sampleRate) || 48000,
+                    });
+                }
+
+                try {
+                    const result = await navigator.mediaCapabilities.decodingInfo({
+                        type: "media-source",
+                        [contentType]: config,
+                    });
+                    appendLog(result.supported ? "SUCCESS" : "ERROR", "Exact MKV track MediaCapabilities estimate.", {
+                        trackNumber: track.number,
+                        codecId: track.codecId,
+                        mime,
+                        supported: Boolean(result.supported),
+                        smooth: Boolean(result.smooth),
+                        powerEfficient: Boolean(result.powerEfficient),
+                    });
+                } catch (error) {
+                    appendLog("WARN", "Exact MKV track MediaCapabilities query failed.", {
+                        trackNumber: track.number,
+                        mime,
+                        error: error?.message || String(error),
+                    });
+                }
+            }
+        }
+
+        appendLog("INFO", "Track inspection is based on Shaka's own Matroska parser and codec mapping, not guessed codec candidates.");
+    } catch (error) {
+        appendLog("ERROR", "Could not inspect MKV track metadata before playback.", {
+            name: error?.name || "Error",
+            message: error?.message || String(error),
+        });
+    }
+}
+
 async function runBrowserCodecPreflight(appendLog) {
     const mediaSource = window.ManagedMediaSource || window.MediaSource;
     appendLog("INFO", "Checking this browser's MediaSource codec support before parsing the MKV.", {
@@ -493,6 +641,7 @@ export default function ShakaMkvLab() {
             appendLog("SUCCESS", "Shaka experimental bundle loaded.");
 
             await runBrowserCodecPreflight(appendLog);
+            await inspectMkvTracks(shaka, streamUrl, appendLog);
 
             if (!videoRef.current) throw new Error("The test video element is not mounted.");
             const player = new shaka.Player();

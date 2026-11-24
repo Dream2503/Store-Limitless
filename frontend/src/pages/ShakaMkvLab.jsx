@@ -200,6 +200,300 @@ function waitForMediaMetadata(element, timeoutMs = 15000) {
     });
 }
 
+
+function readEbmlVint(bytes, offset, keepMarker) {
+    if (offset >= bytes.length) return null;
+    const first = bytes[offset];
+    let mask = 0x80;
+    let length = 1;
+    while (length <= 8 && !(first & mask)) {
+        mask >>= 1;
+        length += 1;
+    }
+    if (length > 8 || offset + length > bytes.length) return null;
+
+    let value = BigInt(keepMarker ? first : first & (mask - 1));
+    for (let index = 1; index < length; index += 1) {
+        value = (value << 8n) | BigInt(bytes[offset + index]);
+    }
+
+    const unknownSize = !keepMarker && value === ((1n << BigInt(7 * length)) - 1n);
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+    return {value: Number(value), length, unknownSize};
+}
+
+function readEbmlElement(bytes, offset) {
+    const id = readEbmlVint(bytes, offset, true);
+    if (!id) return null;
+    const size = readEbmlVint(bytes, offset + id.length, false);
+    if (!size) return null;
+
+    const dataStart = offset + id.length + size.length;
+    if (dataStart > bytes.length) return null;
+
+    return {
+        id: id.value,
+        dataStart,
+        end: size.unknownSize ? Infinity : dataStart + size.value,
+        unknownSize: size.unknownSize,
+    };
+}
+
+function readEbmlUint(bytes, start, end) {
+    if (end <= start || end - start > 8) return null;
+    let value = 0n;
+    for (let index = start; index < end; index += 1) {
+        value = (value << 8n) | BigInt(bytes[index]);
+    }
+    return Number(value);
+}
+
+function readEbmlString(bytes, start, end) {
+    return new TextDecoder("utf-8").decode(bytes.subarray(start, end)).replace(/\0+$/g, "");
+}
+
+function readEbmlFloat(bytes, start, end) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (end - start === 4) return view.getFloat32(start, false);
+    if (end - start === 8) return view.getFloat64(start, false);
+    return null;
+}
+
+function parseMatroskaAacCodec(codecPrivate) {
+    if (!codecPrivate?.length) return "";
+    let audioObjectType = (codecPrivate[0] >> 3) & 0x1f;
+    if (audioObjectType === 31 && codecPrivate.length > 1) {
+        audioObjectType = 32 + ((codecPrivate[0] & 0x07) << 3) + (codecPrivate[1] >> 5);
+    }
+    if (!audioObjectType) return "";
+    return audioObjectType === 5 || audioObjectType === 29
+        ? "mp4a.40.5"
+        : "mp4a.40." + audioObjectType;
+}
+
+function parseMatroskaTrackEntry(bytes, entry) {
+    const track = {
+        number: null,
+        type: null,
+        codecId: "",
+        name: "",
+        language: "und",
+        enabled: true,
+        isDefault: true,
+        channels: null,
+        sampleRate: null,
+        codecPrivate: null,
+    };
+    let bcp47Language = "";
+    let position = entry.dataStart;
+
+    while (position < entry.end) {
+        const field = readEbmlElement(bytes, position);
+        if (!field || field.end > entry.end || field.end > bytes.length) return null;
+        const readUint = () => readEbmlUint(bytes, field.dataStart, field.end);
+
+        switch (field.id) {
+            case 0xD7:
+                track.number = readUint();
+                break;
+            case 0x83:
+                track.type = readUint();
+                break;
+            case 0xB9:
+                track.enabled = readUint() !== 0;
+                break;
+            case 0x88:
+                track.isDefault = readUint() !== 0;
+                break;
+            case 0x86:
+                track.codecId = readEbmlString(bytes, field.dataStart, field.end);
+                break;
+            case 0x536E:
+                track.name = readEbmlString(bytes, field.dataStart, field.end);
+                break;
+            case 0x22B59C:
+                track.language = readEbmlString(bytes, field.dataStart, field.end);
+                break;
+            case 0x22B59D:
+                bcp47Language = readEbmlString(bytes, field.dataStart, field.end);
+                break;
+            case 0x63A2:
+                track.codecPrivate = bytes.slice(field.dataStart, field.end);
+                break;
+            case 0xE1: {
+                let audioPosition = field.dataStart;
+                while (audioPosition < field.end) {
+                    const audioField = readEbmlElement(bytes, audioPosition);
+                    if (!audioField || audioField.end > field.end || audioField.end > bytes.length) return null;
+                    if (audioField.id === 0x9F) {
+                        track.channels = readEbmlUint(bytes, audioField.dataStart, audioField.end);
+                    } else if (audioField.id === 0xB5) {
+                        track.sampleRate = readEbmlFloat(bytes, audioField.dataStart, audioField.end);
+                    }
+                    audioPosition = audioField.end;
+                }
+                break;
+            }
+        }
+        position = field.end;
+    }
+
+    if (bcp47Language) track.language = bcp47Language;
+    if (track.type !== 2) return {notAudio: true};
+
+    switch (track.codecId) {
+        case "A_EAC3": track.codecString = "ec-3"; break;
+        case "A_AC3": track.codecString = "ac-3"; break;
+        case "A_AAC": track.codecString = parseMatroskaAacCodec(track.codecPrivate); break;
+        case "A_OPUS": track.codecString = "opus"; break;
+        case "A_MPEG/L3": track.codecString = "mp3"; break;
+        case "A_FLAC": track.codecString = "flac"; break;
+        case "A_VORBIS": track.codecString = "vorbis"; break;
+        default: track.codecString = ""; break;
+    }
+
+    const container = track.codecId === "A_VORBIS" ? "webm" : "mp4";
+    track.mimeType = "audio/" + container + (track.codecString
+        ? '; codecs="' + track.codecString + '"'
+        : "");
+
+    return track;
+}
+
+function parseMatroskaAudioTrackHeader(bytes) {
+    const ebml = readEbmlElement(bytes, 0);
+    if (!ebml || ebml.id !== 0x1A45DFA3 || ebml.end > bytes.length) {
+        return {complete: false, tracks: []};
+    }
+
+    const segment = readEbmlElement(bytes, ebml.end);
+    if (!segment || segment.id !== 0x18538067) return {complete: false, tracks: []};
+
+    const segmentEnd = Math.min(segment.end, bytes.length);
+    let position = segment.dataStart;
+    while (position < segmentEnd) {
+        const element = readEbmlElement(bytes, position);
+        if (!element || element.end > segmentEnd) return {complete: false, tracks: []};
+        if (element.id === 0x1F43B675) return {complete: true, tracks: []};
+
+        if (element.id === 0x1654AE6B) {
+            const tracks = [];
+            let trackPosition = element.dataStart;
+            let audioIndex = 0;
+            while (trackPosition < element.end) {
+                const entry = readEbmlElement(bytes, trackPosition);
+                if (!entry || entry.end > element.end || entry.end > bytes.length) {
+                    return {complete: false, tracks: []};
+                }
+                if (entry.id === 0xAE) {
+                    const track = parseMatroskaTrackEntry(bytes, entry);
+                    if (!track) return {complete: false, tracks: []};
+                    if (!track.notAudio) {
+                        track.audioIndex = audioIndex++;
+                        tracks.push(track);
+                    }
+                }
+                trackPosition = entry.end;
+            }
+            return {complete: true, tracks};
+        }
+        position = element.end;
+    }
+
+    return {complete: false, tracks: []};
+}
+
+async function inspectMatroskaAudioTracks(streamUrl, appendLog) {
+    const mediaSource = window.ManagedMediaSource || window.MediaSource;
+    const maxHeaderBytes = 1024 * 1024;
+
+    for (let requestedBytes = 65536; requestedBytes <= maxHeaderBytes; requestedBytes *= 2) {
+        const response = await fetch(streamUrl, {
+            method: "GET",
+            headers: {Range: "bytes=0-" + (requestedBytes - 1)},
+            cache: "no-store",
+            credentials: "omit",
+        });
+        if (response.status !== 206) {
+            await response.body?.cancel().catch(() => {});
+            throw new Error("Matroska track inventory expected HTTP 206 but received HTTP " + response.status + ".");
+        }
+
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const parsed = parseMatroskaAudioTrackHeader(bytes);
+        if (!parsed.complete) {
+            if (bytes.byteLength < requestedBytes) break;
+            continue;
+        }
+
+        const tracks = parsed.tracks.map((track) => {
+            const supported = Boolean(track.mimeType && mediaSource?.isTypeSupported?.(track.mimeType));
+            return {
+                ...track,
+                mseSupported: supported,
+                needsAacConversion: !supported,
+            };
+        });
+
+        appendLog("SUCCESS", "Independent Matroska EBML scan found every audio TrackEntry, including tracks Shaka omits when the browser cannot decode them.", {
+            requestedBytes,
+            receivedBytes: bytes.byteLength,
+            audioTracksFound: tracks.length,
+            audioTracks: tracks.map((track) => ({
+                audioIndex: track.audioIndex,
+                trackNumber: track.number,
+                name: track.name,
+                language: track.language,
+                codecId: track.codecId,
+                codecString: track.codecString || "unmapped",
+                channels: track.channels,
+                sampleRate: track.sampleRate,
+                enabledInFile: track.enabled,
+                defaultInFile: track.isDefault,
+                mseSupported: track.mseSupported,
+                needsAacConversion: track.needsAacConversion,
+            })),
+        });
+        return tracks;
+    }
+
+    appendLog("WARN", "Could not read a complete Matroska Tracks element within the 1 MiB metadata scan limit.");
+    return [];
+}
+
+function normalizeAudioLanguage(language) {
+    const value = String(language || "und").trim().toLowerCase();
+    const aliases = {
+        eng: "en",
+        hin: "hi",
+        jpn: "ja",
+        fra: "fr",
+        fre: "fr",
+        deu: "de",
+        ger: "de",
+        spa: "es",
+        und: "und",
+    };
+    return aliases[value] || value;
+}
+
+function matchSourceAudioTrack(sourceTrack, shakaTracks) {
+    const sourceLanguage = normalizeAudioLanguage(sourceTrack.language);
+    const codec = sourceTrack.codecString;
+    const candidates = shakaTracks.filter((track) => {
+        const languageMatches = normalizeAudioLanguage(track.language) === sourceLanguage;
+        const codecMatches = codec && String(track.codecs || "").toLowerCase() === codec.toLowerCase();
+        const labelMatches = sourceTrack.name && track.label === sourceTrack.name;
+        return languageMatches && (codecMatches || labelMatches);
+    });
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1) {
+        const active = candidates.find((track) => track.active);
+        if (active) return active;
+    }
+    return null;
+}
+
 async function inspectMkvTracks(shaka, streamUrl, appendLog) {
     const IndexParser = shaka?.mkv?.MatroskaIndexParser;
     const CodecTools = shaka?.mkv?.MatroskaCodecs;

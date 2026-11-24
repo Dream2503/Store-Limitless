@@ -1855,11 +1855,8 @@ export default function ShakaMkvLab() {
         const objectUrl = URL.createObjectURL(mediaSource);
         audioMediaSourceRef.current = mediaSource;
         audioObjectUrlRef.current = objectUrl;
-        audio.preload = "auto";
-        audio.src = objectUrl;
-        audio.load();
 
-        await new Promise((resolve, reject) => {
+        const sourceOpen = new Promise((resolve, reject) => {
             const timer = window.setTimeout(() => reject(new Error("Timed out opening the browser audio buffer.")), 15000);
             mediaSource.addEventListener("sourceopen", () => {
                 window.clearTimeout(timer);
@@ -1877,6 +1874,11 @@ export default function ShakaMkvLab() {
                 reject(new Error("The browser could not open the AAC MediaSource buffer."));
             }, {once: true});
         });
+
+        audio.preload = "auto";
+        audio.src = objectUrl;
+        audio.load();
+        await sourceOpen;
     };
 
     const playPreparedSourceAudio = async (sourceTrack) => {

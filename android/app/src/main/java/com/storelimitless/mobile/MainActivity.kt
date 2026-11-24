@@ -604,11 +604,11 @@ class MainActivity : Activity() {
 
     private fun launchUpdateInstaller(apkFile: File) {
         try {
-            // Ask the embedded API/worker loop to shut down cleanly before
-            // Android replaces the APK. Persistent transfer records and user
-            // files are intentionally preserved; the next process compares
-            // the packaged backend fingerprint and rebuilds disposable caches.
-            EmbeddedPythonRuntime.stop()
+            // Drop only Chromium's disposable response cache before handing
+            // control to Android's package installer. Do not stop the live API
+            // here: the user may cancel installation, in which case this process
+            // must remain usable. Android terminates the old process if the APK
+            // replacement succeeds; the next process verifies build fingerprints.
             if (::webView.isInitialized) {
                 webView.stopLoading()
                 webView.clearCache(true)

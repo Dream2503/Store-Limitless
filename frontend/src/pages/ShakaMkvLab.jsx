@@ -1688,6 +1688,24 @@ export default function ShakaMkvLab() {
         audioBufferReadyRef.current = false;
         setExternalAudioPlaying(false);
         audio.pause();
+
+        const mediaSource = audioMediaSourceRef.current;
+        if (mediaSource && mediaSource.readyState === "open") {
+            try {
+                mediaSource.endOfStream();
+            } catch {
+                // It may already be closing after a media-element source reset.
+            }
+        }
+        if (audioObjectUrlRef.current) {
+            URL.revokeObjectURL(audioObjectUrlRef.current);
+        }
+        audioMediaSourceRef.current = null;
+        audioSourceBufferRef.current = null;
+        audioObjectUrlRef.current = "";
+        audioAppendedSegmentsRef.current = new Set();
+        audioAppendPromiseRef.current = Promise.resolve();
+
         audio.removeAttribute("src");
         audio.load();
         audioSyncRateRef.current = 1;
@@ -1710,21 +1728,165 @@ export default function ShakaMkvLab() {
         if (video) video.muted = false;
     };
 
+    const waitForAudioSegmentReady = async (sourceTrack, segmentIndex, streamUrl, generation) => {
+        const key = String(sourceTrack.audioIndex) + ":" + String(segmentIndex);
+        ensureAudioSegmentsAhead(segmentIndex * AUDIO_SEGMENT_SECONDS, [sourceTrack], streamUrl);
+        const deadline = Date.now() + 90000;
+
+        while (Date.now() < deadline) {
+            if (generation !== audioSelectionGenerationRef.current) return false;
+            const state = audioSegmentStatesRef.current[key];
+            if (state?.status === "ready") return true;
+            if (state?.status === "failed") {
+                throw new Error(state.error || "Audio segment " + segmentIndex + " failed to demux.");
+            }
+            await new Promise((resolve) => window.setTimeout(resolve, 250));
+        }
+        throw new Error("Timed out waiting for audio segment " + segmentIndex + ".");
+    };
+
+    const appendAudioSegment = async (sourceTrack, segmentIndex, generation) => {
+        const key = String(sourceTrack.audioIndex) + ":" + String(segmentIndex);
+        if (audioAppendedSegmentsRef.current.has(key)) return true;
+
+        const streamUrl = activeStreamUrlRef.current;
+        const sourceBuffer = audioSourceBufferRef.current;
+        if (!streamUrl || !sourceBuffer) return false;
+        const ready = await waitForAudioSegmentReady(sourceTrack, segmentIndex, streamUrl, generation);
+        if (!ready || generation !== audioSelectionGenerationRef.current) return false;
+
+        const appendOperation = audioAppendPromiseRef.current.then(async () => {
+            if (generation !== audioSelectionGenerationRef.current) return false;
+            if (audioAppendedSegmentsRef.current.has(key)) return true;
+
+            const response = await fetch(
+                streamUrl + "/audio/" + sourceTrack.audioIndex + "/segments/" + segmentIndex,
+                {cache: "no-store"},
+            );
+            if (!response.ok) {
+                const failure = await response.json().catch(() => ({}));
+                throw new Error(failure.detail || "Could not fetch audio segment " + segmentIndex + " (HTTP " + response.status + ").");
+            }
+            const bytes = await response.arrayBuffer();
+            if (generation !== audioSelectionGenerationRef.current) return false;
+
+            if (sourceBuffer.updating) {
+                await new Promise((resolve, reject) => {
+                    const timer = window.setTimeout(() => reject(new Error("Audio SourceBuffer remained busy.")), 15000);
+                    sourceBuffer.addEventListener("updateend", () => {
+                        window.clearTimeout(timer);
+                        resolve();
+                    }, {once: true});
+                    sourceBuffer.addEventListener("error", () => {
+                        window.clearTimeout(timer);
+                        reject(new Error("Audio SourceBuffer failed while waiting for its previous segment."));
+                    }, {once: true});
+                });
+            }
+
+            // Each cached fMP4 segment has its own init section and a local zero-based
+            // timeline. timestampOffset maps its media fragments onto the video clock.
+            sourceBuffer.timestampOffset = segmentIndex * AUDIO_SEGMENT_SECONDS;
+            await new Promise((resolve, reject) => {
+                const onUpdateEnd = () => {
+                    cleanup();
+                    resolve();
+                };
+                const onError = () => {
+                    cleanup();
+                    reject(new Error("The browser rejected an AAC audio segment."));
+                };
+                const cleanup = () => {
+                    sourceBuffer.removeEventListener("updateend", onUpdateEnd);
+                    sourceBuffer.removeEventListener("error", onError);
+                };
+                sourceBuffer.addEventListener("updateend", onUpdateEnd, {once: true});
+                sourceBuffer.addEventListener("error", onError, {once: true});
+                try {
+                    sourceBuffer.appendBuffer(bytes);
+                } catch (error) {
+                    cleanup();
+                    reject(error);
+                }
+            });
+
+            if (generation !== audioSelectionGenerationRef.current) return false;
+            audioAppendedSegmentsRef.current.add(key);
+            appendLog("INFO", "Appended one prepared live audio segment to the browser buffer.", {
+                audioIndex: sourceTrack.audioIndex,
+                segmentIndex,
+                startSeconds: segmentIndex * AUDIO_SEGMENT_SECONDS,
+                endSeconds: (segmentIndex + 1) * AUDIO_SEGMENT_SECONDS,
+                bytes: bytes.byteLength,
+            });
+            return true;
+        });
+
+        audioAppendPromiseRef.current = appendOperation.catch(() => false);
+        return appendOperation;
+    };
+
+    const appendReadyAudioSegments = async (sourceTrack, targetTime) => {
+        if (!externalAudioPreparedRef.current || !audioSourceBufferRef.current) return;
+        const generation = audioSelectionGenerationRef.current;
+        const baseSegment = Math.max(0, Math.floor(Math.max(0, targetTime) / AUDIO_SEGMENT_SECONDS));
+        ensureAudioSegmentsAhead(targetTime, [sourceTrack]);
+
+        for (let offset = 0; offset <= AUDIO_SEGMENTS_AHEAD; offset += 1) {
+            const segmentIndex = baseSegment + offset;
+            const key = String(sourceTrack.audioIndex) + ":" + String(segmentIndex);
+            if (audioAppendedSegmentsRef.current.has(key)) continue;
+            if (audioSegmentStatesRef.current[key]?.status !== "ready") continue;
+            await appendAudioSegment(sourceTrack, segmentIndex, generation);
+            if (generation !== audioSelectionGenerationRef.current) return;
+        }
+    };
+
+    const createAudioMediaSource = async (audio) => {
+        if (!window.MediaSource?.isTypeSupported?.(AUDIO_MSE_MIME)) {
+            throw new Error("This browser does not support AAC-LC audio through MediaSource Extensions.");
+        }
+
+        const mediaSource = new MediaSource();
+        const objectUrl = URL.createObjectURL(mediaSource);
+        audioMediaSourceRef.current = mediaSource;
+        audioObjectUrlRef.current = objectUrl;
+        audio.preload = "auto";
+        audio.src = objectUrl;
+        audio.load();
+
+        await new Promise((resolve, reject) => {
+            const timer = window.setTimeout(() => reject(new Error("Timed out opening the browser audio buffer.")), 15000);
+            mediaSource.addEventListener("sourceopen", () => {
+                window.clearTimeout(timer);
+                try {
+                    const sourceBuffer = mediaSource.addSourceBuffer(AUDIO_MSE_MIME);
+                    sourceBuffer.mode = "segments";
+                    audioSourceBufferRef.current = sourceBuffer;
+                    resolve();
+                } catch (error) {
+                    reject(error);
+                }
+            }, {once: true});
+            mediaSource.addEventListener("error", () => {
+                window.clearTimeout(timer);
+                reject(new Error("The browser could not open the AAC MediaSource buffer."));
+            }, {once: true});
+        });
+    };
+
     const playPreparedSourceAudio = async (sourceTrack) => {
         const video = videoRef.current;
         const audio = audioRef.current;
         const streamUrl = activeStreamUrlRef.current;
-        const preparation = audioPreparation[String(sourceTrack.audioIndex)];
         if (!video || !audio || !streamUrl) {
-            throw new Error("The prepared audio player is not available.");
-        }
-        if (preparation?.status !== "ready") {
-            throw new Error("This audio track is still being prepared in the background.");
+            throw new Error("The segmented audio player is not available.");
         }
 
         const generation = ++audioSelectionGenerationRef.current;
         const shouldPlay = !video.paused;
         const targetTime = Math.max(0, video.currentTime || 0);
+        const baseSegment = Math.floor(targetTime / AUDIO_SEGMENT_SECONDS);
         const label = sourceTrack.name || matroskaLanguageLabel(sourceTrack.language);
 
         externalAudioShouldPlayRef.current = shouldPlay;
@@ -1750,59 +1912,59 @@ export default function ShakaMkvLab() {
         externalAudioShouldPlayRef.current = shouldPlay;
         audio.muted = true;
 
-        const preparedUrl = streamUrl + "/audio/" + sourceTrack.audioIndex + "/prepared";
-        const metadataPromise = waitForMediaMetadata(audio, 30000);
-        audio.preload = "auto";
-        audio.src = preparedUrl;
-        audio.load();
-
-        appendLog("INFO", "Loading the already-prepared background audio cache. No FFmpeg demux/transcode is started by this language switch.", {
+        ensureAudioSegmentsAhead(targetTime, [sourceTrack], streamUrl);
+        appendLog("INFO", "Switching to live-demuxed Hindi audio. Waiting only for the current 10-second segment; future segments continue to demux as playback approaches them.", {
             audioIndex: sourceTrack.audioIndex,
             language: sourceTrack.language,
             codecId: sourceTrack.codecId,
+            currentSegment: baseSegment,
             targetTimeSeconds: Number(targetTime.toFixed(2)),
-            cacheBytes: preparation.size || null,
         });
 
-        const metadataReady = await metadataPromise;
+        await createAudioMediaSource(audio);
+        const currentReady = await waitForAudioSegmentReady(sourceTrack, baseSegment, streamUrl, generation);
+        if (!currentReady || generation !== audioSelectionGenerationRef.current) return false;
+        await appendAudioSegment(sourceTrack, baseSegment, generation);
         if (generation !== audioSelectionGenerationRef.current) return false;
-        if (!metadataReady) {
-            throw new Error("The prepared AAC audio cache did not provide browser media metadata.");
-        }
 
-        const seekReady = await waitForMediaSeek(audio, targetTime);
-        if (generation !== audioSelectionGenerationRef.current) return false;
-        if (!seekReady) {
-            throw new Error("The prepared audio cache could not seek to the current video timestamp.");
+        // Start appending the next time window when it is already ready. If not,
+        // the normal video timeupdate/poller will append it as soon as it arrives.
+        void appendReadyAudioSegments(sourceTrack, targetTime);
+
+        try {
+            audio.currentTime = targetTime;
+        } catch {
+            throw new Error("The audio buffer could not seek to the current video timestamp.");
         }
+        const buffered = await waitForBufferedRange(audio, targetTime, 0.2, 30000);
+        if (generation !== audioSelectionGenerationRef.current) return false;
+        if (!buffered) throw new Error("The current audio segment did not create a playable browser buffer.");
 
         audioBufferReadyRef.current = true;
         audio.muted = false;
-        const playbackRequested = externalAudioShouldPlayRef.current;
-
-        if (playbackRequested) {
+        if (externalAudioShouldPlayRef.current) {
             await audio.play().catch((error) => {
-                throw new Error("Chrome could not play the prepared Hindi audio: " + (error?.message || String(error)));
+                throw new Error("Chrome could not start the current AAC segment: " + (error?.message || String(error)));
             });
             if (generation !== audioSelectionGenerationRef.current) return false;
             if (video.paused) {
                 await video.play().catch((error) => {
-                    throw new Error("Chrome could not resume video with the prepared Hindi audio: " + (error?.message || String(error)));
+                    throw new Error("Chrome could not resume video with segmented Hindi audio: " + (error?.message || String(error)));
                 });
             }
         }
 
         setAudioConversionLoading(false);
         setAudioConversionLabel("");
-        appendLog("SUCCESS", "Selected background-prepared audio is ready. Track switching did not invoke FFmpeg.", {
-            language: sourceTrack.language,
-            codecId: sourceTrack.codecId,
+        appendLog("SUCCESS", "Live-demuxed audio segment is playing. Only the current and nearby requested windows have been prepared.", {
             audioIndex: sourceTrack.audioIndex,
+            segmentIndex: baseSegment,
             outputCodec: "AAC-LC",
-            outputContainer: "M4A",
+            outputContainer: "fragmented MP4",
             sourceTimeSeconds: Number(targetTime.toFixed(2)),
             playbackRequested: shouldPlay,
         });
+        void appendReadyAudioSegments(sourceTrack, targetTime);
         return true;
     };
 
@@ -1835,18 +1997,6 @@ export default function ShakaMkvLab() {
             return;
         }
 
-        const preparation = audioPreparation[String(sourceTrack.audioIndex)];
-        if (preparation?.status !== "ready") {
-            appendLog("WARN", "This audio track is still being demuxed and prepared in the background. English playback can continue; the track becomes selectable when its cache is ready.", {
-                audioIndex: sourceTrack.audioIndex,
-                language: sourceTrack.language,
-                preparationStatus: preparation?.status || "queued",
-                preparedSeconds: preparation?.output_seconds || 0,
-                speed: preparation?.speed || "queued",
-            });
-            return;
-        }
-
         try {
             await playPreparedSourceAudio(sourceTrack);
         } catch (error) {
@@ -1859,12 +2009,12 @@ export default function ShakaMkvLab() {
             setAudioConversionLoading(false);
             setAudioConversionLabel("");
             clearExternalAudioSource();
-            const video = videoRef.current;
-            if (video) {
-                video.muted = false;
-                video.play().catch(() => {});
+            const videoElement = videoRef.current;
+            if (videoElement) {
+                videoElement.muted = false;
+                videoElement.play().catch(() => {});
             }
-            appendLog("ERROR", "Could not switch to the prepared audio track.", {
+            appendLog("ERROR", "Could not start live-demuxed audio.", {
                 name: error?.name || "Error",
                 message: error?.message || String(error),
             });
@@ -1874,16 +2024,40 @@ export default function ShakaMkvLab() {
     const seekPreparedAudioAt = async (targetTime, shouldPlay = externalAudioShouldPlayRef.current) => {
         const audio = audioRef.current;
         const video = videoRef.current;
-        if (!audio || !video || !externalAudioPreparedRef.current || !audio.getAttribute("src")) return;
+        const sourceTrack = sourceAudioTracks.find(
+            (item) => String(item.audioIndex) === String(selectedSourceAudioIndex),
+        );
+        if (!audio || !video || !sourceTrack || !externalAudioPreparedRef.current || !audioMediaSourceRef.current) return;
 
         const generation = ++audioSelectionGenerationRef.current;
         const target = Math.max(0, Number(targetTime) || 0);
+        const targetSegment = Math.floor(target / AUDIO_SEGMENT_SECONDS);
         if (shouldPlay) pauseVideoForAudioBuffer();
         setExternalAudioPlaying(false);
+        setAudioConversionLoading(true);
+        setAudioConversionLabel(sourceTrack.name || matroskaLanguageLabel(sourceTrack.language));
 
-        const ready = await waitForMediaSeek(audio, target);
+        ensureAudioSegmentsAhead(target, [sourceTrack]);
+        const segmentReady = await waitForAudioSegmentReady(
+            sourceTrack,
+            targetSegment,
+            activeStreamUrlRef.current,
+            generation,
+        );
+        if (!segmentReady || generation !== audioSelectionGenerationRef.current) return;
+        await appendAudioSegment(sourceTrack, targetSegment, generation);
+
+        // A seek to a new time window reuses the same MediaSource; it does not
+        // demux or download any intervening audio segments.
+        try {
+            audio.currentTime = target;
+        } catch {
+            throw new Error("The audio segment could not seek to the requested video timestamp.");
+        }
+
+        const buffered = await waitForBufferedRange(audio, target, 0.2, 30000);
         if (generation !== audioSelectionGenerationRef.current) return;
-        if (!ready) throw new Error("The prepared audio could not seek to " + target.toFixed(2) + " seconds.");
+        if (!buffered) throw new Error("The requested audio time window is not buffered yet.");
 
         audioBufferReadyRef.current = true;
         if (shouldPlay) {
@@ -1891,6 +2065,9 @@ export default function ShakaMkvLab() {
             if (generation !== audioSelectionGenerationRef.current) return;
             if (video.paused) await video.play();
         }
+        setAudioConversionLoading(false);
+        setAudioConversionLabel("");
+        void appendReadyAudioSegments(sourceTrack, target);
     };
 
     const restartExternalAudioAt = (targetTime) => {

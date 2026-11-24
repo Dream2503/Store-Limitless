@@ -930,6 +930,7 @@ export default function ShakaMkvLab() {
             return;
         }
 
+        const failedQueue = new Set();
         const initialState = Object.fromEntries(incompatibleTracks.map((track) => [
             String(track.audioIndex),
             {status: "queued", output_seconds: 0, speed: "queued", size: 0},
@@ -960,6 +961,7 @@ export default function ShakaMkvLab() {
                     [String(track.audioIndex)]: result,
                 }));
             } catch (error) {
+                failedQueue.add(String(track.audioIndex));
                 const failure = {
                     status: "failed",
                     output_seconds: 0,
@@ -987,7 +989,10 @@ export default function ShakaMkvLab() {
             if (audioPreparationPollBusyRef.current || activeStreamUrlRef.current !== streamUrl) return;
             audioPreparationPollBusyRef.current = true;
             try {
-                const results = await Promise.all(incompatibleTracks.map(async (track) => {
+                const pollableTracks = incompatibleTracks.filter(
+                    (track) => !failedQueue.has(String(track.audioIndex)),
+                );
+                const results = await Promise.all(pollableTracks.map(async (track) => {
                     const response = await fetch(
                         streamUrl + "/audio/" + track.audioIndex + "/prepare/status",
                         {cache: "no-store"},
@@ -1000,18 +1005,21 @@ export default function ShakaMkvLab() {
                 const next = Object.fromEntries(results);
                 setAudioPreparation((current) => ({...current, ...next}));
 
-                const terminal = results.every(([, status]) =>
-                    ["ready", "failed", "cancelled"].includes(status.status)
-                );
+                const terminal = incompatibleTracks.every((track) => {
+                    if (failedQueue.has(String(track.audioIndex))) return true;
+                    const status = next[String(track.audioIndex)] || {};
+                    return ["ready", "failed", "cancelled"].includes(status.status);
+                });
                 if (terminal && audioPreparationTimerRef.current) {
                     window.clearInterval(audioPreparationTimerRef.current);
                     audioPreparationTimerRef.current = null;
                     const readyCount = results.filter(([, status]) => status.status === "ready").length;
-                    appendLog(readyCount === results.length ? "SUCCESS" : "WARN",
+                    const failedCount = failedQueue.size + results.filter(([, status]) => status.status === "failed").length;
+                    appendLog(readyCount === incompatibleTracks.length ? "SUCCESS" : "WARN",
                         "Background audio preparation finished.", {
                             ready: readyCount,
-                            total: results.length,
-                            failed: results.length - readyCount,
+                            total: incompatibleTracks.length,
+                            failed: failedCount,
                         });
                 }
             } catch (error) {

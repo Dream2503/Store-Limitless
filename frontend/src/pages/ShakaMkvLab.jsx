@@ -69,6 +69,54 @@ function trackLabel(track, kind, index) {
     ].filter(Boolean).join(" · ");
 }
 
+function enumLabel(enumObject, value) {
+    const match = Object.entries(enumObject || {}).find(([, enumValue]) => enumValue === value);
+    return match ? match[0] + " (" + value + ")" : String(value ?? "unknown");
+}
+
+function requestTypeLabel(shaka, value) {
+    return enumLabel(shaka?.net?.NetworkingEngine?.RequestType, value);
+}
+
+function safeErrorValue(value) {
+    if (typeof value === "string" && /^https?:\\/\\//i.test(value)) return "[private stream URL redacted]";
+    if (value instanceof Error || (value && typeof value === "object" && value.message && value.name)) {
+        return {name: value.name || "Error", message: value.message || String(value)};
+    }
+    if (Array.isArray(value)) return value.map(safeErrorValue);
+    if (value && typeof value === "object") {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+            key,
+            /uri|url|token|authorization|cookie/i.test(key) ? "[redacted]" : safeErrorValue(item),
+        ]));
+    }
+    return value;
+}
+
+function shakaErrorDetails(error, shaka) {
+    const data = Array.isArray(error?.data) ? error.data : [];
+    const codeEnum = shaka?.util?.Error?.Code;
+    const categoryEnum = shaka?.util?.Error?.Category;
+    const severityEnum = shaka?.util?.Error?.Severity;
+    return {
+        name: error?.name || "ShakaError",
+        code: error?.code ?? null,
+        codeName: enumLabel(codeEnum, error?.code),
+        category: error?.category ?? null,
+        categoryName: enumLabel(categoryEnum, error?.category),
+        severity: error?.severity ?? null,
+        severityName: enumLabel(severityEnum, error?.severity),
+        message: error?.message || "No Shaka error message was provided.",
+        requestType: data.length > 1 ? requestTypeLabel(shaka, data[1]) : "not included",
+        data: data.map(safeErrorValue),
+    };
+}
+
+function responseHeader(headers, wantedName) {
+    const key = Object.keys(headers || {}).find((name) => name.toLowerCase() === wantedName.toLowerCase());
+    return key ? headers[key] : "";
+}
+
 const inputClass = "h-11 min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0b100d] px-3 text-sm text-white outline-none placeholder:text-white/30 focus:border-emerald-500/60 disabled:opacity-40";
 const buttonClass = "inline-flex h-11 items-center justify-center rounded-lg border border-white/10 bg-white/[0.07] px-4 text-sm font-medium text-white transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40";
 const primaryButtonClass = "inline-flex h-11 items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-700 px-5 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-40";
@@ -360,15 +408,38 @@ export default function ShakaMkvLab() {
             await player.attach(videoRef.current);
             appendLog("SUCCESS", "Shaka attached to the browser video element.");
 
-            player.addEventListener("error", (event) => {
-                const detail = event.detail || {};
-                appendLog("ERROR", "Shaka emitted a playback error.", {
-                    code: detail.code ?? null,
-                    category: detail.category ?? null,
-                    severity: detail.severity ?? null,
-                    message: detail.message || "",
-                    data: detail.data || [],
+            const networkingEngine = player.getNetworkingEngine?.();
+            if (networkingEngine?.registerRequestFilter) {
+                networkingEngine.registerRequestFilter((type, request) => {
+                    const rangeHeader = Object.entries(request.headers || {})
+                        .find(([name]) => name.toLowerCase() === "range");
+                    appendLog("NETWORK", "Shaka request started.", {
+                        requestType: requestTypeLabel(shaka, type),
+                        method: request.method || "GET",
+                        range: rangeHeader ? rangeHeader[1] : "no Range header",
+                    });
                 });
+            }
+            if (networkingEngine?.registerResponseFilter) {
+                networkingEngine.registerResponseFilter((type, response) => {
+                    const byteLength = response.data?.byteLength ?? response.data?.length ?? null;
+                    appendLog(response.status >= 200 && response.status < 300 ? "NETWORK" : "WARN",
+                        "Shaka network response received.", {
+                            requestType: requestTypeLabel(shaka, type),
+                            status: response.status ?? null,
+                            contentRange: responseHeader(response.headers, "content-range") || "not provided",
+                            contentLength: responseHeader(response.headers, "content-length") || "not provided",
+                            acceptRanges: responseHeader(response.headers, "accept-ranges") || "not provided",
+                            contentType: responseHeader(response.headers, "content-type") || "not provided",
+                            receivedBytes: byteLength,
+                        });
+                });
+            } else {
+                appendLog("WARN", "Shaka response filters are unavailable; response status and byte counts may not be logged.");
+            }
+
+            player.addEventListener("error", (event) => {
+                appendLog("ERROR", "Shaka emitted a playback error.", shakaErrorDetails(event.detail || {}, shaka));
             });
             player.addEventListener("trackschanged", () => refreshTracks(player, true));
             player.addEventListener("variantchanged", () => refreshTracks(player, false));
@@ -406,7 +477,11 @@ export default function ShakaMkvLab() {
                 setDroppedFrames(dropped);
             }, 2000);
         } catch (error) {
-            appendLog("ERROR", "Test stopped because a step failed.", error.message || String(error));
+            const isShakaError = error && typeof error === "object"
+                && (typeof error.code === "number" || Array.isArray(error.data));
+            appendLog("ERROR", "Test stopped because a step failed.", isShakaError
+                ? shakaErrorDetails(error, window.shaka)
+                : {name: error?.name || "Error", message: error?.message || String(error)});
             setRangeStatus((current) => current === "Checking…" ? "Not completed" : current);
         } finally {
             setLoading(false);

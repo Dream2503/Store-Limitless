@@ -848,7 +848,7 @@ Treat the copied stream URL as a bearer link: anyone who has it can access the s
 The authenticated `/shaka-mkv-lab` route is a simple file-ID test page. Enter a numeric StoreLimitless file ID and click **Run test**. The page uses the current login to create a private session-bound stream and then automatically:
 
 - Checks the stream's HTTP byte-range response.
-- Loads the pinned Shaka Player 5.3.6 experimental Matroska bundle, runs automatic MediaSource/MediaCapabilities probes for HEVC Main/Main 10 and common audio/video codecs, then attempts to load the MKV.
+- Loads the pinned Shaka Player 5.3.6 experimental Matroska bundle, runs automatic MediaSource/MediaCapabilities probes for HEVC Main/Main 10 and common audio/video codecs, parses the actual Matroska TrackEntries with Shaka's own parser to report each track's CodecID and exact codec support, then attempts to load the MKV.
 - Reports every audio, video and text subtitle track Shaka exposes, including its codec, language, MIME type and relevant track details.
 - Queries the browser's MediaCapabilities API for discovered audio/video codecs where it can form a codec configuration.
 - Attempts a seek and records browser playback errors, track-selection results and decoded/dropped frame counters.

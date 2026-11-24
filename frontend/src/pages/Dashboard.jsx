@@ -108,11 +108,10 @@ export default function DashboardPage({active = true} = {}) {
     const navigate = useNavigate();
     const location = useLocation();
     const isDashboardRoute = location.pathname === "/home" || location.pathname.startsWith("/home/");
-    const isFilePreviewRoute = location.pathname.startsWith("/view/") || location.pathname.startsWith("/s/");
-    // Keep the cached dashboard surface visible underneath a file preview.
-    // The preview is stacked above it, so returning never depends on restoring
-    // visibility after PDF.js has been torn down.
-    const isDashboardSurfaceVisible = isDashboardRoute || isFilePreviewRoute;
+    // Keep DashboardPage mounted while a viewer is open so its cached state and
+    // transfer tray survive navigation, but never paint the dashboard behind
+    // a transparent Android Media3 video surface.
+    const isDashboardSurfaceVisible = isDashboardRoute;
 
     /** @type {[DashboardTab, import("react").Dispatch<import("react").SetStateAction<DashboardTab>>]} */
     const [activeTab, setActiveTab] = useState("files");

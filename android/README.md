@@ -65,6 +65,12 @@ changes that touch that file.
   the existing `psycopg_pool` path.
 - The existing Redis facade uses `SQLiteRedisClient` on Android. The desktop
   Redis server and redis-py client remain unchanged.
+- A dashboard reload or Android pull-to-refresh calls the authenticated
+  `GET /auth/tree?refresh=true` endpoint. The backend reloads the user's
+  account record from PostgreSQL, then rebuilds that user's directory/file
+  metadata hashes through the same Redis facade. On Android those hashes live
+  in SQLite; upload jobs, progress, sessions, and unrelated SQLite state are
+  not cleared.
 - The embedded backend uses the bundled frontend files in app-private storage
   and runs both HTTP listeners on loopback only.
 - Pydantic 1.10 is used in the Android package to avoid a compiled

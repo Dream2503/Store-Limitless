@@ -283,6 +283,42 @@ function waitForMediaBuffer(element, minimumAheadSeconds = 1.5, timeoutMs = 4500
 
 
 
+
+function waitForMediaSeek(element, targetTime, timeoutMs = 45000) {
+    if (!element) return Promise.resolve(false);
+    const maximum = Number.isFinite(element.duration) && element.duration > 0
+        ? Math.max(0, element.duration - 0.05)
+        : Math.max(0, targetTime);
+    const target = Math.min(Math.max(0, targetTime), maximum);
+    if (Math.abs((element.currentTime || 0) - target) < 0.2 && element.readyState >= 2) {
+        return Promise.resolve(true);
+    }
+
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (success) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            element.removeEventListener("seeked", onSeeked);
+            element.removeEventListener("error", onError);
+            resolve(success);
+        };
+        const onSeeked = () => finish(true);
+        const onError = () => finish(false);
+        const timer = window.setTimeout(() => finish(
+            Math.abs((element.currentTime || 0) - target) < 0.75 && element.readyState >= 2
+        ), timeoutMs);
+        element.addEventListener("seeked", onSeeked, {once: true});
+        element.addEventListener("error", onError, {once: true});
+        try {
+            element.currentTime = target;
+        } catch {
+            finish(false);
+        }
+    });
+}
+
 function readEbmlVint(bytes, offset, keepMarker) {
     if (offset >= bytes.length) return null;
     const first = bytes[offset];
@@ -846,8 +882,11 @@ export default function ShakaMkvLab() {
     const externalAudioStartTimeRef = useRef(0);
     const suppressAudioPauseRef = useRef(false);
     const externalAudioShouldPlayRef = useRef(false);
+    const externalAudioPreparedRef = useRef(false);
     const programmaticVideoPauseRef = useRef(false);
     const audioBufferReadyRef = useRef(false);
+    const audioPreparationTimerRef = useRef(null);
+    const audioPreparationPollBusyRef = useRef(false);
     const audioRestartAtRef = useRef(0);
     const audioSyncRateRef = useRef(1);
     const audioSelectionGenerationRef = useRef(0);
@@ -864,6 +903,7 @@ export default function ShakaMkvLab() {
     const [logs, setLogs] = useState([]);
     const [tracks, setTracks] = useState({audio: [], video: [], text: []});
     const [sourceAudioTracks, setSourceAudioTracks] = useState([]);
+    const [audioPreparation, setAudioPreparation] = useState({});
     const [selectedSourceAudioIndex, setSelectedSourceAudioIndex] = useState("");
     const [externalAudioActive, setExternalAudioActive] = useState(false);
     const [externalAudioPlaying, setExternalAudioPlaying] = useState(false);
@@ -881,6 +921,114 @@ export default function ShakaMkvLab() {
         const line = "[" + timestamp + "] [" + level + "] " + cleanLogValue(message) + extra;
         logsRef.current = [...logsRef.current, line].slice(-600);
         setLogs(logsRef.current);
+    };
+
+    const startBackgroundAudioPreparation = async (streamUrl, sourceTracks) => {
+        const incompatibleTracks = sourceTracks.filter((track) => !track.mseSupported);
+        if (!incompatibleTracks.length) {
+            setAudioPreparation({});
+            return;
+        }
+
+        const initialState = Object.fromEntries(incompatibleTracks.map((track) => [
+            String(track.audioIndex),
+            {status: "queued", output_seconds: 0, speed: "queued", size: 0},
+        ]));
+        setAudioPreparation(initialState);
+        appendLog("INFO", "Starting background preparation for browser-incompatible audio tracks. English playback remains available while FFmpeg builds seekable AAC caches.", {
+            tracks: incompatibleTracks.map((track) => ({
+                audioIndex: track.audioIndex,
+                language: track.language,
+                codec: track.codecId,
+                channels: track.channels,
+            })),
+            concurrency: 1,
+        });
+
+        await Promise.all(incompatibleTracks.map(async (track) => {
+            try {
+                const response = await fetch(
+                    streamUrl + "/audio/" + track.audioIndex + "/prepare",
+                    {method: "POST", cache: "no-store"},
+                );
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    throw new Error(result.detail || "HTTP " + response.status);
+                }
+                setAudioPreparation((current) => ({
+                    ...current,
+                    [String(track.audioIndex)]: result,
+                }));
+            } catch (error) {
+                const failure = {
+                    status: "failed",
+                    output_seconds: 0,
+                    speed: "failed",
+                    size: 0,
+                    error: error?.message || String(error),
+                };
+                setAudioPreparation((current) => ({
+                    ...current,
+                    [String(track.audioIndex)]: failure,
+                }));
+                appendLog("ERROR", "Could not queue background audio preparation.", {
+                    audioIndex: track.audioIndex,
+                    language: track.language,
+                    error: failure.error,
+                });
+            }
+        }));
+
+        if (audioPreparationTimerRef.current) {
+            window.clearInterval(audioPreparationTimerRef.current);
+        }
+
+        const pollStatuses = async () => {
+            if (audioPreparationPollBusyRef.current || activeStreamUrlRef.current !== streamUrl) return;
+            audioPreparationPollBusyRef.current = true;
+            try {
+                const results = await Promise.all(incompatibleTracks.map(async (track) => {
+                    const response = await fetch(
+                        streamUrl + "/audio/" + track.audioIndex + "/prepare/status",
+                        {cache: "no-store"},
+                    );
+                    const result = await response.json().catch(() => ({}));
+                    if (!response.ok) throw new Error(result.detail || "HTTP " + response.status);
+                    return [String(track.audioIndex), result];
+                }));
+
+                const next = Object.fromEntries(results);
+                setAudioPreparation((current) => ({...current, ...next}));
+
+                const terminal = results.every(([, status]) =>
+                    ["ready", "failed", "cancelled"].includes(status.status)
+                );
+                if (terminal && audioPreparationTimerRef.current) {
+                    window.clearInterval(audioPreparationTimerRef.current);
+                    audioPreparationTimerRef.current = null;
+                    const readyCount = results.filter(([, status]) => status.status === "ready").length;
+                    appendLog(readyCount === results.length ? "SUCCESS" : "WARN",
+                        "Background audio preparation finished.", {
+                            ready: readyCount,
+                            total: results.length,
+                            failed: results.length - readyCount,
+                        });
+                }
+            } catch (error) {
+                appendLog("WARN", "Could not refresh background audio preparation status.", {
+                    error: error?.message || String(error),
+                });
+            } finally {
+                audioPreparationPollBusyRef.current = false;
+            }
+        };
+
+        await pollStatuses();
+        if (!audioPreparationTimerRef.current) {
+            audioPreparationTimerRef.current = window.setInterval(() => {
+                void pollStatuses();
+            }, 1500);
+        }
     };
 
     const refreshTracks = (player, announce) => {
@@ -1131,7 +1279,13 @@ export default function ShakaMkvLab() {
         setPlaying(false);
         setTracks({audio: [], video: [], text: []});
         setSourceAudioTracks([]);
+        setAudioPreparation({});
+        if (audioPreparationTimerRef.current) {
+            window.clearInterval(audioPreparationTimerRef.current);
+            audioPreparationTimerRef.current = null;
+        }
         setSelectedSourceAudioIndex("");
+        externalAudioPreparedRef.current = false;
         audioSelectionGenerationRef.current += 1;
         externalAudioShouldPlayRef.current = false;
         programmaticVideoPauseRef.current = false;
@@ -1233,6 +1387,10 @@ export default function ShakaMkvLab() {
                 ? await inspectMatroskaAudioTracks(streamUrl, appendLog)
                 : [];
             setSourceAudioTracks(sourceAudio);
+            setAudioPreparation({});
+            if (classification.isMatroska && sourceAudio.some((track) => !track.mseSupported)) {
+                void startBackgroundAudioPreparation(streamUrl, sourceAudio);
+            }
 
             let shakaPlaybackActive = classification.strategy === "shaka";
             if (shakaPlaybackActive) {
@@ -1782,6 +1940,7 @@ export default function ShakaMkvLab() {
 
     useEffect(() => () => {
         if (metricsTimerRef.current) window.clearInterval(metricsTimerRef.current);
+        if (audioPreparationTimerRef.current) window.clearInterval(audioPreparationTimerRef.current);
         const player = playerRef.current;
         playerRef.current = null;
         if (player) void player.destroy();

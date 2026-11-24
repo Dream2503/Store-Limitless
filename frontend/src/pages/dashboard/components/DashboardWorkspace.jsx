@@ -372,7 +372,6 @@ export default function DashboardWorkspace(props) {
                                     key={file.id}
                                     data-selection-id={itemKey}
                                     draggable={false}
-                                    className="select-none"
                                     onMouseDown={(event) => beginMoveDrag(event, selectionItem)}
                                     onTouchStart={(event) => handleTouchItemStart(event, selectionItem)}
                                     onDragStart={(event) => {

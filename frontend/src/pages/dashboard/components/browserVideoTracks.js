@@ -517,8 +517,7 @@ export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChan
     const handleStreamingFailure = (error) => {
         if (destroyed) return;
 
-        const criticalSeverity = shaka.util?.Error?.Severity?.CRITICAL;
-        if (error?.severity === criticalSeverity && streamingRecoveryAttempts < 2) {
+        if (streamingRecoveryAttempts < 2) {
             streamingRecoveryAttempts += 1;
             const retryDelay = Math.min(4, streamingRecoveryAttempts * 1.5);
             const resumed = player.retryStreaming?.(retryDelay);
@@ -526,7 +525,8 @@ export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChan
                 console.warn("StoreLimitless is retrying a stalled MKV stream.", {
                     attempt: streamingRecoveryAttempts,
                     retryDelay,
-                    errorCode: error.code,
+                    severity: error?.severity,
+                    errorCode: error?.code,
                 });
                 return;
             }
@@ -538,6 +538,22 @@ export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChan
 
     const handleTracksChanged = () => publishTracks();
     const handleVideoPlaying = () => { streamingRecoveryAttempts = 0; };
+    const loadWithTimeout = async (startTime) => {
+        let timeoutId = null;
+        const loadPromise = startTime === undefined
+            ? player.load(streamUrl)
+            : player.load(streamUrl, startTime);
+        const timeoutPromise = new Promise((_, reject) => {
+            timeoutId = window.setTimeout(() => {
+                reject(new Error("The MKV player did not finish loading within 90 seconds."));
+            }, 90000);
+        });
+        try {
+            await Promise.race([loadPromise, timeoutPromise]);
+        } finally {
+            if (timeoutId !== null) window.clearTimeout(timeoutId);
+        }
+    };
     player.addEventListener("trackschanged", handleTracksChanged);
     player.addEventListener("variantchanged", handleTracksChanged);
     player.addEventListener("adaptation", handleTracksChanged);
@@ -558,7 +574,7 @@ export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChan
             },
         });
 
-        await player.load(streamUrl);
+        await loadWithTimeout(undefined);
         sourceTracks = await inspectMatroskaSourceTracks(shaka, streamUrl);
         publishTracks();
 
@@ -567,7 +583,7 @@ export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChan
                 ? Math.max(0, Number(startTime))
                 : 0;
             streamingRecoveryAttempts = 0;
-            await player.load(streamUrl, safeStartTime);
+            await loadWithTimeout(safeStartTime);
             sourceTracks = await inspectMatroskaSourceTracks(shaka, streamUrl);
             publishTracks();
         };

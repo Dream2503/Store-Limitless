@@ -1933,9 +1933,16 @@ export default function ShakaMkvLab() {
         await appendAudioSegment(sourceTrack, baseSegment, generation);
         if (generation !== audioSelectionGenerationRef.current) return false;
 
-        // Start appending the next time window when it is already ready. If not,
-        // the normal video timeupdate/poller will append it as soon as it arrives.
-        void appendReadyAudioSegments(sourceTrack, targetTime);
+        // When the user switches near the end of the current window, also wait
+        // for the next segment so the first audible buffer does not end immediately.
+        if ((baseSegment + 1) * AUDIO_SEGMENT_SECONDS - targetTime < 0.35) {
+            const nextReady = await waitForAudioSegmentReady(sourceTrack, baseSegment + 1, streamUrl, generation);
+            if (nextReady && generation === audioSelectionGenerationRef.current) {
+                await appendAudioSegment(sourceTrack, baseSegment + 1, generation);
+            }
+        } else {
+            void appendReadyAudioSegments(sourceTrack, targetTime);
+        }
 
         try {
             audio.currentTime = targetTime;
@@ -2052,6 +2059,17 @@ export default function ShakaMkvLab() {
         );
         if (!segmentReady || generation !== audioSelectionGenerationRef.current) return;
         await appendAudioSegment(sourceTrack, targetSegment, generation);
+        if ((targetSegment + 1) * AUDIO_SEGMENT_SECONDS - target < 0.35) {
+            const nextReady = await waitForAudioSegmentReady(
+                sourceTrack,
+                targetSegment + 1,
+                activeStreamUrlRef.current,
+                generation,
+            );
+            if (nextReady && generation === audioSelectionGenerationRef.current) {
+                await appendAudioSegment(sourceTrack, targetSegment + 1, generation);
+            }
+        }
 
         // A seek to a new time window reuses the same MediaSource; it does not
         // demux or download any intervening audio segments.

@@ -238,6 +238,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         const initialize = async () => {
             try {
                 setBuffering(true);
+                armBufferWatchdog();
                 const controller = await attachBrowserMatroskaPlayer(
                     videoRef.current,
                     streamUrl,
@@ -297,7 +298,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 console.warn("Could not release the browser MKV player:", error);
             });
         };
-    }, [active, clearBufferWatchdog, streamUrl, useBrowserShaka]);
+    }, [active, armBufferWatchdog, clearBufferWatchdog, streamUrl, useBrowserShaka]);
 
     // The Android Media3 engine supplies video frames and the timeline. React
     // remains responsible for the visible player controls and track menus.
@@ -456,8 +457,13 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         bufferWatchdogRef.current = window.setTimeout(() => {
             bufferWatchdogRef.current = null;
             const video = videoRef.current;
-            if (!active || !video || video.paused || video.ended) {
+            if (!active || !video || video.ended) {
                 setBuffering(false);
+                return;
+            }
+            if (video.paused) {
+                setBuffering(false);
+                setPlaybackError("Playback did not start or resume. Check the connection, then retry playback.");
                 return;
             }
 

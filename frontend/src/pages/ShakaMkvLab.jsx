@@ -88,11 +88,13 @@ function describeTrack(track, index) {
 function Pill({value}) {
     const text = String(value || "Not tested");
     const lower = text.toLowerCase();
-    const color = /pass|supported|playing|loaded|present/.test(lower)
-        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
-        : /fail|unsupported|error|missing/.test(lower)
-            ? "border-red-500/30 bg-red-500/10 text-red-200"
-            : "border-amber-500/30 bg-amber-500/10 text-amber-100";
+    const color = /fail|unsupported|error|missing/.test(lower)
+        ? "border-red-500/30 bg-red-500/10 text-red-200"
+        : /not present|not tested|not loaded|not checked|unknown/.test(lower)
+            ? "border-amber-500/30 bg-amber-500/10 text-amber-100"
+            : /pass|supported|playing|loaded|present/.test(lower)
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                : "border-amber-500/30 bg-amber-500/10 text-amber-100";
     return <span className={"inline-flex max-w-full items-center rounded-full border px-2 py-1 text-[11px] " + color}>{text}</span>;
 }
 

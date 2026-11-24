@@ -1688,6 +1688,7 @@ export default function ShakaMkvLab() {
         const video = videoRef.current;
         audioSelectionGenerationRef.current += 1;
         externalAudioShouldPlayRef.current = false;
+        externalAudioPreparedRef.current = false;
         externalAudioStartTimeRef.current = 0;
         audioBufferReadyRef.current = false;
         clearExternalAudioSource();
@@ -1699,12 +1700,106 @@ export default function ShakaMkvLab() {
         if (video) video.muted = false;
     };
 
+    const playPreparedSourceAudio = async (sourceTrack) => {
+        const video = videoRef.current;
+        const audio = audioRef.current;
+        const streamUrl = activeStreamUrlRef.current;
+        const preparation = audioPreparation[String(sourceTrack.audioIndex)];
+        if (!video || !audio || !streamUrl) {
+            throw new Error("The prepared audio player is not available.");
+        }
+        if (preparation?.status !== "ready") {
+            throw new Error("This audio track is still being prepared in the background.");
+        }
+
+        const generation = ++audioSelectionGenerationRef.current;
+        const shouldPlay = !video.paused;
+        const targetTime = Math.max(0, video.currentTime || 0);
+        const label = sourceTrack.name || matroskaLanguageLabel(sourceTrack.language);
+
+        externalAudioShouldPlayRef.current = shouldPlay;
+        externalAudioPreparedRef.current = true;
+        externalAudioActiveRef.current = true;
+        audioBufferReadyRef.current = false;
+        externalAudioStartTimeRef.current = 0;
+        setExternalAudioActive(true);
+        setExternalAudioPlaying(false);
+        setSelectedSourceAudioIndex(String(sourceTrack.audioIndex));
+        setAudioConversionLoading(true);
+        setAudioConversionLabel(label);
+
+        video.muted = true;
+        audio.muted = true;
+        audio.volume = video.volume;
+        audio.playbackRate = video.playbackRate;
+        if (shouldPlay) pauseVideoForAudioBuffer();
+
+        clearExternalAudioSource();
+        externalAudioPreparedRef.current = true;
+        externalAudioActiveRef.current = true;
+        externalAudioShouldPlayRef.current = shouldPlay;
+        audio.muted = true;
+
+        const preparedUrl = streamUrl + "/audio/" + sourceTrack.audioIndex + "/prepared";
+        const metadataPromise = waitForMediaMetadata(audio, 30000);
+        audio.preload = "auto";
+        audio.src = preparedUrl;
+        audio.load();
+
+        appendLog("INFO", "Loading the already-prepared background audio cache. No FFmpeg demux/transcode is started by this language switch.", {
+            audioIndex: sourceTrack.audioIndex,
+            language: sourceTrack.language,
+            codecId: sourceTrack.codecId,
+            targetTimeSeconds: Number(targetTime.toFixed(2)),
+            cacheBytes: preparation.size || null,
+        });
+
+        const metadataReady = await metadataPromise;
+        if (generation !== audioSelectionGenerationRef.current) return false;
+        if (!metadataReady) {
+            throw new Error("The prepared AAC audio cache did not provide browser media metadata.");
+        }
+
+        const seekReady = await waitForMediaSeek(audio, targetTime);
+        if (generation !== audioSelectionGenerationRef.current) return false;
+        if (!seekReady) {
+            throw new Error("The prepared audio cache could not seek to the current video timestamp.");
+        }
+
+        audioBufferReadyRef.current = true;
+        audio.muted = false;
+
+        if (shouldPlay) {
+            await audio.play().catch((error) => {
+                throw new Error("Chrome could not play the prepared Hindi audio: " + (error?.message || String(error)));
+            });
+            if (generation !== audioSelectionGenerationRef.current) return false;
+            if (video.paused) {
+                await video.play().catch((error) => {
+                    throw new Error("Chrome could not resume video with the prepared Hindi audio: " + (error?.message || String(error)));
+                });
+            }
+        }
+
+        setAudioConversionLoading(false);
+        setAudioConversionLabel("");
+        appendLog("SUCCESS", "Selected background-prepared audio is ready. Track switching did not invoke FFmpeg.", {
+            language: sourceTrack.language,
+            codecId: sourceTrack.codecId,
+            audioIndex: sourceTrack.audioIndex,
+            outputCodec: "AAC-LC",
+            outputContainer: "M4A",
+            sourceTimeSeconds: Number(targetTime.toFixed(2)),
+            playbackRequested: shouldPlay,
+        });
+        return true;
+    };
+
     const selectSourceAudioTrack = async (value) => {
         const sourceTrack = sourceAudioTracks.find((item) => String(item.audioIndex) === String(value));
         const player = playerRef.current;
         if (!sourceTrack || !player) return;
 
-        const generation = ++audioSelectionGenerationRef.current;
         const available = player.getAudioTracks ? player.getAudioTracks() : [];
         const shakaTrack = sourceTrack.mseSupported
             ? matchSourceAudioTrack(sourceTrack, available)
@@ -1729,80 +1824,75 @@ export default function ShakaMkvLab() {
             return;
         }
 
-        const video = videoRef.current;
-        const audio = audioRef.current;
-        const streamUrl = activeStreamUrlRef.current;
-        if (!video || !audio || !streamUrl) {
-            appendLog("ERROR", "The browser-compatible audio fallback is not available for this media session.");
+        const preparation = audioPreparation[String(sourceTrack.audioIndex)];
+        if (preparation?.status !== "ready") {
+            appendLog("WARN", "This audio track is still being demuxed and prepared in the background. English playback can continue; the track becomes selectable when its cache is ready.", {
+                audioIndex: sourceTrack.audioIndex,
+                language: sourceTrack.language,
+                preparationStatus: preparation?.status || "queued",
+                preparedSeconds: preparation?.output_seconds || 0,
+                speed: preparation?.speed || "queued",
+            });
             return;
         }
 
-        const shouldPlay = !video.paused;
-        externalAudioShouldPlayRef.current = shouldPlay;
-        externalAudioActiveRef.current = true;
-        audioBufferReadyRef.current = false;
-        setExternalAudioActive(true);
-        setSelectedSourceAudioIndex(String(sourceTrack.audioIndex));
-        video.muted = true;
-        audio.volume = video.volume;
-
-        const label = sourceTrack.name || sourceTrack.language || ("Audio track " + (sourceTrack.audioIndex + 1));
-        setAudioConversionLoading(Boolean(shouldPlay));
-        setAudioConversionLabel(shouldPlay ? label : "");
-        appendLog("INFO", "Switching exclusively to the selected " + matroskaLanguageLabel(sourceTrack.language)
-            + " audio. FFmpeg seeks to the selected timestamp and streams short Opus/WebM clusters; English remains muted.", {
-            trackNumber: sourceTrack.number,
-            audioIndex: sourceTrack.audioIndex,
-            language: sourceTrack.language,
-            codecId: sourceTrack.codecId,
-            sourceChannels: sourceTrack.channels || 2,
-            outputCodec: "Opus",
-            outputContainer: "WebM",
-            outputChannels: 2,
-            videoStartSeconds: Number(Math.max(0, video.currentTime || 0).toFixed(3)),
-        });
-
-        clearExternalAudioSource();
-        if (!shouldPlay) {
-            appendLog("INFO", "Hindi audio is selected. It will start from the current video position when playback resumes.");
-            return;
-        }
-
-        pauseVideoForAudioBuffer();
         try {
-            const ready = await startExternalAudioAt(
-                sourceTrack,
-                video.currentTime || 0,
-                generation,
-                true,
-            );
-            if (ready && generation === audioSelectionGenerationRef.current) {
-                appendLog("SUCCESS", "The selected " + matroskaLanguageLabel(sourceTrack.language)
-                    + " audio is buffered. Video playback will resume against its audio clock.");
-            }
+            await playPreparedSourceAudio(sourceTrack);
         } catch (error) {
-            if (generation !== audioSelectionGenerationRef.current) return;
-            clearExternalAudioSource();
-            externalAudioActiveRef.current = false;
+            externalAudioPreparedRef.current = false;
             externalAudioShouldPlayRef.current = false;
+            externalAudioActiveRef.current = false;
             audioBufferReadyRef.current = false;
             setExternalAudioActive(false);
-            video.muted = false;
-            appendLog("ERROR", "Could not start the selected compatible audio stream.", {
+            setExternalAudioPlaying(false);
+            setAudioConversionLoading(false);
+            setAudioConversionLabel("");
+            clearExternalAudioSource();
+            const video = videoRef.current;
+            if (video) {
+                video.muted = false;
+                video.play().catch(() => {});
+            }
+            appendLog("ERROR", "Could not switch to the prepared audio track.", {
                 name: error?.name || "Error",
                 message: error?.message || String(error),
             });
-            video.play().catch(() => {});
-        } finally {
-            if (generation === audioSelectionGenerationRef.current) {
-                setAudioConversionLoading(false);
-                setAudioConversionLabel("");
-            }
+        }
+    };
+
+    const seekPreparedAudioAt = async (targetTime, shouldPlay = externalAudioShouldPlayRef.current) => {
+        const audio = audioRef.current;
+        const video = videoRef.current;
+        if (!audio || !video || !externalAudioPreparedRef.current || !audio.getAttribute("src")) return;
+
+        const generation = ++audioSelectionGenerationRef.current;
+        const target = Math.max(0, Number(targetTime) || 0);
+        if (shouldPlay) pauseVideoForAudioBuffer();
+        setExternalAudioPlaying(false);
+
+        const ready = await waitForMediaSeek(audio, target);
+        if (generation !== audioSelectionGenerationRef.current) return;
+        if (!ready) throw new Error("The prepared audio could not seek to " + target.toFixed(2) + " seconds.");
+
+        audioBufferReadyRef.current = true;
+        if (shouldPlay) {
+            await audio.play();
+            if (generation !== audioSelectionGenerationRef.current) return;
+            if (video.paused) await video.play();
         }
     };
 
     const restartExternalAudioAt = (targetTime) => {
         if (!externalAudioActiveRef.current) return;
+        if (externalAudioPreparedRef.current) {
+            void seekPreparedAudioAt(targetTime, externalAudioShouldPlayRef.current).catch((error) => {
+                appendLog("ERROR", "Could not seek the prepared audio cache.", {
+                    message: error?.message || String(error),
+                });
+            });
+            return;
+        }
+
         const sourceTrack = sourceAudioTracks.find(
             (item) => String(item.audioIndex) === String(selectedSourceAudioIndex),
         );

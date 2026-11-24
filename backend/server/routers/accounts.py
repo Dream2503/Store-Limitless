@@ -385,7 +385,7 @@ async def _read_clipboard_document(file: File) -> list[dict[str, object]]:
     return items
 
 
-async def _write_clipboard_document(username: str, items: list[dict[str, str]], file: File | None) -> File:
+async def _write_clipboard_document(username: str, items: list[dict[str, object]], file: File | None) -> File:
     """Create the account's clipboard file once, then replace its contents on later edits."""
 
     payload = json.dumps(

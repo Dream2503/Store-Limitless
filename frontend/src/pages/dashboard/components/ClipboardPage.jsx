@@ -6,7 +6,7 @@ import {endAuthSession, getToken} from "../utils.js";
 import {PDFDocumentViewer} from "./FileContentPreview.jsx";
 
 const CLIPBOARD_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
-const MAX_CLIPBOARD_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_CLIPBOARD_FILE_BYTES = 10_000_000;
 
 function readBlobAsDataUrl(blob) {
     return new Promise((resolve, reject) => {

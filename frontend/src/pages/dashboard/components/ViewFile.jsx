@@ -1745,10 +1745,10 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                     <span className="ytp-time" aria-live="off">{formatTime(currentTime)} / {formatTime(duration)}</span>
                     <div className="ytp-spacer" />
 
-                    {(playerTrackGroups.audio.length > 0 || matroskaSource) && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose audio track" title="Choose audio track" onClick={() => setTrackMenuType("audio")}>AUDIO{playerTrackGroups.audio.length > 0 ? " " + playerTrackGroups.audio.length : ""}</button>}
+                    {playerTrackGroups.audio.length > 1 && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose audio track" title="Choose audio track" onClick={() => setTrackMenuType("audio")}>AUDIO {playerTrackGroups.audio.length}</button>}
                     {playerTrackGroups.video.length > 1 && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose video track" title="Choose video track" onClick={() => setTrackMenuType("video")}>VIDEO {playerTrackGroups.video.length}</button>}
 
-                    {(playerTrackGroups.text.length > 0 || matroskaSource) && <button type="button" className="ytp-button ytp-track-button" aria-label={captionsOn ? "Choose subtitles, currently on" : "Choose subtitles"} aria-pressed={captionsOn} title={captionsOn ? "Subtitle track (C)" : "Choose subtitles (C)"} onClick={toggleCaptions}><span style={{fontSize:12,fontWeight:800,letterSpacing:"-.5px",border:captionsOn?"1px solid #fff":"1px solid transparent",borderRadius:3,padding:"2px 3px"}}>CC</span></button>}
+                    {playerTrackGroups.text.length > 0 && <button type="button" className="ytp-button ytp-track-button" aria-label={captionsOn ? "Choose subtitles, currently on" : "Choose subtitles"} aria-pressed={captionsOn} title={captionsOn ? "Subtitle track (C)" : "Choose subtitles (C)"} onClick={toggleCaptions}><span style={{fontSize:12,fontWeight:800,letterSpacing:"-.5px",border:captionsOn?"1px solid #fff":"1px solid transparent",borderRadius:3,padding:"2px 3px"}}>CC</span></button>}
 
                     <button type="button" className="ytp-button" aria-label={fullscreen ? "Exit fullscreen" : "Full screen"} title={fullscreen ? "Exit fullscreen (F)" : "Full screen (F)"} onClick={() => void toggleFullscreen()}>{icon(fullscreen ? "exitFullscreen" : "fullscreen")}</button>
                 </div>

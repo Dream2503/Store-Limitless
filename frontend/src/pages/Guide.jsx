@@ -7,7 +7,7 @@ const chapters = [
     {slug: "uploads", number: "03", icon: "cloud_upload", title: "Uploads and imports", description: "Add local files or bring in content from supported links and sources."},
     {slug: "transfers", number: "04", icon: "sync_alt", title: "Transfer tray", description: "Understand queue states, progress, pause, resume, and cancellation."},
     {slug: "downloads", number: "05", icon: "download", title: "Downloads and sharing", description: "Download individual files, build ZIPs, and share files or folders."},
-    {slug: "clipboard-media", number: "06", icon: "content_paste", title: "Clipboard and media", description: "Sync text and images, preview documents, and stream supported media."},
+    {slug: "clipboard-media", number: "06", icon: "content_paste", title: "Clipboard and media", description: "Sync text and files under 10 MB, preview images, audio and PDFs, and stream supported media."},
     {slug: "access", number: "07", icon: "shield_lock", title: "Access and platform notes", description: "Learn what your account can do, what a shared link exposes, and where platforms differ."},
 ];
 
@@ -150,8 +150,8 @@ const guideContent = {
         sections: [
             {
                 title: "Use the cross-device clipboard",
-                text: "Open Clipboard from the dashboard. Paste text or a screenshot, or create a new clip manually. Save the entry to your account, then sign in with the same account on another device to retrieve it. Saved entries can be copied or deleted.",
-                bullets: ["Clipboard images currently accept PNG, JPEG, and WebP.", "Use Ctrl+V on the clipboard page to capture pasted text or an image.", "The saved clipboard is account-synchronized; it is not an automatic mirror of every device's operating-system clipboard."],
+                text: "Open Clipboard from the dashboard. Press Ctrl+V to paste text or a file, choose Add file to open the device file picker, or choose Write text to create a text clip. Files must be strictly smaller than 10 MB. Save entries to your account, then sign in with the same account on another device to retrieve, download, preview, or delete them.",
+                bullets: ["The clipboard accepts text and arbitrary file types strictly smaller than 10 MB.", "Images, PDFs, and audio files have built-in previews; other file types can be downloaded.", "Ctrl+V reads files exposed by the browser or WebView paste event. The Add file picker is available when the operating system does not expose a copied file to the page.", "The saved clipboard is account-synchronized; it is not an automatic mirror of every device's operating-system clipboard."],
             },
             {
                 title: "Preview supported files",

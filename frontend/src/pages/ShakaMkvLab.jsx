@@ -4,6 +4,9 @@ import {API_URL} from "../api.js";
 import {endAuthSession, getToken} from "./dashboard/utils.js";
 
 const SHAKA_VERSION = "5.3.6";
+const AUDIO_SEGMENT_SECONDS = 10;
+const AUDIO_SEGMENTS_AHEAD = 2;
+const AUDIO_MSE_MIME = 'audio/mp4; codecs="mp4a.40.2"';
 const SHAKA_URL = "https://cdn.jsdelivr.net/npm/shaka-player@" + SHAKA_VERSION + "/dist/shaka-player.experimental.js";
 let shakaLoadPromise = null;
 
@@ -318,6 +321,41 @@ function waitForMediaSeek(element, targetTime, timeoutMs = 45000) {
         }
     });
 }
+
+function waitForBufferedRange(element, targetTime, minimumAheadSeconds = 0.25, timeoutMs = 30000) {
+    if (!element) return Promise.resolve(false);
+    return new Promise((resolve) => {
+        let settled = false;
+        const hasBuffer = () => {
+            for (let index = 0; index < element.buffered.length; index += 1) {
+                const start = element.buffered.start(index);
+                const end = element.buffered.end(index);
+                if (targetTime >= start - 0.15 && targetTime <= end) {
+                    return end - targetTime >= minimumAheadSeconds;
+                }
+            }
+            return false;
+        };
+        const finish = (ready) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            for (const name of ["progress", "loadeddata", "canplay", "timeupdate", "seeked"]) {
+                element.removeEventListener(name, check);
+            }
+            resolve(ready);
+        };
+        const check = () => {
+            if (hasBuffer()) finish(true);
+        };
+        const timer = window.setTimeout(() => finish(hasBuffer()), timeoutMs);
+        for (const name of ["progress", "loadeddata", "canplay", "timeupdate", "seeked"]) {
+            element.addEventListener(name, check);
+        }
+        check();
+    });
+}
+
 
 function readEbmlVint(bytes, offset, keepMarker) {
     if (offset >= bytes.length) return null;
@@ -888,6 +926,14 @@ export default function ShakaMkvLab() {
     const audioPreparationTimerRef = useRef(null);
     const audioPreparationPollBusyRef = useRef(false);
     const audioPreparationGenerationRef = useRef(0);
+    const audioSegmentRequestsRef = useRef(new Set());
+    const audioSegmentStatesRef = useRef({});
+    const audioMediaSourceRef = useRef(null);
+    const audioSourceBufferRef = useRef(null);
+    const audioObjectUrlRef = useRef("");
+    const audioAppendedSegmentsRef = useRef(new Set());
+    const audioAppendPromiseRef = useRef(Promise.resolve());
+    const lastAudioPrefetchWindowRef = useRef(-1);
     const audioRestartAtRef = useRef(0);
     const audioSyncRateRef = useRef(1);
     const audioSelectionGenerationRef = useRef(0);
@@ -905,6 +951,7 @@ export default function ShakaMkvLab() {
     const [tracks, setTracks] = useState({audio: [], video: [], text: []});
     const [sourceAudioTracks, setSourceAudioTracks] = useState([]);
     const [audioPreparation, setAudioPreparation] = useState({});
+    const [audioTimelineWindow, setAudioTimelineWindow] = useState(0);
     const [selectedSourceAudioIndex, setSelectedSourceAudioIndex] = useState("");
     const [externalAudioActive, setExternalAudioActive] = useState(false);
     const [externalAudioPlaying, setExternalAudioPlaying] = useState(false);

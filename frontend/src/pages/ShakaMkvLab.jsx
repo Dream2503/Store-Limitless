@@ -2306,9 +2306,11 @@ export default function ShakaMkvLab() {
 
         externalAudioShouldPlayRef.current = true;
         if (externalAudioPreparedRef.current && !audioBufferReadyRef.current) {
-            // The user pressed Play while the prepared file was being opened/searched.
-            // Keep video paused; playPreparedSourceAudio resumes both when ready.
+            // A previous seek may have been cancelled by a Pause event while its
+            // segment was still arriving. Restart the destination-window operation
+            // on Play instead of waiting for a cancelled promise to resume itself.
             pauseVideoForAudioBuffer();
+            restartExternalAudioAt(Math.max(0, video.currentTime || 0));
             return;
         }
 
@@ -2419,9 +2421,13 @@ export default function ShakaMkvLab() {
     const onMediaSeeking = (event) => {
         if (event.currentTarget !== videoRef.current) return;
         const video = videoRef.current;
-        ensureAudioSegmentsAhead(Math.max(0, video.currentTime || 0));
+        // Do not enqueue every intermediate position while the user drags the
+        // seek bar. onMediaSeeked requests only the final destination window.
 
-        if (!externalAudioActiveRef.current) return;
+        if (!externalAudioActiveRef.current) {
+            ensureAudioSegmentsAhead(Math.max(0, video.currentTime || 0));
+            return;
+        }
         externalAudioShouldPlayRef.current = externalAudioShouldPlayRef.current || !video.paused;
         setExternalAudioPlaying(false);
         if (externalAudioShouldPlayRef.current) pauseVideoForAudioBuffer();

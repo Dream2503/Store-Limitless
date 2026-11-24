@@ -51,8 +51,14 @@ async function prepareClipboardFile(source) {
     }
     if (source.size <= 0) throw new Error("Empty files cannot be saved to the clipboard.");
 
-    const dataUrl = await readBlobAsDataUrl(source);
+    const rawDataUrl = await readBlobAsDataUrl(source);
     const mimeType = inferClipboardMimeType(source);
+    const comma = rawDataUrl.indexOf(",");
+    if (comma < 0) throw new Error("Could not prepare this clipboard file.");
+    // FileReader may use application/octet-stream when a pasted File has no
+    // browser MIME type. Rebuild only the Data URL header using the MIME type
+    // inferred from its filename; the original base64 bytes remain untouched.
+    const dataUrl = `data:${mimeType};base64,${rawDataUrl.slice(comma + 1)}`;
     const name = String(source.name || "Clipboard file").trim().slice(0, 255) || "Clipboard file";
     return {dataUrl, mimeType, name, size: source.size};
 }

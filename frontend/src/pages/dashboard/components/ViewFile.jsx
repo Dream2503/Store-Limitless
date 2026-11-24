@@ -1294,7 +1294,10 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                             >
                                 <span className="min-w-0 flex-1">
                                     <span className="block break-words">{track.label || track.language || "Unknown track"}</span>
-                                    {!track.supported && <span className="mt-0.5 block text-[11px] text-[#ffb1b5]">{track.reason || (isNativeMedia3 ? "Not supported on this device" : "Not supported by this browser")}</span>}
+                                    {!track.supported && <>
+                                        <span className="mt-0.5 block text-[11px] font-semibold text-[#ffb1b5]">{isNativeMedia3 ? "Unavailable on this device" : "Unavailable in this browser"}</span>
+                                        <span className="mt-0.5 block text-[11px] text-[#ffb1b5]/80">{track.reason || (isNativeMedia3 ? "This track is present in the file but this device cannot decode it." : "This track is present in the file but this browser cannot decode it.")}</span>
+                                    </>}
                                     {track.codec && <span className="mt-0.5 block text-[10px] text-white/45">{track.codec}</span>}
                                 </span>
                                 {track.selected && icon("check", 16)}

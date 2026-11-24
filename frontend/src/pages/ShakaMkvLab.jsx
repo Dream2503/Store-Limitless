@@ -78,23 +78,6 @@ function audioCodecString(name) {
     return codecs[String(name || "").toLowerCase()] || "";
 }
 
-function parseInspection(value) {
-    const parsed = typeof value === "string" ? JSON.parse(value) : value;
-    if (!parsed || typeof parsed !== "object") throw new Error("The inspection report is not a JSON object.");
-    const ffprobe = parsed.ffprobe || parsed;
-    if (!Array.isArray(ffprobe.streams)) throw new Error("The JSON must contain an ffprobe streams array.");
-    return {
-        schema: parsed.schema || null,
-        fileName: parsed.fileName || ffprobe.format && ffprobe.format.filename || "Unknown file",
-        fileSize: parsed.fileSize || null,
-        cuesPresent: typeof parsed.cuesPresent === "boolean" ? parsed.cuesPresent : null,
-        cuesEvidence: parsed.cuesEvidence || "",
-        cuesTool: parsed.cuesTool || "",
-        ffprobeError: parsed.ffprobeError || "",
-        ffprobe,
-    };
-}
-
 function describeTrack(track, index) {
     const resolution = track.width > 0 && track.height > 0 ? track.width + "×" + track.height : "";
     const channels = track.channelsCount ? track.channelsCount + " ch" : "";
@@ -300,15 +283,20 @@ export default function ShakaMkvLab() {
             const parsed = JSON.parse(await file.text());
             const report = parsed.ffprobe ? parsed : {ffprobe: parsed};
             if (!Array.isArray(report.ffprobe.streams)) throw new Error("The JSON must contain an ffprobe streams array.");
+            // Never carry absolute local paths into the browser result or exported report.
+            const ffprobe = report.ffprobe;
+            const rawName = report.fileName || (ffprobe.format && ffprobe.format.filename) || file.name;
+            const safeName = String(rawName).replace(/\\/g, "/").split("/").pop() || file.name;
+            if (ffprobe.format && typeof ffprobe.format === "object") delete ffprobe.format.filename;
             const normalized = {
-                fileName: report.fileName || (report.ffprobe.format && report.ffprobe.format.filename) || file.name,
+                fileName: safeName,
                 fileSize: report.fileSize || null,
                 cuesPresent: typeof report.cuesPresent === "boolean" ? report.cuesPresent : null,
                 cuesEvidence: report.cuesEvidence || "",
                 cuesTool: report.cuesTool || "",
                 cuesError: report.cuesError || "",
                 ffprobeError: report.ffprobeError || "",
-                ffprobe: report.ffprobe,
+                ffprobe,
             };
             setInspection(normalized);
             setInspectionError("");

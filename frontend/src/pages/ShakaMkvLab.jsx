@@ -248,7 +248,7 @@ function waitForMediaBuffer(element, minimumAheadSeconds = 1.5, timeoutMs = 4500
             }
             // Prefer a measured forward buffer. HAVE_FUTURE_DATA is a fallback
             // for browser implementations that do not expose useful live ranges.
-            return ahead >= minimumAheadSeconds || (element.readyState >= 3 && ahead >= 0.75)
+            return ahead >= minimumAheadSeconds || (element.readyState >= 3 && ahead >= 1.25)
                 || (element.readyState >= 3 && element.buffered.length === 0);
         };
         const finish = (ready) => {
@@ -2040,7 +2040,7 @@ export default function ShakaMkvLab() {
                     ref={audioRef}
                     className={mediaKind === "audio" ? "w-full bg-black p-4" : "hidden"}
                     controls={mediaKind === "audio"}
-                    preload="metadata"
+                    preload="auto"
                     onPlay={onMediaPlay}
                     onPlaying={onMediaPlaying}
                     onPause={onMediaPause}

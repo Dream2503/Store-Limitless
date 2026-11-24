@@ -105,6 +105,7 @@ async function copyTextToClipboard(value) {
  * @property {PreviewFile} file
  * @property {string} streamUrl
  * @property {string} [heightClass]
+ * @property {(fullscreen: boolean) => void} [onFullscreenChange]
  */
 /** @typedef {{streamUrl: string}} VideoSource */
 
@@ -118,7 +119,7 @@ const PLAYER_STYLES = ".ytp-player{--accent:#3ecf8e;position:relative;isolation:
 
 const PLAYER_SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
-function VideoPlayer({file, streamUrl, active = true}) {
+function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const wrapRef = useRef(null);
     const videoRef = useRef(null);
     const progressRef = useRef(null);
@@ -185,6 +186,13 @@ function VideoPlayer({file, streamUrl, active = true}) {
     const [activeSource, setActiveSource] = useState(streamUrl);
     const nativeBridge = useMemo(() => window.AndroidTransfers, []);
     const isNativeMedia3 = typeof nativeBridge?.openNativeVideo === "function";
+
+    // Keep the file-view toolbar synchronized with fullscreen state. The
+    // Android Media3 bridge updates this state when system fullscreen changes,
+    // while the browser path updates it through the standard fullscreen event.
+    useEffect(() => {
+        onFullscreenChange?.(fullscreen);
+    }, [fullscreen, onFullscreenChange]);
 
     // The Android Media3 engine supplies video frames and the timeline. React
     // remains responsible for the visible player controls and track menus.
@@ -1014,7 +1022,7 @@ function VideoPlayer({file, streamUrl, active = true}) {
             <style>{PLAYER_STYLES
                 + ".ytp-video::cue{font-size:" + captionFontSize + "px;}"
                 + (isNativeMedia3
-                    ? ".ytp-player.ytp-native-media3{height:100%;min-height:0;max-height:100%;aspect-ratio:auto;margin:0;border-radius:0;box-shadow:none;background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px}.ytp-native-caption{position:absolute;z-index:14;left:4%;right:4%;bottom:12%;text-align:center;pointer-events:none;white-space:pre-line;color:#fff;text-shadow:0 2px 4px #000;background:rgba(0,0,0,.6);font-size:" + captionFontSize + "px;line-height:1.35;padding:2px 6px;border-radius:4px}"
+                    ? ".ytp-player.ytp-native-media3{background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px}.ytp-native-caption{position:absolute;z-index:14;left:4%;right:4%;bottom:12%;text-align:center;pointer-events:none;white-space:pre-line;color:#fff;text-shadow:0 2px 4px #000;background:rgba(0,0,0,.6);font-size:" + captionFontSize + "px;line-height:1.35;padding:2px 6px;border-radius:4px}"
                     : "")}</style>
             <video
                 ref={videoRef}
@@ -1319,6 +1327,10 @@ export default function ViewFile({active = true} = {}) {
     const kind = searchParams.get("kind") || getFileKind(publicFile?.name || privateFile?.name || name);
     const isNativeAndroidVideo = kind === "video"
         && typeof window.AndroidTransfers?.openNativeVideo === "function";
+    const [isVideoFullscreen, setIsVideoFullscreen] = useState(false);
+    const handleVideoFullscreenChange = useCallback((fullscreen) => {
+        setIsVideoFullscreen(Boolean(fullscreen));
+    }, []);
 
     // Let the Android TextureView behind the WebView show through the video
     // player. Restore the original document backgrounds when the viewer closes
@@ -1719,7 +1731,7 @@ export default function ViewFile({active = true} = {}) {
                      visibility: active ? "visible" : "hidden",
                      pointerEvents: active ? "auto" : "none",
                  }}>
-        <header className="relative z-30 flex min-h-14 shrink-0 items-center gap-2 border-b border-[#243229] bg-[#0b0f0c] px-3 py-2.5 sm:gap-3 sm:px-5">
+        <header className={`relative z-30 flex min-h-14 shrink-0 items-center gap-2 border-b border-[#243229] bg-[#0b0f0c] px-3 py-2.5 sm:gap-3 sm:px-5 ${isVideoFullscreen && kind === "video" ? "hidden" : ""}`}>
             {canReturnToFolder && <button
                 type="button"
                 onClick={navigateToFolder}
@@ -1887,7 +1899,13 @@ export default function ViewFile({active = true} = {}) {
                         {status}
                     </div>) : (<div className="flex h-full w-full min-h-0 flex-col">
                         <div className="min-h-0 min-w-0 flex-1">
-                            <VideoPlayer file={{name}} streamUrl={source.streamUrl} heightClass="h-full" active={active}/>
+                            <VideoPlayer
+                                file={{name}}
+                                streamUrl={source.streamUrl}
+                                heightClass="h-full"
+                                active={active}
+                                onFullscreenChange={handleVideoFullscreenChange}
+                            />
                         </div>
                     </div>)}
         </main>

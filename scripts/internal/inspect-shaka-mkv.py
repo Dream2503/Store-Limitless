@@ -38,6 +38,11 @@ def run_ffprobe(path: Path, executable: str) -> tuple[dict[str, Any] | None, str
         return None, "Could not parse ffprobe JSON: " + str(error)
     if not isinstance(report, dict) or not isinstance(report.get("streams"), list):
         return None, "ffprobe output did not contain a streams array."
+    # ffprobe's format.filename is an absolute local path. Keep only the base
+    # filename at the top level of our report, so uploaded JSON reveals no
+    # workstation directory structure.
+    if isinstance(report.get("format"), dict):
+        report["format"].pop("filename", None)
     return report, ""
 
 

@@ -127,7 +127,7 @@ function raiseTextTrackCues(track) {
         // upward so they remain clear of the player's progress/control bar.
         if (cue && (cue.line === "auto" || cue.line === -1)) {
             try {
-                cue.line = -5;
+                cue.line = -15;
             } catch {
                 // Some browser text-track implementations expose read-only cues.
             }
@@ -205,7 +205,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const [trackMenuType, setTrackMenuType] = useState("");
     const [nativeCaptionLines, setNativeCaptionLines] = useState([]);
     const [captionsOn, setCaptionsOn] = useState(false);
-    const [captionFontSize, setCaptionFontSize] = useState(20);
+    const [captionFontSize, setCaptionFontSize] = useState(60);
     const [bufferedPercent, setBufferedPercent] = useState(0);
     const [hoverProgress, setHoverProgress] = useState({x: 0, time: 0, visible: false});
     const [centerFeedback, setCenterFeedback] = useState(null);
@@ -1178,12 +1178,12 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         }
         if (captionsOn && (key === "+" || (key === "=" && event.shiftKey))) {
             event.preventDefault();
-            setCaptionFontSize((size) => Math.min(42, size + 2));
+            setCaptionFontSize((size) => Math.min(126, size + 6));
             return;
         }
         if (captionsOn && key === "-") {
             event.preventDefault();
-            setCaptionFontSize((size) => Math.max(10, size - 2));
+            setCaptionFontSize((size) => Math.max(30, size - 6));
             return;
         }
         if ((key === " " || event.code === "Space") && target?.closest?.("button")) return;
@@ -1439,7 +1439,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 + ".ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px;}"
                 + ".ytp-video::cue{font-size:" + captionFontSize + "px;background-color:transparent!important;text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 3px rgba(0,0,0,.85);}"
                 + (isNativeMedia3
-                    ? ".ytp-player.ytp-native-media3{background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-native-caption{position:absolute;z-index:14;left:4%;right:4%;bottom:25%;text-align:center;pointer-events:none;white-space:pre-line;color:#fff;background:transparent;font-size:" + captionFontSize + "px;line-height:1.35;padding:0;border:0;border-radius:0;-webkit-text-stroke:.35px rgba(0,0,0,.9);text-shadow:0 1px 2px rgba(0,0,0,.98),0 0 3px rgba(0,0,0,.9)}"
+                    ? ".ytp-player.ytp-native-media3{background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-native-caption{position:absolute;z-index:14;left:4%;right:4%;bottom:75%;text-align:center;pointer-events:none;white-space:pre-line;color:#fff;background:transparent;font-size:" + captionFontSize + "px;line-height:1.35;padding:0;border:0;border-radius:0;-webkit-text-stroke:.35px rgba(0,0,0,.9);text-shadow:0 1px 2px rgba(0,0,0,.98),0 0 3px rgba(0,0,0,.9)}"
                     : "")}</style>
             <video
                 ref={videoRef}

@@ -612,7 +612,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         if (!video) return false;
 
         if (audioGainRef.current && audioCompressorRef.current && audioContextRef.current) {
-            if (sourceChannels === 6 || sourceChannels === 8) {
+            if (sourceChannels > 0) {
                 configureBrowserAudioRouting(sourceChannels);
             }
             return true;
@@ -705,7 +705,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     // Upgrade an already-running fallback downmix when the asynchronous
     // Matroska header scan finishes after playback has begun.
     useEffect(() => {
-        if (!isNativeMedia3 && (browserAudioChannelCount === 6 || browserAudioChannelCount === 8)) {
+        if (!isNativeMedia3 && browserAudioChannelCount > 0) {
             if (audioContextRef.current && audioGainRef.current) {
                 configureBrowserAudioRouting(browserAudioChannelCount);
             }

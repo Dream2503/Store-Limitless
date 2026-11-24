@@ -895,8 +895,9 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         const targetInsidePlayer = target instanceof Element && Boolean(target.closest(".ytp-player"));
         const focusInsidePlayer = document.activeElement instanceof Element
             && Boolean(document.activeElement.closest(".ytp-player"));
-        if (!targetInsidePlayer && !focusInsidePlayer) return;
         const key = event.key;
+        const isArrowSeekKey = key === "ArrowLeft" || key === "ArrowRight";
+        if (!targetInsidePlayer && !focusInsidePlayer && !isArrowSeekKey) return;
         if (showShortcuts && key !== "Escape") return;
         revealControls();
         const lower = key.toLowerCase();
@@ -979,6 +980,8 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         if (lower === "k") { event.preventDefault(); togglePlayback(); return; }
         if (lower === "j") { event.preventDefault(); seekBy(-10); return; }
         if (lower === "l") { event.preventDefault(); seekBy(10); return; }
+        if (key === "ArrowLeft") { event.preventDefault(); seekBy(-5); return; }
+        if (key === "ArrowRight") { event.preventDefault(); seekBy(5); return; }
         if (key === "ArrowUp") { event.preventDefault(); changeVolume((liveMuted ? 0 : liveVolume) + 0.05); return; }
         if (key === "ArrowDown") { event.preventDefault(); changeVolume((liveMuted ? 0 : liveVolume) - 0.05); return; }
         if (lower === "m") { event.preventDefault(); toggleMute(); return; }
@@ -1341,7 +1344,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 <div className="ytp-modal" role="dialog" aria-modal="true" aria-labelledby="ytp-shortcuts-title">
                     <div className="ytp-modal-header"><div id="ytp-shortcuts-title" className="ytp-modal-title">Keyboard shortcuts</div><button type="button" className="ytp-button" aria-label="Close keyboard shortcuts" onClick={() => setShowShortcuts(false)}>{icon("close")}</button></div>
                     <div className="ytp-shortcuts">{[
-                        [["Space"],"Tap: play / pause · hold: 2× speed"],[["K"],"Play / pause"],[["J"],"Rewind 10 seconds"],[["L"],"Forward 10 seconds"],[["↑"],"Volume up 5%"],[["↓"],"Volume down 5%"],[["M"],"Mute / unmute"],[["F"],"Toggle fullscreen"],[["Esc"],"Close menus / exit fullscreen"],[["C"],"Toggle captions"],[["0–9"],"Jump to 0–90%"],[["Home"],"Jump to beginning"],[["End"],"Jump to end"],[[","],"Previous frame (paused)"],[["."],"Next frame (paused)"],[["Shift",","],"Decrease playback speed"],[["Shift","."],"Increase playback speed"],[["+ / −"],"Caption text size"],[["Shift","/"],"Show shortcuts"]
+                        [["Space"],"Tap: play / pause · hold: 2× speed"],[["K"],"Play / pause"],[["J"],"Rewind 10 seconds"],[["L"],"Forward 10 seconds"],[["←"],"Rewind 5 seconds"],[["→"],"Forward 5 seconds"],[["↑"],"Volume up 5%"],[["↓"],"Volume down 5%"],[["M"],"Mute / unmute"],[["F"],"Toggle fullscreen"],[["Esc"],"Close menus / exit fullscreen"],[["C"],"Toggle captions"],[["0–9"],"Jump to 0–90%"],[["Home"],"Jump to beginning"],[["End"],"Jump to end"],[[","],"Previous frame (paused)"],[["."],"Next frame (paused)"],[["Shift",","],"Decrease playback speed"],[["Shift","."],"Increase playback speed"],[["+ / −"],"Caption text size"],[["Shift","/"],"Show shortcuts"]
                     ].map((entry) => <div className="ytp-shortcut" key={entry[1]}><span>{entry[1]}</span><span className="ytp-keys">{entry[0].map((part) => <kbd key={part}>{part}</kbd>)}</span></div>)}</div>
                 </div>
             </div>}
@@ -1468,12 +1471,9 @@ export default function ViewFile({active = true} = {}) {
                 || target.closest("input, textarea, select, [contenteditable='true']")
             )) return;
 
-            if (kind === "video") {
-                event.preventDefault();
-                event.stopPropagation();
-                event.stopImmediatePropagation();
-                return;
-            }
+            // Let the VideoPlayer's window-level handler consume these keys as
+            // five-second seeks. Never route them to previous/next file navigation.
+            if (kind === "video") return;
 
             if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 

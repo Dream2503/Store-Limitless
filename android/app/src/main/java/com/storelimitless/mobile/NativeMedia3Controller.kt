@@ -27,6 +27,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.SubtitleView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -59,6 +60,7 @@ internal class NativeMedia3Controller(
     private var player: ExoPlayer? = null
     private var surfaceContainer: AspectRatioFrameLayout? = null
     private var textureView: TextureView? = null
+    private var subtitleView: SubtitleView? = null
     private var activeUrl: String? = null
     private var savedSystemUiVisibility: Int? = null
     private var savedRootPadding: IntArray? = null
@@ -175,8 +177,20 @@ internal class NativeMedia3Controller(
                     }
 
                     override fun onCues(cueGroup: CueGroup) {
+                        // PGS and VobSub are bitmap subtitle formats. The React
+                        // caption overlay only accepts text, so render bitmap cues
+                        // natively over the TextureView using Media3's SubtitleView.
+                        val bitmapCues = cueGroup.cues.filter { it.bitmap != null }
+                        subtitleView?.setCues(bitmapCues)
+                        if (bitmapCues.isNotEmpty()) {
+                            Log.d(TAG, "Rendering ${bitmapCues.size} bitmap subtitle cue(s)")
+                        }
+
+                        // Preserve the existing StoreLimitless caption styling for
+                        // text cues. Do not send bitmap cues to React as empty text.
                         val captions = JSONArray()
                         cueGroup.cues.forEach { cue ->
+                            if (cue.bitmap != null) return@forEach
                             val text = cue.text?.toString()?.trim().orEmpty()
                             if (text.isNotEmpty()) captions.put(text)
                         }
@@ -291,6 +305,7 @@ internal class NativeMedia3Controller(
         val type = trackType(typeName) ?: return@onMain
 
         if (typeName == "text" && groupIndex < 0) {
+            subtitleView?.setCues(emptyList())
             current.trackSelectionParameters = current.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(type)
                 .setTrackTypeDisabled(type, true)
@@ -308,6 +323,11 @@ internal class NativeMedia3Controller(
             return@onMain
         }
 
+        if (type == C.TRACK_TYPE_TEXT) {
+            // Clear the previous bitmap cue immediately while the newly selected
+            // subtitle track seeks to its next cue boundary.
+            subtitleView?.setCues(emptyList())
+        }
         current.trackSelectionParameters = current.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(type)
             .setTrackTypeDisabled(type, false)
@@ -338,6 +358,17 @@ internal class NativeMedia3Controller(
             isClickable = false
             isFocusable = false
         }
+        val captions = SubtitleView(activity).apply {
+            // Bitmap formats such as PGS must be rendered by a native subtitle
+            // view. Keep the view transparent and non-interactive so the React
+            // player controls remain the only visible controls.
+            setApplyEmbeddedStyles(true)
+            setApplyEmbeddedFontSizes(true)
+            setUserDefaultTextSize()
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         val container = AspectRatioFrameLayout(activity).apply {
             setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT)
             setBackgroundColor(Color.TRANSPARENT)
@@ -351,10 +382,22 @@ internal class NativeMedia3Controller(
                     Gravity.CENTER,
                 ),
             )
+            // Add captions after the TextureView so bitmap cues draw above
+            // video frames, while the transparent WebView keeps StoreLimitless'
+            // existing React controls on top.
+            addView(
+                captions,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER,
+                ),
+            )
             visibility = android.view.View.GONE
         }
 
         textureView = texture
+        subtitleView = captions
         surfaceContainer = container
         contentRoot.addView(
             container,
@@ -381,6 +424,7 @@ internal class NativeMedia3Controller(
         player = null
         setKeepScreenOn(false)
         trackChoices.clear()
+        subtitleView?.setCues(emptyList())
         dispatchEvent(EVENT_TRACKS, JSONObject()
             .put("audio", JSONArray())
             .put("video", JSONArray())
@@ -392,6 +436,7 @@ internal class NativeMedia3Controller(
             surfaceContainer?.let(contentRoot::removeView)
             surfaceContainer = null
             textureView = null
+            subtitleView = null
         } else {
             updateSurfaceVisibility(false)
         }

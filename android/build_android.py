@@ -194,6 +194,7 @@ def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:
         ROOT / "backend",
         ROOT / "core",
         ROOT / "android" / "app" / "src" / "main" / "python",
+        ROOT / "android" / "app" / "src" / "main" / "java",
         ROOT / "requirements-mobile.txt",
     ])
     frontend_fingerprint = fingerprint_sources([

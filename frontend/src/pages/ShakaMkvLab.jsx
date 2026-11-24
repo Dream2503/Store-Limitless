@@ -237,16 +237,19 @@ function waitForMediaBuffer(element, minimumAheadSeconds = 1.5, timeoutMs = 4500
     return new Promise((resolve) => {
         let settled = false;
         const hasBuffer = () => {
-            if (element.readyState >= 3) return true;
             const current = Number.isFinite(element.currentTime) ? element.currentTime : 0;
+            let ahead = 0;
             for (let index = 0; index < element.buffered.length; index += 1) {
                 const start = element.buffered.start(index);
                 const end = element.buffered.end(index);
                 if (current >= start - 0.25 && current <= end) {
-                    return end - current >= minimumAheadSeconds;
+                    ahead = Math.max(ahead, end - current);
                 }
             }
-            return false;
+            // Prefer a measured forward buffer. HAVE_FUTURE_DATA is a fallback
+            // for browser implementations that do not expose useful live ranges.
+            return ahead >= minimumAheadSeconds || (element.readyState >= 3 && ahead >= 0.75)
+                || (element.readyState >= 3 && element.buffered.length === 0);
         };
         const finish = (ready) => {
             if (settled) return;
@@ -837,6 +840,7 @@ export default function ShakaMkvLab() {
     const suppressAudioPauseRef = useRef(false);
     const externalAudioShouldPlayRef = useRef(false);
     const programmaticVideoPauseRef = useRef(false);
+    const audioBufferReadyRef = useRef(false);
     const audioRestartAtRef = useRef(0);
     const audioSyncRateRef = useRef(1);
     const audioSelectionGenerationRef = useRef(0);
@@ -1434,7 +1438,7 @@ export default function ShakaMkvLab() {
         const audioUrl = streamUrl + "/audio/" + sourceTrack.audioIndex
             + "?channels=2&start=" + encodeURIComponent(start.toFixed(3));
         const metadataPromise = waitForMediaMetadata(audio, 90000);
-        const bufferPromise = waitForMediaBuffer(audio, 1.25, 60000);
+        const bufferPromise = waitForMediaBuffer(audio, 2.0, 60000);
 
         audio.preload = "auto";
         audio.src = audioUrl;

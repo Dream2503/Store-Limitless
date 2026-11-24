@@ -313,10 +313,12 @@ internal class NativeMedia3Controller(
         if (surfaceContainer != null) return
 
         val texture = TextureView(activity).apply {
+            // TextureView does not support background drawables. Keep it
+            // transparent through isOpaque=false and let its parent own the
+            // background color.
             isOpaque = false
             isClickable = false
             isFocusable = false
-            setBackgroundColor(Color.TRANSPARENT)
         }
         val container = AspectRatioFrameLayout(activity).apply {
             setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT)

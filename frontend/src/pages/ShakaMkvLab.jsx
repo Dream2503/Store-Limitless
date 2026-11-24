@@ -1020,6 +1020,9 @@ export default function ShakaMkvLab() {
                 if (generation !== audioPreparationGenerationRef.current
                     || activeStreamUrlRef.current !== streamUrl) return;
                 setAudioSegmentState(key, result);
+                if (result.status === "failed") {
+                    audioSegmentRequestsRef.current.delete(key);
+                }
                 if (result.status === "ready" && externalAudioPreparedRef.current) {
                     const selected = sourceAudioTracks.find((track) => track.audioIndex === audioIndex);
                     if (selected) {
@@ -1083,6 +1086,7 @@ export default function ShakaMkvLab() {
             startAudioSegmentPolling();
         } catch (error) {
             if (activeStreamUrlRef.current !== streamUrl) return;
+            audioSegmentRequestsRef.current.delete(key);
             setAudioSegmentState(key, {
                 status: "failed",
                 segment_start: segmentIndex * AUDIO_SEGMENT_SECONDS,

@@ -474,78 +474,53 @@ async def public_stream_head(token: str, request: Request) -> Response:
 _AUDIO_TRANSCODE_LOCKS: dict[str, asyncio.Lock] = {}
 
 
-_AUDIO_PREPARE_TASKS: dict[str, asyncio.Task[None]] = {}
-_AUDIO_PREPARE_STATUS: dict[str, dict[str, object]] = {}
-_AUDIO_PREPARE_SEMAPHORE = asyncio.Semaphore(1)
+_AUDIO_SEGMENT_SECONDS = 10.0
+_AUDIO_SEGMENT_TASKS: dict[str, asyncio.Task[None]] = {}
+_AUDIO_SEGMENT_STATUS: dict[str, dict[str, object]] = {}
+_AUDIO_SEGMENT_SEMAPHORE = asyncio.Semaphore(1)
+_AUDIO_START_OFFSETS: dict[str, float] = {}
+_AUDIO_START_OFFSET_LOCKS: dict[str, asyncio.Lock] = {}
 
 
-def _prepared_audio_cache_path(file: File, audio_index: int) -> Path:
-    """Return the owner-scoped, reusable AAC-LC cache for one Matroska audio track."""
+def _audio_segment_cache_path(file: File, audio_index: int, segment_index: int) -> Path:
+    """Return a small owner/file-version/track/time-window scoped audio segment cache."""
 
     cache_key = sha256(
-        f"{file.username}:{_file_etag(file)}:{audio_index}:aac-lc-stereo-v1".encode("utf-8")
+        f"{file.username}:{_file_etag(file)}:{audio_index}:{segment_index}:aac-fmp4-10s-v1".encode("utf-8")
     ).hexdigest()
-    return TRANSFER_PATH / "media-audio-cache" / f"{cache_key}.m4a"
+    return TRANSFER_PATH / "media-audio-segments" / f"{cache_key}.mp4"
 
 
-def _audio_prepare_job_key(file: File, audio_index: int) -> str:
-    """Return a non-sensitive in-memory key for one audio preparation job."""
+def _audio_segment_job_key(file: File, audio_index: int, segment_index: int) -> str:
+    """Return a non-sensitive in-memory key for one audio segment."""
 
-    return _prepared_audio_cache_path(file, audio_index).stem
+    return _audio_segment_cache_path(file, audio_index, segment_index).stem
 
 
-async def _run_background_audio_prepare(file: File, audio_index: int) -> None:
-    """Demux and transcode one incompatible audio track independently of any browser request."""
+async def _probe_source_audio_offset(file: File, audio_index: int) -> float:
+    """Read only Matroska stream metadata and cache the selected audio/video start offset."""
 
-    cache_path = _prepared_audio_cache_path(file, audio_index)
-    job_key = _audio_prepare_job_key(file, audio_index)
-    temporary_path = cache_path.with_name(
-        f"{cache_path.stem}.{uuid4().hex}.tmp.m4a"
-    )
-    server: asyncio.AbstractServer | None = None
-    process: asyncio.subprocess.Process | None = None
-    probe_process: asyncio.subprocess.Process | None = None
-    stderr_task: asyncio.Task[bytes] | None = None
+    timing_key = sha256(
+        f"{file.username}:{_file_etag(file)}:{audio_index}:timing-v1".encode("utf-8")
+    ).hexdigest()
+    cached_offset = _AUDIO_START_OFFSETS.get(timing_key)
+    if cached_offset is not None:
+        return cached_offset
 
-    try:
-        await asyncio.to_thread(cache_path.parent.mkdir, parents=True, exist_ok=True)
+    lock = _AUDIO_START_OFFSET_LOCKS.setdefault(timing_key, asyncio.Lock())
+    async with lock:
+        cached_offset = _AUDIO_START_OFFSETS.get(timing_key)
+        if cached_offset is not None:
+            return cached_offset
 
-        if cache_path.is_file() and cache_path.stat().st_size > 0:
-            _AUDIO_PREPARE_STATUS[job_key] = {
-                "status": "ready",
-                "output_seconds": 0.0,
-                "speed": "cached",
-                "size": cache_path.stat().st_size,
-            }
-            return
-
-        async with _AUDIO_PREPARE_SEMAPHORE:
-            if cache_path.is_file() and cache_path.stat().st_size > 0:
-                _AUDIO_PREPARE_STATUS[job_key] = {
-                    "status": "ready",
-                    "output_seconds": 0.0,
-                    "speed": "cached",
-                    "size": cache_path.stat().st_size,
-                }
-                return
-
-            _AUDIO_PREPARE_STATUS[job_key] = {
-                "status": "preparing",
-                "output_seconds": 0.0,
-                "speed": "starting",
-                "size": 0,
-            }
-
-            ffmpeg_path = await asyncio.to_thread(get_ffmpeg_path)
-            ffprobe_path = ffmpeg_path.with_name(
-                "ffprobe.exe" if ffmpeg_path.suffix.lower() == ".exe" else "ffprobe"
-            )
-            server, input_url = await _start_private_ffmpeg_input_server(file)
-
-            # A separate M4A file must preserve the source audio's offset relative
-            # to the first video track. M4A edit lists can normalize stream PTS in
-            # browser playback, so measure the offset and encode it as real silence.
-            probe_process = await asyncio.create_subprocess_exec(
+        ffmpeg_path = await asyncio.to_thread(get_ffmpeg_path)
+        ffprobe_path = ffmpeg_path.with_name(
+            "ffprobe.exe" if ffmpeg_path.suffix.lower() == ".exe" else "ffprobe"
+        )
+        server, input_url = await _start_private_ffmpeg_input_server(file)
+        process: asyncio.subprocess.Process | None = None
+        try:
+            process = await asyncio.create_subprocess_exec(
                 str(ffprobe_path),
                 "-v", "error",
                 "-show_entries", "stream=codec_type,start_time",
@@ -555,67 +530,116 @@ async def _run_background_audio_prepare(file: File, audio_index: int) -> None:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            if probe_process.stdout is None or probe_process.stderr is None:
-                raise RuntimeError("FFprobe did not create its metadata pipes.")
-            probe_stdout, probe_stderr = await asyncio.wait_for(
-                probe_process.communicate(),
-                timeout=180,
-            )
-            if probe_process.returncode != 0:
-                detail = sanitize_sensitive_urls(
-                    probe_stderr.decode("utf-8", "replace")
-                ).strip()[:500]
-                raise RuntimeError(detail or "FFprobe could not inspect source track start times.")
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=120)
+            if process.returncode != 0:
+                detail = sanitize_sensitive_urls(stderr.decode("utf-8", "replace")).strip()[:500]
+                raise RuntimeError(detail or "FFprobe could not inspect Matroska stream timing.")
 
-            probe_data = json.loads(probe_stdout.decode("utf-8", "replace"))
-            source_streams = probe_data.get("streams", [])
-            source_audio = [
-                stream for stream in source_streams
-                if stream.get("codec_type") == "audio"
-            ]
-            source_video = [
-                stream for stream in source_streams
-                if stream.get("codec_type") == "video"
-            ]
-            if audio_index >= len(source_audio):
+            data = json.loads(stdout.decode("utf-8", "replace"))
+            streams = data.get("streams", [])
+            audio_streams = [item for item in streams if item.get("codec_type") == "audio"]
+            video_streams = [item for item in streams if item.get("codec_type") == "video"]
+            if audio_index >= len(audio_streams):
                 raise RuntimeError(
-                    f"FFprobe found {len(source_audio)} audio streams, but track {audio_index} was requested."
+                    f"FFprobe found {len(audio_streams)} audio streams, but track {audio_index} was requested."
                 )
 
-            def stream_start_time(stream: dict[str, object]) -> float:
+            def start_time(item: dict[str, object]) -> float:
                 try:
-                    return float(stream.get("start_time", 0.0))
+                    return float(item.get("start_time", 0.0))
                 except (TypeError, ValueError):
                     return 0.0
 
-            video_start = stream_start_time(source_video[0]) if source_video else 0.0
-            audio_start = stream_start_time(source_audio[audio_index])
-            audio_offset = audio_start - video_start
-            offset_samples = round(abs(audio_offset) * 48000)
-
-            if offset_samples >= 48 and audio_offset > 0:
-                audio_filter = (
-                    "aresample=48000,asetpts=PTS-STARTPTS,"
-                    f"adelay={offset_samples}S:all=1"
-                )
-            elif offset_samples >= 48 and audio_offset < 0:
-                audio_filter = (
-                    "aresample=48000,"
-                    f"atrim=start_sample={offset_samples},"
-                    "asetpts=PTS-STARTPTS"
-                )
-            else:
-                audio_filter = "aresample=48000,asetpts=PTS-STARTPTS"
+            video_start = start_time(video_streams[0]) if video_streams else 0.0
+            audio_start = start_time(audio_streams[audio_index])
+            offset = audio_start - video_start
+            _AUDIO_START_OFFSETS[timing_key] = offset
 
             write_log(
                 "INFO",
                 Database,
-                "MEDIA AUDIO PREPARE",
+                "MEDIA AUDIO SEGMENT",
                 file.username,
-                f"Source audio timing file_id={file.id} audio_index={audio_index} "
+                f"Cached source audio timing file_id={file.id} audio_index={audio_index} "
                 f"video_start={video_start:.6f} audio_start={audio_start:.6f} "
-                f"relative_offset={audio_offset:.6f}s",
+                f"relative_offset={offset:.6f}s",
             )
+            return offset
+        finally:
+            if process is not None and process.returncode is None:
+                process.kill()
+                await process.wait()
+            server.close()
+            await server.wait_closed()
+
+
+async def _run_audio_segment_prepare(
+        file: File,
+        audio_index: int,
+        segment_index: int,
+) -> None:
+    """Demux only one requested time window and publish its fragmented AAC/MP4 segment."""
+
+    cache_path = _audio_segment_cache_path(file, audio_index, segment_index)
+    job_key = _audio_segment_job_key(file, audio_index, segment_index)
+    temporary_path = cache_path.with_name(f"{cache_path.stem}.{uuid4().hex}.tmp.mp4")
+    server: asyncio.AbstractServer | None = None
+    process: asyncio.subprocess.Process | None = None
+    stderr_task: asyncio.Task[bytes] | None = None
+
+    segment_start = segment_index * _AUDIO_SEGMENT_SECONDS
+    segment_end = segment_start + _AUDIO_SEGMENT_SECONDS
+
+    try:
+        await asyncio.to_thread(cache_path.parent.mkdir, parents=True, exist_ok=True)
+        if cache_path.is_file() and cache_path.stat().st_size > 0:
+            _AUDIO_SEGMENT_STATUS[job_key] = {
+                "status": "ready",
+                "segment_start": segment_start,
+                "segment_end": segment_end,
+                "size": cache_path.stat().st_size,
+            }
+            return
+
+        async with _AUDIO_SEGMENT_SEMAPHORE:
+            if cache_path.is_file() and cache_path.stat().st_size > 0:
+                _AUDIO_SEGMENT_STATUS[job_key] = {
+                    "status": "ready",
+                    "segment_start": segment_start,
+                    "segment_end": segment_end,
+                    "size": cache_path.stat().st_size,
+                }
+                return
+
+            _AUDIO_SEGMENT_STATUS[job_key] = {
+                "status": "preparing",
+                "segment_start": segment_start,
+                "segment_end": segment_end,
+                "size": 0,
+            }
+
+            ffmpeg_path = await asyncio.to_thread(get_ffmpeg_path)
+            source_offset = await _probe_source_audio_offset(file, audio_index)
+            server, input_url = await _start_private_ffmpeg_input_server(file)
+
+            # Each job opens only the requested 10-second time window. Matroska
+            # Cues and HTTP Range requests let FFmpeg seek to nearby source chunks.
+            # The first segment alone accounts for any audio stream start offset.
+            if segment_index == 0 and source_offset > 0.001:
+                delay_samples = round(source_offset * 48000)
+                audio_filter = (
+                    "aresample=48000,asetpts=PTS-STARTPTS,"
+                    f"adelay={delay_samples}S:all=1"
+                )
+            elif segment_index == 0 and source_offset < -0.001:
+                trim_samples = round(abs(source_offset) * 48000)
+                audio_filter = (
+                    "aresample=48000,"
+                    f"atrim=start_sample={trim_samples},"
+                    "asetpts=PTS-STARTPTS"
+                )
+            else:
+                audio_filter = "aresample=48000,asetpts=PTS-STARTPTS"
 
             command = [
                 str(ffmpeg_path),
@@ -623,31 +647,35 @@ async def _run_background_audio_prepare(file: File, audio_index: int) -> None:
                 "-loglevel", "error",
                 "-nostdin",
                 "-y",
+                "-ss", f"{segment_start:.3f}",
                 "-i", input_url,
                 "-map", f"0:a:{audio_index}",
                 "-vn",
                 "-sn",
                 "-dn",
+                "-t", f"{_AUDIO_SEGMENT_SECONDS:.3f}",
                 "-af", audio_filter,
                 "-c:a", "aac",
                 "-profile:a", "aac_low",
                 "-b:a", "192k",
                 "-ac", "2",
                 "-ar", "48000",
-                "-movflags", "+faststart",
+                "-movflags", "+frag_keyframe+empty_moov+default_base_moof+omit_tfhd_offset",
+                "-frag_duration", "1000000",
                 "-progress", "pipe:1",
                 "-nostats",
-                "-f", "ipod",
+                "-f", "mp4",
                 str(temporary_path),
             ]
 
             write_log(
                 "INFO",
                 Database,
-                "MEDIA AUDIO PREPARE",
+                "MEDIA AUDIO SEGMENT",
                 file.username,
-                f"Background audio preparation started file_id={file.id} "
-                f"audio_index={audio_index} output=AAC-LC",
+                f"Segment demux started file_id={file.id} audio_index={audio_index} "
+                f"segment={segment_index} time={segment_start:.3f}-{segment_end:.3f}s "
+                f"source_offset={source_offset:.6f}s",
             )
 
             process = await asyncio.create_subprocess_exec(
@@ -657,183 +685,168 @@ async def _run_background_audio_prepare(file: File, audio_index: int) -> None:
                 stderr=asyncio.subprocess.PIPE,
             )
             if process.stdout is None or process.stderr is None:
-                raise RuntimeError("FFmpeg did not create progress/output pipes.")
-
+                raise RuntimeError("FFmpeg did not create segment progress pipes.")
             stderr_task = asyncio.create_task(process.stderr.read())
-            latest_seconds = 0.0
-            latest_speed = "unknown"
 
+            latest_speed = "unknown"
+            latest_output_time = 0.0
             while line := await process.stdout.readline():
                 key, separator, value = line.decode("ascii", "replace").strip().partition("=")
                 if not separator:
                     continue
-
                 if key in {"out_time_us", "out_time_ms"}:
                     try:
-                        latest_seconds = max(0.0, int(value) / 1_000_000)
+                        latest_output_time = max(0.0, int(value) / 1_000_000)
                     except ValueError:
                         pass
                 elif key == "speed":
                     latest_speed = value
-
                 if key == "progress":
-                    _AUDIO_PREPARE_STATUS[job_key] = {
+                    _AUDIO_SEGMENT_STATUS[job_key] = {
                         "status": "preparing",
-                        "output_seconds": round(latest_seconds, 2),
+                        "segment_start": segment_start,
+                        "segment_end": segment_end,
+                        "output_seconds": round(latest_output_time, 2),
                         "speed": latest_speed,
                         "size": temporary_path.stat().st_size if temporary_path.exists() else 0,
                     }
 
             return_code = await process.wait()
             stderr = await stderr_task
-
             if return_code != 0:
-                detail = sanitize_sensitive_urls(
-                    stderr.decode("utf-8", "replace")
-                ).strip()[:700]
-                raise RuntimeError(
-                    detail or f"FFmpeg exited with status {return_code}."
-                )
+                detail = sanitize_sensitive_urls(stderr.decode("utf-8", "replace")).strip()[:700]
+                raise RuntimeError(detail or f"FFmpeg exited with status {return_code}.")
 
             if not temporary_path.is_file() or temporary_path.stat().st_size <= 0:
-                raise RuntimeError("FFmpeg finished without creating the prepared M4A file.")
+                raise RuntimeError("FFmpeg produced an empty audio segment.")
 
             await asyncio.to_thread(temporary_path.replace, cache_path)
-            _AUDIO_PREPARE_STATUS[job_key] = {
+            _AUDIO_SEGMENT_STATUS[job_key] = {
                 "status": "ready",
-                "output_seconds": round(latest_seconds, 2),
+                "segment_start": segment_start,
+                "segment_end": segment_end,
+                "output_seconds": round(latest_output_time, 2),
                 "speed": latest_speed,
                 "size": cache_path.stat().st_size,
             }
             write_log(
                 "INFO",
                 Database,
-                "MEDIA AUDIO PREPARE",
+                "MEDIA AUDIO SEGMENT",
                 file.username,
-                f"Background audio preparation completed file_id={file.id} "
-                f"audio_index={audio_index} duration_seconds={latest_seconds:.2f} "
-                f"size={cache_path.stat().st_size}",
+                f"Segment demux ready file_id={file.id} audio_index={audio_index} "
+                f"segment={segment_index} size={cache_path.stat().st_size}",
             )
 
     except asyncio.CancelledError:
-        _AUDIO_PREPARE_STATUS[job_key] = {
+        _AUDIO_SEGMENT_STATUS[job_key] = {
             "status": "cancelled",
-            "output_seconds": 0.0,
-            "speed": "stopped",
+            "segment_start": segment_start,
+            "segment_end": segment_end,
             "size": 0,
         }
         raise
-
     except Exception as error:
         detail = sanitize_sensitive_urls(str(error))[:700]
-        _AUDIO_PREPARE_STATUS[job_key] = {
+        _AUDIO_SEGMENT_STATUS[job_key] = {
             "status": "failed",
-            "output_seconds": 0.0,
-            "speed": "failed",
+            "segment_start": segment_start,
+            "segment_end": segment_end,
             "size": 0,
             "error": detail,
         }
         write_log(
             "ERROR",
             Database,
-            "MEDIA AUDIO PREPARE",
+            "MEDIA AUDIO SEGMENT",
             file.username,
-            f"Background audio preparation failed file_id={file.id} "
-            f"audio_index={audio_index} error={type(error).__name__}: {detail}",
+            f"Segment demux failed file_id={file.id} audio_index={audio_index} "
+            f"segment={segment_index} error={type(error).__name__}: {detail}",
         )
-
     finally:
-        if probe_process is not None and probe_process.returncode is None:
-            try:
-                probe_process.kill()
-            except ProcessLookupError:
-                pass
-            await probe_process.wait()
-
         if process is not None and process.returncode is None:
             try:
                 process.kill()
             except ProcessLookupError:
                 pass
             await process.wait()
-
         if stderr_task is not None and not stderr_task.done():
             stderr_task.cancel()
             await asyncio.gather(stderr_task, return_exceptions=True)
-
         if temporary_path.exists():
             temporary_path.unlink(missing_ok=True)
-
         if server is not None:
             server.close()
             await server.wait_closed()
 
 
-async def _audio_prepare_status(file: File, audio_index: int) -> dict[str, object]:
-    """Return queued/preparing/ready state, recognizing a completed disk cache after restart."""
+async def _audio_segment_status(
+        file: File,
+        audio_index: int,
+        segment_index: int,
+) -> dict[str, object]:
+    """Return cache/job status for one 10-second audio segment."""
 
-    cache_path = _prepared_audio_cache_path(file, audio_index)
-    job_key = _audio_prepare_job_key(file, audio_index)
+    cache_path = _audio_segment_cache_path(file, audio_index, segment_index)
+    job_key = _audio_segment_job_key(file, audio_index, segment_index)
+    segment_start = segment_index * _AUDIO_SEGMENT_SECONDS
+    segment_end = segment_start + _AUDIO_SEGMENT_SECONDS
 
     if cache_path.is_file() and cache_path.stat().st_size > 0:
         return {
             "status": "ready",
-            "output_seconds": 0.0,
-            "speed": "cached",
+            "segment_start": segment_start,
+            "segment_end": segment_end,
             "size": cache_path.stat().st_size,
         }
 
-    task = _AUDIO_PREPARE_TASKS.get(job_key)
-    current = _AUDIO_PREPARE_STATUS.get(job_key)
+    task = _AUDIO_SEGMENT_TASKS.get(job_key)
+    current = _AUDIO_SEGMENT_STATUS.get(job_key)
     if task is not None and not task.done():
         return current or {
             "status": "queued",
-            "output_seconds": 0.0,
-            "speed": "queued",
+            "segment_start": segment_start,
+            "segment_end": segment_end,
             "size": 0,
         }
 
     return current or {
         "status": "not_started",
-        "output_seconds": 0.0,
-        "speed": "idle",
+        "segment_start": segment_start,
+        "segment_end": segment_end,
         "size": 0,
     }
 
 
-async def _start_background_audio_prepare(file: File, audio_index: int) -> dict[str, object]:
-    """Start preparation once and return without waiting for FFmpeg to finish."""
+async def _start_audio_segment_prepare(
+        file: File,
+        audio_index: int,
+        segment_index: int,
+) -> dict[str, object]:
+    """Queue exactly one requested audio time window and return immediately."""
 
-    cache_path = _prepared_audio_cache_path(file, audio_index)
-    job_key = _audio_prepare_job_key(file, audio_index)
+    if segment_index < 0 or segment_index > 100000:
+        raise ValueError("Audio segment index is outside the supported range.")
 
+    cache_path = _audio_segment_cache_path(file, audio_index, segment_index)
+    job_key = _audio_segment_job_key(file, audio_index, segment_index)
     if cache_path.is_file() and cache_path.stat().st_size > 0:
-        state = {
-            "status": "ready",
-            "output_seconds": 0.0,
-            "speed": "cached",
-            "size": cache_path.stat().st_size,
-        }
-        _AUDIO_PREPARE_STATUS[job_key] = state
-        return state
+        return await _audio_segment_status(file, audio_index, segment_index)
 
-    task = _AUDIO_PREPARE_TASKS.get(job_key)
+    task = _AUDIO_SEGMENT_TASKS.get(job_key)
     if task is None or task.done():
-        _AUDIO_PREPARE_STATUS[job_key] = {
+        _AUDIO_SEGMENT_STATUS[job_key] = {
             "status": "queued",
-            "output_seconds": 0.0,
-            "speed": "queued",
+            "segment_start": segment_index * _AUDIO_SEGMENT_SECONDS,
+            "segment_end": (segment_index + 1) * _AUDIO_SEGMENT_SECONDS,
             "size": 0,
         }
         task = asyncio.create_task(
-            _run_background_audio_prepare(file, audio_index),
-            name=f"storelimitless-audio-prepare-{job_key[:12]}",
+            _run_audio_segment_prepare(file, audio_index, segment_index),
+            name=f"storelimitless-audio-segment-{job_key[:12]}",
         )
-        _AUDIO_PREPARE_TASKS[job_key] = task
-
-    return await _audio_prepare_status(file, audio_index)
-
-
+        _AUDIO_SEGMENT_TASKS[job_key] = task
+    return await _audio_segment_status(file, audio_index, segment_index)
 
 
 def _audio_transcode_cache_path(file: File, audio_index: int, channels: int) -> Path:
@@ -1358,95 +1371,103 @@ async def _public_compatible_audio_response(
     )
 
 
-@router.post("/stream/{token}/audio/{audio_index}/prepare")
-async def prepare_private_audio_track(
+@router.post("/stream/{token}/audio/{audio_index}/segments/{segment_index}/prepare")
+async def prepare_private_audio_segment(
         token: str,
         audio_index: int,
+        segment_index: int,
         request: Request,
 ) -> JSONResponse:
-    """Start demuxing one unsupported Matroska audio track in the background."""
+    """Queue only one bounded source-time audio segment for background demuxing."""
 
-    if audio_index < 0 or audio_index > 31:
-        raise HTTPException(status_code=422, detail="Invalid audio track index.", headers=_public_cors_headers(request))
+    if audio_index < 0 or audio_index > 31 or segment_index < 0 or segment_index > 100000:
+        raise HTTPException(status_code=422, detail="Invalid audio track or segment index.", headers=_public_cors_headers(request))
 
     file = await _owned_public_file(token, request)
     if not file.name.lower().endswith((".mkv", ".mka", ".mk3d")):
-        raise HTTPException(status_code=415, detail="Background audio preparation requires a Matroska file.", headers=_public_cors_headers(request))
+        raise HTTPException(status_code=415, detail="Audio segment preparation requires a Matroska file.", headers=_public_cors_headers(request))
 
-    state = await _start_background_audio_prepare(file, audio_index)
+    try:
+        state = await _start_audio_segment_prepare(file, audio_index, segment_index)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error), headers=_public_cors_headers(request)) from error
     return JSONResponse(state, status_code=202 if state["status"] != "ready" else 200, headers=_public_cors_headers(request))
 
 
-@router.get("/stream/{token}/audio/{audio_index}/prepare/status")
-async def private_audio_prepare_status(
+@router.get("/stream/{token}/audio/{audio_index}/segments/{segment_index}/status")
+async def private_audio_segment_status(
         token: str,
         audio_index: int,
+        segment_index: int,
         request: Request,
 ) -> JSONResponse:
-    """Poll progress for a background Matroska audio preparation job."""
+    """Return whether one requested audio time window is queued, preparing or ready."""
 
-    if audio_index < 0 or audio_index > 31:
-        raise HTTPException(status_code=422, detail="Invalid audio track index.", headers=_public_cors_headers(request))
+    if audio_index < 0 or audio_index > 31 or segment_index < 0 or segment_index > 100000:
+        raise HTTPException(status_code=422, detail="Invalid audio track or segment index.", headers=_public_cors_headers(request))
 
     file = await _owned_public_file(token, request)
-    state = await _audio_prepare_status(file, audio_index)
+    state = await _audio_segment_status(file, audio_index, segment_index)
     return JSONResponse(state, headers=_public_cors_headers(request))
 
 
-async def _prepared_audio_response(
+async def _audio_segment_response(
         token: str,
         audio_index: int,
+        segment_index: int,
         request: Request,
         *,
         head_only: bool,
 ) -> Response:
-    """Serve the completed background AAC-LC asset using authenticated byte ranges."""
+    """Serve one completed fMP4 audio segment with byte-range support."""
 
-    if audio_index < 0 or audio_index > 31:
-        raise HTTPException(status_code=422, detail="Invalid audio track index.", headers=_public_cors_headers(request))
+    if audio_index < 0 or audio_index > 31 or segment_index < 0 or segment_index > 100000:
+        raise HTTPException(status_code=422, detail="Invalid audio track or segment index.", headers=_public_cors_headers(request))
 
     file = await _owned_public_file(token, request)
     if not file.name.lower().endswith((".mkv", ".mka", ".mk3d")):
-        raise HTTPException(status_code=415, detail="Prepared audio is available for Matroska files only.", headers=_public_cors_headers(request))
+        raise HTTPException(status_code=415, detail="Audio segments are available for Matroska files only.", headers=_public_cors_headers(request))
 
-    cache_path = _prepared_audio_cache_path(file, audio_index)
+    cache_path = _audio_segment_cache_path(file, audio_index, segment_index)
     if not cache_path.is_file() or cache_path.stat().st_size <= 0:
-        state = await _audio_prepare_status(file, audio_index)
+        state = await _audio_segment_status(file, audio_index, segment_index)
         return JSONResponse(
-            {"detail": "The audio track is not ready yet.", **state},
+            {"detail": "The requested audio segment is not ready yet.", **state},
             status_code=425,
-            headers={**_public_cors_headers(request), "Retry-After": "2"},
+            headers={**_public_cors_headers(request), "Retry-After": "1"},
         )
 
     return await _audio_cache_file_response(
         cache_path,
         request,
         head_only=head_only,
-        content_type="audio/mp4",
-        filename="prepared-audio.m4a",
+        content_type='audio/mp4; codecs="mp4a.40.2"',
+        filename=f"audio-segment-{segment_index}.mp4",
     )
 
 
-@router.get("/stream/{token}/audio/{audio_index}/prepared")
-async def get_prepared_private_audio(
+@router.get("/stream/{token}/audio/{audio_index}/segments/{segment_index}")
+async def get_private_audio_segment(
         token: str,
         audio_index: int,
+        segment_index: int,
         request: Request,
 ) -> Response:
-    """Stream the prepared AAC-LC track with HTTP byte-range seeking."""
+    """Download one completed audio time window for MediaSource append."""
 
-    return await _prepared_audio_response(token, audio_index, request, head_only=False)
+    return await _audio_segment_response(token, audio_index, segment_index, request, head_only=False)
 
 
-@router.head("/stream/{token}/audio/{audio_index}/prepared")
-async def head_prepared_private_audio(
+@router.head("/stream/{token}/audio/{audio_index}/segments/{segment_index}")
+async def head_private_audio_segment(
         token: str,
         audio_index: int,
+        segment_index: int,
         request: Request,
 ) -> Response:
-    """Return prepared audio metadata without reading the cache body."""
+    """Return metadata for one completed audio segment without reading its body."""
 
-    return await _prepared_audio_response(token, audio_index, request, head_only=True)
+    return await _audio_segment_response(token, audio_index, segment_index, request, head_only=True)
 
 
 @router.get("/stream/{token}/audio/{audio_index}")

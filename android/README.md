@@ -73,6 +73,10 @@ changes that touch that file.
   not cleared.
 - The embedded backend uses the bundled frontend files in app-private storage
   and runs both HTTP listeners on loopback only.
+- The native Media3 video surface is fitted to the React player bounds with
+  explicit centered child dimensions. Portrait and square videos therefore
+  retain their source aspect ratio and show equal black side bars when the
+  player rectangle is wider than the video.
 - Pydantic 1.10 is used in the Android package to avoid a compiled
   `pydantic-core` dependency. A compatibility base model preserves the small
   Pydantic v2 API surface used by the existing database models.

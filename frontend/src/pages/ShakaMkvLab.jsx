@@ -1463,7 +1463,7 @@ export default function ShakaMkvLab() {
         // Start the selected stream silently from the user's selection gesture.
         // Unlike the old handler, onPlaying no longer pauses this downloader while
         // it is accumulating its startup buffer.
-        const silentPrimePromise = audio.play().catch((error) => {
+        audio.play().catch((error) => {
             appendLog("WARN", "Chrome deferred silent audio prefetch until Opus packets arrive.", {
                 error: error?.message || String(error),
             });
@@ -1508,7 +1508,6 @@ export default function ShakaMkvLab() {
             }
         }
 
-        await silentPrimePromise;
         appendLog("SUCCESS", "Selected source audio has a forward buffer and is ready.", {
             language: sourceTrack.language,
             codecId: sourceTrack.codecId,
@@ -1846,6 +1845,10 @@ export default function ShakaMkvLab() {
             const synchronized = Boolean(videoRef.current && !videoRef.current.paused && !audioRef.current.paused);
             setExternalAudioPlaying(synchronized);
             setPlaying(synchronized);
+            if (synchronized) {
+                setAudioConversionLoading(false);
+                setAudioConversionLabel("");
+            }
             return;
         }
 
@@ -1858,6 +1861,10 @@ export default function ShakaMkvLab() {
             const synchronized = Boolean(audioBufferReadyRef.current && audioRef.current && !audioRef.current.paused);
             setExternalAudioPlaying(synchronized);
             setPlaying(synchronized);
+            if (synchronized) {
+                setAudioConversionLoading(false);
+                setAudioConversionLabel("");
+            }
             return;
         }
 
@@ -1972,6 +1979,9 @@ export default function ShakaMkvLab() {
         setAudioConversionLoading(true);
         const media = event.currentTarget;
         if (media === audioRef.current) {
+            setAudioConversionLabel(sourceAudioTracks.find(
+                (item) => String(item.audioIndex) === String(selectedSourceAudioIndex),
+            )?.name || "selected");
             pauseVideoForAudioBuffer();
         } else if (media === videoRef.current && !audioRef.current?.paused) {
             suppressAudioPauseRef.current = true;

@@ -1614,103 +1614,6 @@ export default function ShakaMkvLab() {
         audioSyncRateRef.current = 1;
     };
 
-    const startExternalAudioAt = async (sourceTrack, targetTime, generation, shouldPlay) => {
-        const audio = audioRef.current;
-        const video = videoRef.current;
-        const streamUrl = activeStreamUrlRef.current;
-        if (!audio || !video || !streamUrl) throw new Error("The audio/video elements are not ready.");
-
-        const requestedStart = Math.max(0, Number(targetTime) || 0);
-        const start = requestedStart <= 0.05 ? 0 : requestedStart;
-        externalAudioStartTimeRef.current = start;
-        externalAudioShouldPlayRef.current = Boolean(shouldPlay);
-        externalAudioActiveRef.current = true;
-        audioBufferReadyRef.current = false;
-        audioRestartAtRef.current = Date.now();
-        setExternalAudioActive(true);
-        setExternalAudioPlaying(false);
-        video.muted = true;
-        audio.volume = video.volume;
-        audio.playbackRate = video.playbackRate;
-        audio.muted = true;
-
-        if (shouldPlay) pauseVideoForAudioBuffer();
-        clearExternalAudioSource();
-
-        const audioUrl = streamUrl + "/audio/" + sourceTrack.audioIndex
-            + "?channels=2&start=" + encodeURIComponent(start.toFixed(3));
-        const metadataPromise = waitForMediaMetadata(audio, 90000);
-        const bufferPromise = waitForMediaBuffer(audio, 5.0, 90000);
-
-        audio.preload = "auto";
-        audio.src = audioUrl;
-        audio.load();
-
-        // Start the selected stream silently from the user's selection gesture.
-        // Unlike the old handler, onPlaying no longer pauses this downloader while
-        // it is accumulating its startup buffer.
-        audio.play().catch((error) => {
-            appendLog("WARN", "Chrome deferred silent audio prefetch until Opus packets arrive.", {
-                error: error?.message || String(error),
-            });
-        });
-
-        const metadataReady = await metadataPromise;
-        if (generation !== audioSelectionGenerationRef.current) return false;
-        if (!metadataReady) {
-            const code = audio.error?.code ?? null;
-            throw new Error(code
-                ? "The streamed Opus audio failed in the browser media element (MediaError " + code + ")."
-                : "Timed out waiting for Matroska audio metadata from the range-seeked FFmpeg stream.");
-        }
-
-        const buffered = await bufferPromise;
-        if (generation !== audioSelectionGenerationRef.current) return false;
-        if (!buffered) {
-            throw new Error("The selected audio did not build the required five-second forward buffer to start playback.");
-        }
-
-        // The silent priming pass may have advanced its own clock while video was
-        // held. Rewind the audio element to its new stream origin before enabling
-        // sound, then start audio first and resume video against that clock.
-        audio.pause();
-        try {
-            audio.currentTime = 0;
-        } catch {
-            // The first buffered range may not yet expose a seekable duration.
-        }
-        audio.muted = false;
-        audioBufferReadyRef.current = true;
-
-        if (shouldPlay) {
-            await audio.play().catch((error) => {
-                throw new Error("Chrome could not start the buffered Hindi audio: " + (error?.message || String(error)));
-            });
-            if (generation !== audioSelectionGenerationRef.current) return false;
-            if (video.paused) {
-                await video.play().catch((error) => {
-                    throw new Error("Chrome could not resume the video with Hindi audio: " + (error?.message || String(error)));
-                });
-            }
-        }
-
-        appendLog("SUCCESS", "Selected source audio has a forward buffer and is ready.", {
-            language: sourceTrack.language,
-            codecId: sourceTrack.codecId,
-            audioIndex: sourceTrack.audioIndex,
-            sourceStartSeconds: Number(start.toFixed(3)),
-            outputCodec: "Opus",
-            outputContainer: "WebM",
-            outputChannels: 2,
-            requestedPrebufferSeconds: 5,
-            bufferAheadSeconds: audio.buffered.length
-                ? Number(Math.max(0, audio.buffered.end(audio.buffered.length - 1) - audio.currentTime).toFixed(2))
-                : 0,
-            playbackRequested: Boolean(shouldPlay),
-        });
-        return true;
-    };
-
     const stopExternalAudio = () => {
         const audio = audioRef.current;
         const video = videoRef.current;
@@ -1913,56 +1816,16 @@ export default function ShakaMkvLab() {
 
     const restartExternalAudioAt = (targetTime) => {
         if (!externalAudioActiveRef.current) return;
-        if (externalAudioPreparedRef.current) {
-            void seekPreparedAudioAt(targetTime, externalAudioShouldPlayRef.current).catch((error) => {
-                appendLog("ERROR", "Could not seek the prepared audio cache.", {
-                    message: error?.message || String(error),
-                });
-            });
+        if (!externalAudioPreparedRef.current) {
+            appendLog("ERROR", "The selected audio has no completed background cache. It will not start a new FFmpeg job during seeking.");
             return;
         }
 
-        const sourceTrack = sourceAudioTracks.find(
-            (item) => String(item.audioIndex) === String(selectedSourceAudioIndex),
-        );
-        const video = videoRef.current;
-        if (!sourceTrack || !video) return;
-
-        const shouldPlay = externalAudioShouldPlayRef.current;
-        const generation = ++audioSelectionGenerationRef.current;
-        if (shouldPlay) pauseVideoForAudioBuffer();
-        setAudioConversionLoading(Boolean(shouldPlay));
-        setAudioConversionLabel(shouldPlay ? (sourceTrack.name || matroskaLanguageLabel(sourceTrack.language)) : "");
-        appendLog("INFO", "Restarting the selected audio at the completed video seek position.", {
-            audioIndex: sourceTrack.audioIndex,
-            startSeconds: Number(Math.max(0, targetTime).toFixed(3)),
-            resumePlayback: shouldPlay,
+        void seekPreparedAudioAt(targetTime, externalAudioShouldPlayRef.current).catch((error) => {
+            appendLog("ERROR", "Could not seek the prepared audio cache.", {
+                message: error?.message || String(error),
+            });
         });
-
-        if (!shouldPlay) {
-            clearExternalAudioSource();
-            return;
-        }
-
-        startExternalAudioAt(sourceTrack, targetTime, generation, true)
-            .catch((error) => {
-                if (generation !== audioSelectionGenerationRef.current) return;
-                clearExternalAudioSource();
-                externalAudioActiveRef.current = false;
-                externalAudioShouldPlayRef.current = false;
-                setExternalAudioActive(false);
-                video.muted = false;
-                appendLog("ERROR", "Could not restart the selected audio after seeking.", {
-                    message: error?.message || String(error),
-                });
-                video.play().catch(() => {});
-            })
-            .finally(() => {
-                if (generation === audioSelectionGenerationRef.current) {
-                    setAudioConversionLoading(false);
-                    setAudioConversionLabel("");
-                }
-            });
     };
 
     const selectTrack = (kind, value) => {
@@ -2070,50 +1933,29 @@ export default function ShakaMkvLab() {
         if (event.currentTarget !== videoRef.current || !externalAudioActiveRef.current) return;
         const video = videoRef.current;
         const audio = audioRef.current;
-        const sourceTrack = sourceAudioTracks.find(
-            (item) => String(item.audioIndex) === String(selectedSourceAudioIndex),
-        );
-        externalAudioShouldPlayRef.current = true;
-        if (!video || !audio || !sourceTrack) return;
+        if (!video || !audio) return;
 
+        externalAudioShouldPlayRef.current = true;
         if (externalAudioPreparedRef.current && !audioBufferReadyRef.current) {
             // The user pressed Play while the prepared file was being opened/searched.
-            // Remember intent and keep video paused; playPreparedSourceAudio resumes
-            // both elements as soon as the requested timestamp is seekable.
-            externalAudioShouldPlayRef.current = true;
+            // Keep video paused; playPreparedSourceAudio resumes both when ready.
             pauseVideoForAudioBuffer();
             return;
         }
 
-        if (!audio.getAttribute("src")) {
-            const generation = ++audioSelectionGenerationRef.current;
+        if (!externalAudioPreparedRef.current || !audio.getAttribute("src")) {
+            externalAudioShouldPlayRef.current = false;
             pauseVideoForAudioBuffer();
-            setAudioConversionLoading(true);
-            setAudioConversionLabel(sourceTrack.name || matroskaLanguageLabel(sourceTrack.language));
-            startExternalAudioAt(sourceTrack, video.currentTime || 0, generation, true)
-                .catch((error) => {
-                    if (generation !== audioSelectionGenerationRef.current) return;
-                    clearExternalAudioSource();
-                    externalAudioActiveRef.current = false;
-                    externalAudioShouldPlayRef.current = false;
-                    setExternalAudioActive(false);
-                    video.muted = false;
-                    appendLog("ERROR", "Could not resume the selected audio stream.", {
-                        message: error?.message || String(error),
-                    });
-                })
-                .finally(() => {
-                    if (generation === audioSelectionGenerationRef.current) {
-                        setAudioConversionLoading(false);
-                        setAudioConversionLabel("");
-                    }
-                });
+            appendLog("WARN", "The prepared audio cache is not attached yet. Wait for background preparation and select the ready track again.");
             return;
         }
 
         if (audio.paused) {
-            if (!audioBufferReadyRef.current) pauseVideoForAudioBuffer();
-            audio.play().catch((error) => appendLog("WARN", "Selected audio did not resume automatically.", error.message || String(error)));
+            audio.play().catch((error) => {
+                externalAudioShouldPlayRef.current = false;
+                pauseVideoForAudioBuffer();
+                appendLog("ERROR", "Could not resume the prepared audio cache.", error?.message || String(error));
+            });
         }
     };
 

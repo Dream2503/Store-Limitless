@@ -17,7 +17,6 @@ import java.io.FileOutputStream
 internal object EmbeddedPythonRuntime {
     private const val TAG = "StoreLimitlessPython"
     private const val FRONTEND_DIR = "frontend-dist"
-    private const val FRONTEND_ASSET_REVISION = "10"
     @Volatile private var module: PyObject? = null
     @Volatile private var directoryRenderer: AndroidBhadooRenderer? = null
 
@@ -34,6 +33,7 @@ internal object EmbeddedPythonRuntime {
                 error
             )
         }
+        val buildInfo = readBuildInfo(app)
 
         if (!Python.isStarted()) {
             Python.start(AndroidPlatform(app))
@@ -85,11 +85,22 @@ internal object EmbeddedPythonRuntime {
         migrateLegacyRuntimeData(app.filesDir, storageRoot, transferDirectory)
         migratePreviousSharedLayout(storageRoot, transferDirectory)
 
+        // Compare the source-derived backend identity from this APK with the
+        // last successfully started build. If backend code changed, remove
+        // disposable Python/WebView caches before importing any backend module.
+        val backendChanged = prepareRuntimeForBuild(app, transferDirectory, buildInfo)
+        Log.i(
+            TAG,
+            "Runtime build versionCode=${buildInfo.optLong("versionCode")} " +
+                "backendChanged=$backendChanged backend=${buildInfo.getString("backendFingerprint")}"
+        )
+
         // Static frontend assets are packaged with the APK, not user data.
-        // Keep them in private app storage instead of exposing another folder.
+        // Install them whenever their source fingerprint changes, independent
+        // of the human-readable versionName (which may remain unchanged).
         val logsDirectory = storageRoot
         val frontendDirectory = File(app.filesDir, FRONTEND_DIR)
-        installFrontendAssets(app, frontendDirectory)
+        installFrontendAssets(app, frontendDirectory, buildInfo.getString("frontendFingerprint"))
 
         val result = pythonModule.callAttr(
             "start",
@@ -212,18 +223,97 @@ internal object EmbeddedPythonRuntime {
         }
     }
 
-    private fun installFrontendAssets(context: Context, destination: File) {
+    private fun readBuildInfo(context: Context): JSONObject {
+        val info = try {
+            context.assets.open("runtime/build-info.json").bufferedReader(Charsets.UTF_8).use { reader ->
+                JSONObject(reader.readText())
+            }
+        } catch (error: Exception) {
+            throw IllegalStateException(
+                "The APK is missing its runtime build identity. Rebuild StoreLimitless with the current Android builder.",
+                error
+            )
+        }
+
+        for (key in listOf("backendFingerprint", "frontendFingerprint")) {
+            val fingerprint = info.optString(key)
+            check(fingerprint.matches(Regex("[a-f0-9]{64}"))) {
+                "The APK contains an invalid $key."
+            }
+        }
+        check(info.optInt("schema") == 1) { "The APK uses an unsupported runtime build identity schema." }
+        return info
+    }
+
+    private fun prepareRuntimeForBuild(
+        context: Context,
+        transferDirectory: File,
+        buildInfo: JSONObject
+    ): Boolean {
+        val marker = File(context.filesDir, ".storelimitless-backend-build")
+        val expected = buildInfo.getString("backendFingerprint")
+        if (marker.isFile && marker.readText().trim() == expected) {
+            return false
+        }
+
+        Log.i(TAG, "Backend build changed; clearing disposable runtime caches.")
+
+        // These directories contain generated Python state and temporary data,
+        // not user files, transfer records, or the SQLite job/session database.
+        listOf(".cache", ".tmp", ".home").forEach { name ->
+            val directory = File(transferDirectory, name)
+            if (directory.exists()) {
+                check(directory.deleteRecursively()) {
+                    "Could not clear the old runtime cache: ${directory.absolutePath}"
+                }
+            }
+        }
+
+        // WebView HTTP cache and temporary updater downloads are disposable.
+        if (context.cacheDir.exists()) {
+            check(context.cacheDir.deleteRecursively()) {
+                "Could not clear the old application cache."
+            }
+        }
+        check(context.cacheDir.mkdirs() || context.cacheDir.isDirectory) {
+            "Could not recreate the application cache directory."
+        }
+
+        // Remove Python bytecode caches that may shadow freshly packaged source.
+        context.filesDir.walkTopDown()
+            .filter { it.isDirectory && it.name == "__pycache__" }
+            .toList()
+            .forEach { directory ->
+                check(directory.deleteRecursively()) {
+                    "Could not clear Python bytecode cache: ${directory.absolutePath}"
+                }
+            }
+
+        val temporaryMarker = File(context.filesDir, marker.name + ".tmp")
+        temporaryMarker.writeText(expected + "\n", Charsets.UTF_8)
+        if (marker.exists()) {
+            check(marker.delete()) { "Could not replace the backend build marker." }
+        }
+        check(temporaryMarker.renameTo(marker)) {
+            "Could not save the backend build marker."
+        }
+        return true
+    }
+
+    private fun installFrontendAssets(
+        context: Context,
+        destination: File,
+        frontendFingerprint: String
+    ) {
         val indexFile = File(destination, "index.html")
         val versionMarker = File(destination, ".storelimitless-version")
-        val installedVersion = runCatching {
-            "${context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()}-$FRONTEND_ASSET_REVISION"
-        }.getOrDefault("unknown")
+        val installedVersion = frontendFingerprint
 
         if (
             indexFile.isFile &&
             indexFile.length() > 0 &&
             versionMarker.isFile &&
-            versionMarker.readText() == installedVersion
+            versionMarker.readText().trim() == installedVersion
         ) {
             return
         }
@@ -258,6 +348,7 @@ internal object EmbeddedPythonRuntime {
         check(indexFile.isFile && indexFile.length() > 0) {
             "The bundled React frontend is missing index.html."
         }
-        versionMarker.writeText(installedVersion)
+        versionMarker.writeText(installedVersion + "\n", Charsets.UTF_8)
+        Log.i(TAG, "Installed frontend assets fingerprint=$installedVersion")
     }
 }

@@ -1685,8 +1685,13 @@ export default function ShakaMkvLab() {
                     controls
                     playsInline
                     preload="metadata"
+                    muted={externalAudioActive}
+                    onPlay={onMediaPlay}
                     onPlaying={onMediaPlaying}
                     onPause={onMediaPause}
+                    onSeeking={onMediaSeeking}
+                    onTimeUpdate={onMediaTimeUpdate}
+                    onRateChange={onMediaRateChange}
                     onError={onMediaError}
                     onWaiting={onMediaWaiting}
                     onCanPlay={onMediaCanPlay}
@@ -1694,11 +1699,15 @@ export default function ShakaMkvLab() {
                 />
                 <audio
                     ref={audioRef}
-                    className={mediaKind === "audio" ? "w-full bg-black p-4" : "hidden"}
+                    className={mediaKind === "audio" || externalAudioActive ? "w-full bg-black p-4" : "hidden"}
                     controls
                     preload="metadata"
+                    onPlay={onMediaPlay}
                     onPlaying={onMediaPlaying}
                     onPause={onMediaPause}
+                    onSeeking={onMediaSeeking}
+                    onTimeUpdate={onMediaTimeUpdate}
+                    onRateChange={onMediaRateChange}
                     onError={onMediaError}
                     onWaiting={onMediaWaiting}
                     onCanPlay={onMediaCanPlay}
@@ -1712,10 +1721,38 @@ export default function ShakaMkvLab() {
             </section>
 
             {loaded && playbackMode === "shaka" && <section className="rounded-xl border border-white/10 bg-[#111713] p-4">
-                <h2 className="mb-3 text-sm font-semibold">Tracks discovered by Shaka</h2>
+                <h2 className="mb-3 text-sm font-semibold">Tracks discovered in the media</h2>
                 <div className="grid gap-3 sm:grid-cols-3">
+                    <label className="block text-xs text-white/60">
+                        Audio · {sourceAudioTracks.length || tracks.audio.length} found
+                        <select
+                            className="mt-1 h-10 w-full rounded-lg border border-white/10 bg-[#0b100d] px-2 text-sm text-white outline-none focus:border-emerald-500/60"
+                            value={sourceAudioTracks.length ? selectedSourceAudioIndex : selectedTracks.audio}
+                            disabled={audioConversionLoading}
+                            onChange={(event) => {
+                                if (sourceAudioTracks.length) void selectSourceAudioTrack(event.target.value);
+                                else selectTrack("audio", event.target.value);
+                            }}
+                        >
+                            <option value="">Choose audio track…</option>
+                            {sourceAudioTracks.length
+                                ? sourceAudioTracks.map((track, index) => (
+                                    <option key={"source-audio-" + track.number} value={String(track.audioIndex)}>
+                                        {(track.name || ("Audio track " + (index + 1)))
+                                            + " · " + (track.language || "und")
+                                            + " · " + (track.codecId || "unknown")
+                                            + " · " + (track.channels || 2) + " ch"
+                                            + (track.mseSupported ? " · Original" : " · AAC stereo fallback")}
+                                    </option>
+                                ))
+                                : tracks.audio.map((track, index) => (
+                                    <option key={"shaka-audio-" + track.id} value={String(track.id)}>
+                                        {trackLabel(track, "Audio", index)}
+                                    </option>
+                                ))}
+                        </select>
+                    </label>
                     {[
-                        {kind: "audio", title: "Audio", options: tracks.audio},
                         {kind: "video", title: "Video", options: tracks.video},
                         {kind: "text", title: "Subtitles", options: tracks.text},
                     ].map((item) => (
@@ -1726,9 +1763,7 @@ export default function ShakaMkvLab() {
                                 value={selectedTracks[item.kind]}
                                 onChange={(event) => selectTrack(item.kind, event.target.value)}
                             >
-                                {item.kind === "text"
-                                    ? <option value="">Off</option>
-                                    : <option value="">Choose track…</option>}
+                                {item.kind === "text" ? <option value="">Off</option> : <option value="">Choose track…</option>}
                                 {item.options.map((track, index) => (
                                     <option key={item.kind + "-" + track.id} value={String(track.id)}>
                                         {trackLabel(track, item.title, index)}
@@ -1738,7 +1773,9 @@ export default function ShakaMkvLab() {
                         </label>
                     ))}
                 </div>
-                <p className="mt-3 text-xs leading-5 text-white/40">Press Play and listen to verify sound. The browser can report track discovery and player errors, but it cannot confirm that sound physically reaches your speakers.</p>
+                {audioConversionLoading && <p className="mt-3 text-xs text-amber-300">Preparing browser-compatible AAC audio for {audioConversionLabel}. The source video is not being re-encoded.</p>}
+                {externalAudioActive && <p className="mt-3 text-xs text-emerald-300">Using the AAC stereo compatibility track. Its playback, seeking and speed are synchronized with the video. The original MKV remains unchanged.</p>}
+                <p className="mt-3 text-xs leading-5 text-white/40">All audio streams found in the Matroska header are listed, including codecs the browser cannot decode directly. Unsupported tracks are converted to cached AAC stereo on selection; compatible tracks continue using the original stream.</p>
             </section>}
 
             <section className="rounded-xl border border-white/10 bg-[#111713] p-4">

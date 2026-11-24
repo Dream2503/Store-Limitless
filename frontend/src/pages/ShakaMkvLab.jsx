@@ -1741,7 +1741,12 @@ export default function ShakaMkvLab() {
     const onMediaVolumeChange = (event) => {
         if (event.currentTarget === videoRef.current && externalAudioActiveRef.current) {
             const video = videoRef.current;
-            if (video && !video.muted) video.muted = true;
+            const audio = audioRef.current;
+            if (!video || !audio) return;
+            // Keep the main player's volume slider controlling the hidden audio
+            // element, while preventing the original unsupported track leaking out.
+            audio.volume = video.volume;
+            if (!video.muted) video.muted = true;
         }
     };
 

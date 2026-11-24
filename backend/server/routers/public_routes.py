@@ -478,7 +478,7 @@ def _audio_transcode_cache_path(file: File, audio_index: int, channels: int) -> 
     """Build a private cache path from the immutable source file version and track settings."""
 
     cache_key = sha256(
-        f"{_file_etag(file)}:{audio_index}:{channels}".encode("utf-8")
+        f"{file.username}:{_file_etag(file)}:{audio_index}:{channels}".encode("utf-8")
     ).hexdigest()
     return TRANSFER_PATH / "media-audio-cache" / f"{cache_key}.m4a"
 

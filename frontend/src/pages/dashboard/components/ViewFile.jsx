@@ -238,7 +238,6 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         const initialize = async () => {
             try {
                 setBuffering(true);
-                armBufferWatchdog();
                 const controller = await attachBrowserMatroskaPlayer(
                     videoRef.current,
                     streamUrl,
@@ -252,6 +251,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                         if (cancelled) return;
                         console.error("StoreLimitless MKV streaming recovery was exhausted:", error);
                         clearBufferWatchdog();
+                        videoRef.current?.pause();
                         setBuffering(false);
                         setPlaying(false);
                         setPlaybackError("The MKV stream could not recover after repeated network retries. Check the connection and retry playback from the current position.");
@@ -289,6 +289,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
 
         return () => {
             cancelled = true;
+            clearBufferWatchdog();
             if (destroyController && browserShakaDestroyRef.current === destroyController) {
                 browserShakaDestroyRef.current = null;
                 browserShakaReloadRef.current = null;

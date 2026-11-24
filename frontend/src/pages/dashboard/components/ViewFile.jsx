@@ -218,6 +218,14 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const matroskaSource = isMatroskaVideo(file?.name);
     const useBrowserShaka = Boolean(!isNativeMedia3 && matroskaSource && streamUrl && browserShakaFailedFor !== streamUrl);
     const playerTrackGroups = isNativeMedia3 ? nativeTracks : browserTracks;
+    const selectedBrowserAudioTrack = browserTracks.audio.find((track) => track.selected)
+        || browserTracks.audio[0]
+        || null;
+    const browserAudioChannelCount = Number(
+        selectedBrowserAudioTrack?.sourceTrack?.channels
+        || selectedBrowserAudioTrack?.playerTrack?.channelsCount
+        || 0
+    );
 
     // Keep the file-view toolbar synchronized with fullscreen state. The
     // Android Media3 bridge updates this state when system fullscreen changes,
@@ -499,10 +507,14 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
 
     const audioContextRef = useRef(null);
     const audioSourceRef = useRef(null);
+    const audioSplitterRef = useRef(null);
+    const audioMergerRef = useRef(null);
+    const audioDownmixRef = useRef(null);
+    const audioChannelGainsRef = useRef([]);
     const audioCompressorRef = useRef(null);
     const audioGainRef = useRef(null);
 
-    const ensureBrowserAudioGraph = useCallback(() => {
+    const ensureBrowserAudioGraph = useCallback((sourceChannels = 0) => {
         const video = videoRef.current;
         if (!video) return false;
         if (audioGainRef.current && audioCompressorRef.current && audioContextRef.current) return true;
@@ -512,58 +524,123 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
 
         let context = null;
         let source = null;
+        let splitter = null;
+        let merger = null;
+        let downmix = null;
         let compressor = null;
         let gain = null;
+        const channelGains = [];
+
         try {
             context = new AudioContextConstructor();
             source = context.createMediaElementSource(video);
 
-            // Force multichannel movie audio through the standard speaker
-            // downmix before compression. For 5.1 input this folds the center
-            // dialogue channel into both stereo outputs instead of losing it.
+            // Keep the browser from silently discarding a 5.1 center/dialogue
+            // channel: Matroska exposes the selected track's channel count, so
+            // build an explicit center-aware matrix for known 5.1/7.1 sources.
+            if (sourceChannels === 6 || sourceChannels === 8) {
+                splitter = context.createChannelSplitter(sourceChannels);
+                splitter.channelCount = sourceChannels;
+                splitter.channelCountMode = "explicit";
+                splitter.channelInterpretation = "discrete";
+
+                merger = context.createChannelMerger(2);
+                merger.channelInterpretation = "discrete";
+
+                const route = (channel, output, level) => {
+                    const channelGain = context.createGain();
+                    channelGain.gain.value = level;
+                    splitter.connect(channelGain, channel, 0);
+                    channelGain.connect(merger, 0, output);
+                    channelGains.push(channelGain);
+                };
+
+                // Channel order: L, R, C, LFE, surround/back L, surround/back R.
+                // Lift the center channel slightly so dialogue is not buried by
+                // crowd/music effects mixed into the other channels.
+                route(0, 0, 1);
+                route(1, 1, 1);
+                route(2, 0, 1.15);
+                route(2, 1, 1.15);
+                route(3, 0, 0.25);
+                route(3, 1, 0.25);
+                route(4, 0, 0.65);
+                route(5, 1, 0.65);
+                if (sourceChannels === 8) {
+                    route(6, 0, 0.65);
+                    route(7, 1, 0.65);
+                }
+                source.connect(splitter);
+            } else {
+                // Explicit speaker-aware downmix for stereo output. The Web
+                // Audio speaker matrix folds a 5.1 center channel into both
+                // outputs (rather than treating multichannel audio as discrete).
+                downmix = context.createGain();
+                downmix.channelCount = 2;
+                downmix.channelCountMode = "explicit";
+                downmix.channelInterpretation = "speakers";
+                source.connect(downmix);
+            }
+
             compressor = context.createDynamicsCompressor();
             compressor.channelCount = 2;
+            compressor.channelCountMode = "explicit";
             compressor.channelInterpretation = "speakers";
-            compressor.threshold.value = -28;
+            compressor.threshold.value = -30;
             compressor.knee.value = 18;
-            compressor.ratio.value = 4.5;
+            compressor.ratio.value = 6;
             compressor.attack.value = 0.003;
-            compressor.release.value = 0.25;
+            compressor.release.value = 0.3;
 
             gain = context.createGain();
+            gain.channelCount = 2;
+            gain.channelCountMode = "explicit";
             gain.channelInterpretation = "speakers";
             gain.gain.value = 1;
 
-            source.connect(compressor);
+            if (merger) merger.connect(compressor);
+            else downmix.connect(compressor);
             compressor.connect(gain);
-            gain.connect(context.destination);
 
-            // Laptop speakers and headphones are normally stereo. Make the
-            // output layout explicit so the browser applies a speaker-aware
-            // 5.1-to-stereo matrix (including the center/dialogue channel).
+            // The player is intended for laptop/headphone stereo playback.
             try {
                 const destination = context.destination;
-                const availableChannels = Number(destination.maxChannelCount) || 2;
-                destination.channelCount = Math.max(1, Math.min(2, availableChannels));
+                destination.channelCount = 2;
+                destination.channelCountMode = "explicit";
                 destination.channelInterpretation = "speakers";
             } catch (error) {
-                console.warn("StoreLimitless could not set a stereo browser audio output:", error);
+                console.warn("StoreLimitless could not force a stereo browser audio output:", error);
             }
+            gain.connect(context.destination);
 
             audioContextRef.current = context;
             audioSourceRef.current = source;
+            audioSplitterRef.current = splitter;
+            audioMergerRef.current = merger;
+            audioDownmixRef.current = downmix;
+            audioChannelGainsRef.current = channelGains;
             audioCompressorRef.current = compressor;
             audioGainRef.current = gain;
+
             // Web Audio now owns volume scaling. Keep the media element at unity.
             video.volume = 1;
             video.muted = false;
             void context.resume().catch((error) => {
                 console.warn("StoreLimitless could not resume the browser audio context:", error);
             });
+            console.info("StoreLimitless browser audio graph initialized", {
+                detectedSourceChannels: sourceChannels || "unknown",
+                downmix: sourceChannels === 6 || sourceChannels === 8 ? "center-boosted surround-to-stereo" : "explicit speaker-to-stereo",
+                dialogueChannelBoost: sourceChannels === 6 || sourceChannels === 8 ? "15%" : "standard speaker matrix",
+            });
             return true;
         } catch (error) {
             console.warn("StoreLimitless could not initialize browser audio processing:", error);
             source?.disconnect();
+            splitter?.disconnect();
+            merger?.disconnect();
+            downmix?.disconnect();
+            channelGains.forEach((node) => node.disconnect());
             compressor?.disconnect();
             gain?.disconnect();
             if (context) void context.close().catch(() => {});
@@ -590,7 +667,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         if (video.paused || video.ended) {
             setPlaybackError("");
             setBuffering(true);
-            if (ensureBrowserAudioGraph()) {
+            if (ensureBrowserAudioGraph(browserAudioChannelCount)) {
                 const context = audioContextRef.current;
                 const gain = audioGainRef.current;
                 video.volume = 1;
@@ -626,7 +703,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             showCenterFeedback("pause");
         }
         revealControls();
-    }, [armBufferWatchdog, ensureBrowserAudioGraph, isNativeMedia3, muted, nativeBridge, playing, revealControls, showCenterFeedback]);
+    }, [armBufferWatchdog, browserAudioChannelCount, ensureBrowserAudioGraph, isNativeMedia3, muted, nativeBridge, playing, revealControls, showCenterFeedback, volumeRef]);
 
     // Keep hidden persistent viewers silent while the dashboard view is active.
     useEffect(() => {
@@ -679,7 +756,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         if (!video) return false;
 
         if (nextVolume > 1 || audioGainRef.current) {
-            if (!audioGainRef.current && !ensureBrowserAudioGraph()) {
+            if (!audioGainRef.current && !ensureBrowserAudioGraph(browserAudioChannelCount)) {
                 video.volume = 1;
                 video.muted = nextMuted;
                 return false;
@@ -703,7 +780,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         video.volume = Math.min(1, nextVolume);
         video.muted = nextMuted;
         return true;
-    }, [ensureBrowserAudioGraph]);
+    }, [browserAudioChannelCount, ensureBrowserAudioGraph]);
 
     const changeVolume = useCallback((nextVolume, feedback = true) => {
         const next = Math.max(0, Math.min(2, Math.round(nextVolume * 100) / 100));
@@ -1434,12 +1511,20 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             longPressActiveRef.current = false;
             audioGainRef.current?.disconnect();
             audioCompressorRef.current?.disconnect();
+            audioChannelGainsRef.current.forEach((node) => node.disconnect());
+            audioSplitterRef.current?.disconnect();
+            audioMergerRef.current?.disconnect();
+            audioDownmixRef.current?.disconnect();
             audioSourceRef.current?.disconnect();
             if (audioContextRef.current && audioContextRef.current.state !== "closed") {
                 void audioContextRef.current.close().catch(() => {});
             }
             audioGainRef.current = null;
             audioCompressorRef.current = null;
+            audioChannelGainsRef.current = [];
+            audioSplitterRef.current = null;
+            audioMergerRef.current = null;
+            audioDownmixRef.current = null;
             audioSourceRef.current = null;
             audioContextRef.current = null;
         };

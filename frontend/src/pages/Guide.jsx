@@ -46,7 +46,7 @@ const guideContent = {
         sections: [
             {
                 title: "Browse and find items",
-                text: "Open folders to navigate. Breadcrumbs show the current path, and the search field searches your file collection. Use the refresh action when you want the dashboard to request a fresh directory tree.",
+                text: "Open folders to navigate. Breadcrumbs show the current path, and the search field searches your file collection. Reload the website or pull down at the top of the Android app to rebuild your account metadata cache from PostgreSQL and request a fresh directory tree.",
                 bullets: ["Folder details can include recursive size information.", "The details view can show location, path, type, size, timestamps, and record ID when available."],
             },
             {

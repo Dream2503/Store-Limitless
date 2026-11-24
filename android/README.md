@@ -95,9 +95,25 @@ track menus styled with the existing player.
 
 Media3 1.11.1's progressive extractor demuxes the original signed StoreLimitless
 stream while bytes are received. It does not download the complete file first
-or create separate audio, video, or subtitle files. The engine uses Android's
-platform decoders, handles audio focus and headset removal, and renders text
-subtitle cues over the existing player surface. The initial buffer threshold is
+or create separate audio, video, or subtitle files. The native player fills the
+available viewer area so the video and its controls use one clean surface; the
+dashboard remains mounted for cached state and transfers but is hidden while a
+viewer route is active.
+
+Media3 uses Android platform decoders first and enables decoder fallback. The
+pinned FFmpeg audio extension
+(`io.github.linusbjorklund.glimt:media3-ffmpeg-decoder:1.11.1-1`) adds AC-3,
+E-AC-3, DTS and MP3 audio decoding when no platform decoder is available. It is
+built from Media3 1.11.1 and FFmpeg 6.0.2 in an LGPL 2.1-or-later configuration.
+Its release checksum, build record and license are documented under
+`android/app/src/main/assets/licenses/`. This extension is for audio only:
+video decoding still uses Android MediaCodec, so HEVC Main10 playback remains
+dependent on the decoders supplied by the device. Decoder fallback allows
+Media3 to try alternate platform codecs but cannot add a video codec the device
+does not provide.
+
+The engine handles audio focus and headset removal, and renders text subtitle
+cues over the existing player surface. The initial buffer threshold is
 2.5 seconds, the rebuffer threshold is 6 seconds, and the configured buffer
 window is 15–90 seconds.
 

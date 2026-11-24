@@ -217,13 +217,18 @@ function waitForMediaMetadata(element, timeoutMs = 15000) {
             window.clearTimeout(timer);
             element.removeEventListener("loadedmetadata", onLoaded);
             element.removeEventListener("error", onError);
+            element.removeEventListener("abort", onAbort);
+            element.removeEventListener("emptied", onAbort);
             resolve(ready);
         };
         const onLoaded = () => finish(true);
         const onError = () => finish(false);
+        const onAbort = () => finish(false);
         const timer = window.setTimeout(() => finish(false), timeoutMs);
         element.addEventListener("loadedmetadata", onLoaded, {once: true});
         element.addEventListener("error", onError, {once: true});
+        element.addEventListener("abort", onAbort, {once: true});
+        element.addEventListener("emptied", onAbort, {once: true});
     });
 }
 
@@ -788,6 +793,9 @@ export default function ShakaMkvLab() {
     const activeMediaRef = useRef(null);
     const activeStreamUrlRef = useRef("");
     const externalAudioActiveRef = useRef(false);
+    const externalAudioStartTimeRef = useRef(0);
+    const suppressAudioPauseRef = useRef(false);
+    const audioSelectionGenerationRef = useRef(0);
     const playerRef = useRef(null);
     const logAreaRef = useRef(null);
     const logsRef = useRef([]);
@@ -1337,15 +1345,80 @@ export default function ShakaMkvLab() {
         }
     };
 
+    const startExternalAudioAt = async (sourceTrack, targetTime, generation, shouldPlay) => {
+        const audio = audioRef.current;
+        const video = videoRef.current;
+        const streamUrl = activeStreamUrlRef.current;
+        if (!audio || !video || !streamUrl) throw new Error("The audio/video elements are not ready.");
+
+        const start = Math.max(0, Number(targetTime) || 0);
+        externalAudioStartTimeRef.current = start;
+        externalAudioActiveRef.current = true;
+        setExternalAudioActive(true);
+        video.muted = true;
+
+        suppressAudioPauseRef.current = true;
+        audio.pause();
+        audio.preload = "auto";
+        audio.src = streamUrl + "/audio/" + sourceTrack.audioIndex
+            + "?channels=2&start=" + encodeURIComponent(start.toFixed(3));
+        audio.load();
+
+        const metadataPromise = waitForMediaMetadata(audio, 10 * 60 * 1000);
+        let playPromise = Promise.resolve();
+        if (shouldPlay) {
+            // Attempt playback synchronously in the user's track-selection gesture.
+            // Waiting for conversion first can lose browser transient activation.
+            playPromise = audio.play().catch((error) => {
+                appendLog("WARN", "Browser delayed or blocked automatic audio start. The audio stream is still loading.", {
+                    error: error?.message || String(error),
+                });
+            });
+        }
+
+        const ready = await metadataPromise;
+        if (generation !== audioSelectionGenerationRef.current) return false;
+        if (!ready) {
+            const code = audio.error?.code ?? null;
+            throw new Error(code
+                ? "The streamed Opus audio failed in the browser media element (MediaError " + code + ")."
+                : "Timed out waiting for the first browser-playable audio packets.");
+        }
+
+        if (shouldPlay && audio.paused) {
+            await audio.play().catch((error) => {
+                appendLog("WARN", "The browser has audio data but has not started playback automatically.", {
+                    error: error?.message || String(error),
+                });
+            });
+        }
+        await playPromise;
+
+        appendLog("SUCCESS", "Selected audio stream is ready for playback.", {
+            language: sourceTrack.language,
+            codecId: sourceTrack.codecId,
+            audioIndex: sourceTrack.audioIndex,
+            sourceStartSeconds: Number(start.toFixed(3)),
+            outputCodec: "Opus",
+            outputContainer: "WebM",
+            outputChannels: 2,
+            playbackStarted: !audio.paused,
+        });
+        return true;
+    };
+
     const stopExternalAudio = () => {
         const audio = audioRef.current;
         const video = videoRef.current;
+        audioSelectionGenerationRef.current += 1;
+        suppressAudioPauseRef.current = true;
         if (audio) {
             audio.pause();
             audio.removeAttribute("src");
             audio.load();
         }
         externalAudioActiveRef.current = false;
+        externalAudioStartTimeRef.current = 0;
         setExternalAudioActive(false);
         setAudioConversionLoading(false);
         setAudioConversionLabel("");
@@ -1357,6 +1430,7 @@ export default function ShakaMkvLab() {
         const player = playerRef.current;
         if (!sourceTrack || !player) return;
 
+        const generation = ++audioSelectionGenerationRef.current;
         const available = player.getAudioTracks ? player.getAudioTracks() : [];
         const shakaTrack = sourceTrack.mseSupported
             ? matchSourceAudioTrack(sourceTrack, available)
@@ -1389,80 +1463,84 @@ export default function ShakaMkvLab() {
             return;
         }
 
+        const targetTime = Math.max(0, video.currentTime || 0);
+        const label = sourceTrack.name || sourceTrack.language || ("Audio track " + (sourceTrack.audioIndex + 1));
         setAudioConversionLoading(true);
-        setAudioConversionLabel(sourceTrack.name || sourceTrack.language || ("Audio track " + (sourceTrack.audioIndex + 1)));
-        appendLog("INFO", "Converting the selected unsupported audio track to AAC. The video remains on its original stream.", {
+        setAudioConversionLabel(label);
+        setSelectedSourceAudioIndex(String(sourceTrack.audioIndex));
+        appendLog("INFO", "Starting a low-latency Opus audio stream for the selected track. Playback begins as soon as FFmpeg has encoded the first audio packets; the video is not re-encoded.", {
             trackNumber: sourceTrack.number,
             audioIndex: sourceTrack.audioIndex,
             language: sourceTrack.language,
             codecId: sourceTrack.codecId,
             sourceChannels: sourceTrack.channels || 2,
-            fallbackChannels: 2,
+            outputCodec: "Opus",
+            outputContainer: "WebM",
+            outputChannels: 2,
+            videoStartSeconds: Number(targetTime.toFixed(3)),
         });
 
         try {
-            audio.pause();
-            audio.removeAttribute("src");
-            audio.load();
-
-            // Stereo AAC is the most broadly compatible browser fallback. The
-            // source track's original channel count remains visible in the selector.
-            const channels = 2;
-            const compatibleAudioUrl = streamUrl + "/audio/" + sourceTrack.audioIndex
-                + "?channels=" + channels;
-            const metadataReady = waitForMediaMetadata(audio, 15 * 60 * 1000);
-            audio.preload = "auto";
-            audio.src = compatibleAudioUrl;
-            audio.load();
-
-            const ready = await metadataReady;
-            if (!ready) {
-                const code = audio.error?.code ?? null;
-                throw new Error(code
-                    ? "AAC fallback stream failed in the browser media element (MediaError " + code + ")."
-                    : "Timed out waiting for the converted audio stream metadata.");
+            const ready = await startExternalAudioAt(
+                sourceTrack,
+                targetTime,
+                generation,
+                !video.paused,
+            );
+            if (ready && generation === audioSelectionGenerationRef.current) {
+                appendLog("SUCCESS", "The selected " + matroskaLanguageLabel(sourceTrack.language)
+                    + " audio is now being streamed independently of the English track.");
             }
-
-            const targetTime = Math.max(0, video.currentTime || 0);
-            if (Number.isFinite(audio.duration) && audio.duration > 0) {
-                audio.currentTime = Math.min(targetTime, Math.max(0, audio.duration - 0.1));
-            }
-            audio.volume = 1;
-            audio.muted = false;
-            video.muted = true;
-            externalAudioActiveRef.current = true;
-            setExternalAudioActive(true);
-            setSelectedSourceAudioIndex(String(sourceTrack.audioIndex));
-
-            if (!video.paused) {
-                try {
-                    await audio.play();
-                } catch (playError) {
-                    appendLog("WARN", "AAC audio was prepared, but the browser blocked automatic audio start. Press Play on the audio control below.", {
-                        error: playError?.message || String(playError),
-                    });
-                }
-            }
-
-            appendLog("SUCCESS", "Unsupported audio track is now playing through the cached AAC compatibility stream.", {
-                audioIndex: sourceTrack.audioIndex,
-                language: sourceTrack.language,
-                channels,
-                durationSeconds: Number.isFinite(audio.duration) ? Math.round(audio.duration) : null,
-                sourceVideoMuted: true,
-            });
         } catch (error) {
+            if (generation !== audioSelectionGenerationRef.current) return;
             externalAudioActiveRef.current = false;
             setExternalAudioActive(false);
             video.muted = false;
-            appendLog("ERROR", "Could not prepare the AAC compatibility stream for this audio track.", {
+            appendLog("ERROR", "Could not start the selected compatible audio stream.", {
                 name: error?.name || "Error",
                 message: error?.message || String(error),
             });
         } finally {
-            setAudioConversionLoading(false);
-            setAudioConversionLabel("");
+            if (generation === audioSelectionGenerationRef.current) {
+                setAudioConversionLoading(false);
+                setAudioConversionLabel("");
+            }
         }
+    };
+
+    const restartExternalAudioAt = (targetTime) => {
+        if (!externalAudioActiveRef.current) return;
+        const sourceTrack = sourceAudioTracks.find(
+            (item) => String(item.audioIndex) === String(selectedSourceAudioIndex),
+        );
+        const video = videoRef.current;
+        if (!sourceTrack || !video) return;
+
+        const generation = ++audioSelectionGenerationRef.current;
+        const shouldPlay = !video.paused;
+        setAudioConversionLoading(true);
+        setAudioConversionLabel(sourceTrack.name || matroskaLanguageLabel(sourceTrack.language));
+        appendLog("INFO", "Restarting the selected audio stream at the new video position.", {
+            audioIndex: sourceTrack.audioIndex,
+            startSeconds: Number(Math.max(0, targetTime).toFixed(3)),
+        });
+
+        startExternalAudioAt(sourceTrack, targetTime, generation, shouldPlay)
+            .catch((error) => {
+                if (generation !== audioSelectionGenerationRef.current) return;
+                externalAudioActiveRef.current = false;
+                setExternalAudioActive(false);
+                video.muted = false;
+                appendLog("ERROR", "Could not restart the selected audio after seeking.", {
+                    message: error?.message || String(error),
+                });
+            })
+            .finally(() => {
+                if (generation === audioSelectionGenerationRef.current) {
+                    setAudioConversionLoading(false);
+                    setAudioConversionLabel("");
+                }
+            });
     };
 
     const selectTrack = (kind, value) => {
@@ -1569,27 +1647,24 @@ export default function ShakaMkvLab() {
         if (media === audioRef.current && mediaKind === "video" && externalAudioActiveRef.current) {
             const video = videoRef.current;
             if (video && video.paused) {
-                video.play().catch((error) => appendLog("WARN", "Could not start video with the external audio control.", error.message || String(error)));
+                video.play().catch((error) => appendLog("WARN", "Could not start video with the selected audio.", error.message || String(error)));
             }
         }
     };
 
     const onMediaPlaying = (event) => {
         const media = event.currentTarget;
-        if (media === audioRef.current && mediaKind === "video" && externalAudioActiveRef.current) {
-            setPlaying(true);
-            return;
+        if (media === audioRef.current) {
+            suppressAudioPauseRef.current = false;
+            if (mediaKind === "video" && externalAudioActiveRef.current) {
+                setPlaying(true);
+                return;
+            }
         }
 
         setPlaying(true);
-        if (media === videoRef.current && externalAudioActiveRef.current && audioRef.current) {
-            const audio = audioRef.current;
-            if (Number.isFinite(media.currentTime) && Math.abs(audio.currentTime - media.currentTime) > 0.25) {
-                audio.currentTime = Math.max(0, media.currentTime);
-            }
-            if (audio.paused) {
-                audio.play().catch((error) => appendLog("WARN", "External AAC audio did not start automatically.", error.message || String(error)));
-            }
+        if (media === videoRef.current && externalAudioActiveRef.current && audioRef.current?.paused) {
+            audioRef.current.play().catch((error) => appendLog("WARN", "External audio did not resume automatically.", error.message || String(error)));
         }
 
         appendLog("SUCCESS", "Media playback started.", {
@@ -1602,7 +1677,10 @@ export default function ShakaMkvLab() {
 
     const onMediaPause = (event) => {
         const media = event.currentTarget;
+        if (media === audioRef.current && suppressAudioPauseRef.current) return;
+
         if (media === videoRef.current && externalAudioActiveRef.current) {
+            suppressAudioPauseRef.current = true;
             audioRef.current?.pause();
         } else if (media === audioRef.current && mediaKind === "video" && externalAudioActiveRef.current) {
             if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
@@ -1613,26 +1691,25 @@ export default function ShakaMkvLab() {
     };
 
     const onMediaSeeking = (event) => {
-        if (!externalAudioActiveRef.current) return;
-        const media = event.currentTarget;
+        if (!externalAudioActiveRef.current || event.currentTarget !== videoRef.current) return;
         const video = videoRef.current;
-        const audio = audioRef.current;
-        if (!video || !audio || audio.readyState < 1) return;
-
-        if (media === video && Math.abs(audio.currentTime - video.currentTime) > 0.15) {
-            audio.currentTime = Math.max(0, video.currentTime);
-        } else if (media === audio && Math.abs(video.currentTime - audio.currentTime) > 0.15) {
-            video.currentTime = Math.max(0, audio.currentTime);
-        }
+        if (video) restartExternalAudioAt(Math.max(0, video.currentTime || 0));
     };
 
     const onMediaTimeUpdate = (event) => {
         if (!externalAudioActiveRef.current || event.currentTarget !== videoRef.current) return;
         const video = videoRef.current;
         const audio = audioRef.current;
-        if (!video || !audio || audio.readyState < 2 || audio.seeking || video.seeking) return;
-        if (Math.abs(audio.currentTime - video.currentTime) > 0.45) {
-            audio.currentTime = Math.max(0, video.currentTime);
+        if (!video || !audio || audio.readyState < 2 || audio.paused || video.seeking) return;
+
+        const expectedAudioTime = Math.max(
+            0,
+            video.currentTime - externalAudioStartTimeRef.current,
+        );
+        // Streaming audio cannot seek until its first response completes. Restart
+        // from the new video timestamp only when the independent audio clock drifts.
+        if (Math.abs(audio.currentTime - expectedAudioTime) > 1.5) {
+            restartExternalAudioAt(video.currentTime);
         }
     };
 
@@ -1658,12 +1735,18 @@ export default function ShakaMkvLab() {
 
     const onMediaError = (event) => {
         const mediaError = event.currentTarget?.error;
+        const isExternalAudio = event.currentTarget === audioRef.current && externalAudioActiveRef.current;
         const errorNames = {
             1: "MEDIA_ERR_ABORTED",
             2: "MEDIA_ERR_NETWORK",
             3: "MEDIA_ERR_DECODE",
             4: "MEDIA_ERR_SRC_NOT_SUPPORTED",
         };
+        if (isExternalAudio && mediaError?.code !== 1) {
+            externalAudioActiveRef.current = false;
+            setExternalAudioActive(false);
+            if (videoRef.current) videoRef.current.muted = false;
+        }
         appendLog("ERROR", "Browser media element reported an error.", {
             mediaKind,
             element: event.currentTarget === audioRef.current ? "audio" : "video",
@@ -1741,8 +1824,8 @@ export default function ShakaMkvLab() {
                 />
                 <audio
                     ref={audioRef}
-                    className={mediaKind === "audio" || externalAudioActive ? "w-full bg-black p-4" : "hidden"}
-                    controls
+                    className={mediaKind === "audio" ? "w-full bg-black p-4" : "hidden"}
+                    controls={mediaKind === "audio"}
                     preload="metadata"
                     onPlay={onMediaPlay}
                     onPlaying={onMediaPlaying}
@@ -1815,9 +1898,9 @@ export default function ShakaMkvLab() {
                         </label>
                     ))}
                 </div>
-                {audioConversionLoading && <p className="mt-3 text-xs text-amber-300">Preparing browser-compatible AAC audio for {audioConversionLabel}. The source video is not being re-encoded.</p>}
-                {externalAudioActive && <p className="mt-3 text-xs text-emerald-300">Using the AAC stereo compatibility track. Its playback, seeking and speed are synchronized with the video. The original MKV remains unchanged.</p>}
-                <p className="mt-3 text-xs leading-5 text-white/40">All audio streams found in the Matroska header are listed, including codecs the browser cannot decode directly. Unsupported tracks are converted to cached AAC stereo on selection; compatible tracks continue using the original stream.</p>
+                {audioConversionLoading && <p className="mt-3 text-xs text-amber-300">Starting the {audioConversionLabel} audio stream. It should begin as soon as the first Opus packets arrive; the video is not being re-encoded.</p>}
+                {externalAudioActive && <p className="mt-3 text-xs text-emerald-300">Playing the selected source audio as a separate Opus stream, synchronized with video playback and seeking. The original MKV remains unchanged.</p>}
+                <p className="mt-3 text-xs leading-5 text-white/40">All source audio tracks are listed. Browser-incompatible tracks are converted to Opus while they stream, rather than waiting for the entire MKV to finish converting.</p>
             </section>}
 
             <section className="rounded-xl border border-white/10 bg-[#111713] p-4">

@@ -218,17 +218,24 @@ function waitForMediaMetadata(element, timeoutMs = 60000) {
             element.removeEventListener("loadedmetadata", onLoaded);
             element.removeEventListener("canplay", onCanPlay);
             element.removeEventListener("error", onError);
+            element.removeEventListener("abort", onCancelled);
+            element.removeEventListener("emptied", onCancelled);
             resolve(ready);
         };
         const onLoaded = () => finish(true);
         const onCanPlay = () => finish(true);
         const onError = () => finish(false);
+        const onCancelled = () => {
+            // "emptied" is expected while load() installs a new URL. It means
+            // cancellation only after the src attribute has actually been removed.
+            if (!element.getAttribute("src")) finish(false);
+        };
         const timer = window.setTimeout(() => finish(false), timeoutMs);
-        // Attach before changing src or calling load(). "emptied" and "abort"
-        // are normal events during source replacement, not conversion failures.
         element.addEventListener("loadedmetadata", onLoaded, {once: true});
         element.addEventListener("canplay", onCanPlay, {once: true});
         element.addEventListener("error", onError, {once: true});
+        element.addEventListener("abort", onCancelled);
+        element.addEventListener("emptied", onCancelled);
     });
 }
 
@@ -859,6 +866,7 @@ export default function ShakaMkvLab() {
     const [sourceAudioTracks, setSourceAudioTracks] = useState([]);
     const [selectedSourceAudioIndex, setSelectedSourceAudioIndex] = useState("");
     const [externalAudioActive, setExternalAudioActive] = useState(false);
+    const [externalAudioPlaying, setExternalAudioPlaying] = useState(false);
     const [audioConversionLoading, setAudioConversionLoading] = useState(false);
     const [audioConversionLabel, setAudioConversionLabel] = useState("");
     const [selectedTracks, setSelectedTracks] = useState({audio: "", video: "", text: ""});
@@ -1132,6 +1140,7 @@ export default function ShakaMkvLab() {
         audioBufferReadyRef.current = false;
         clearExternalAudioSource();
         setExternalAudioActive(false);
+        setExternalAudioPlaying(false);
         externalAudioActiveRef.current = false;
         setAudioConversionLoading(false);
         setAudioConversionLabel("");
@@ -1412,6 +1421,7 @@ export default function ShakaMkvLab() {
         if (!audio) return;
         suppressAudioPauseRef.current = true;
         audioBufferReadyRef.current = false;
+        setExternalAudioPlaying(false);
         audio.pause();
         audio.removeAttribute("src");
         audio.load();
@@ -1432,9 +1442,11 @@ export default function ShakaMkvLab() {
         audioBufferReadyRef.current = false;
         audioRestartAtRef.current = Date.now();
         setExternalAudioActive(true);
+        setExternalAudioPlaying(false);
         video.muted = true;
         audio.volume = video.volume;
         audio.playbackRate = video.playbackRate;
+        audio.muted = true;
 
         if (shouldPlay) pauseVideoForAudioBuffer();
         clearExternalAudioSource();
@@ -1442,21 +1454,20 @@ export default function ShakaMkvLab() {
         const audioUrl = streamUrl + "/audio/" + sourceTrack.audioIndex
             + "?channels=2&start=" + encodeURIComponent(start.toFixed(3));
         const metadataPromise = waitForMediaMetadata(audio, 90000);
-        const bufferPromise = waitForMediaBuffer(audio, 2.0, 60000);
+        const bufferPromise = waitForMediaBuffer(audio, 5.0, 90000);
 
         audio.preload = "auto";
         audio.src = audioUrl;
         audio.load();
 
-        // Request playback while still inside the user's selection/play gesture.
-        let playRequest = Promise.resolve();
-        if (shouldPlay) {
-            playRequest = audio.play().catch((error) => {
-                appendLog("WARN", "Chrome deferred audio playback until the first Opus packets are available.", {
-                    error: error?.message || String(error),
-                });
+        // Start the selected stream silently from the user's selection gesture.
+        // Unlike the old handler, onPlaying no longer pauses this downloader while
+        // it is accumulating its startup buffer.
+        const silentPrimePromise = audio.play().catch((error) => {
+            appendLog("WARN", "Chrome deferred silent audio prefetch until Opus packets arrive.", {
+                error: error?.message || String(error),
             });
-        }
+        });
 
         const metadataReady = await metadataPromise;
         if (generation !== audioSelectionGenerationRef.current) return false;
@@ -1470,22 +1481,35 @@ export default function ShakaMkvLab() {
         const buffered = await bufferPromise;
         if (generation !== audioSelectionGenerationRef.current) return false;
         if (!buffered && audio.readyState < 3) {
-            throw new Error("The selected audio did not build enough buffer to start playback.");
+            throw new Error("The selected audio did not build enough forward buffer to start playback.");
         }
 
+        // The silent priming pass may have advanced its own clock while video was
+        // held. Rewind the audio element to its new stream origin before enabling
+        // sound, then start audio first and resume video against that clock.
+        audio.pause();
+        try {
+            audio.currentTime = 0;
+        } catch {
+            // The first buffered range may not yet expose a seekable duration.
+        }
+        audio.muted = false;
         audioBufferReadyRef.current = true;
+
         if (shouldPlay) {
-            if (audio.paused) {
-                await audio.play().catch((error) => {
-                    appendLog("WARN", "Audio is buffered, but Chrome has not resumed playback yet.", {
-                        error: error?.message || String(error),
-                    });
+            await audio.play().catch((error) => {
+                throw new Error("Chrome could not start the buffered Hindi audio: " + (error?.message || String(error)));
+            });
+            if (generation !== audioSelectionGenerationRef.current) return false;
+            if (video.paused) {
+                await video.play().catch((error) => {
+                    throw new Error("Chrome could not resume the video with Hindi audio: " + (error?.message || String(error)));
                 });
             }
-            await playRequest;
         }
 
-        appendLog("SUCCESS", "Selected source audio is buffered and ready.", {
+        await silentPrimePromise;
+        appendLog("SUCCESS", "Selected source audio has a forward buffer and is ready.", {
             language: sourceTrack.language,
             codecId: sourceTrack.codecId,
             audioIndex: sourceTrack.audioIndex,
@@ -1493,11 +1517,11 @@ export default function ShakaMkvLab() {
             outputCodec: "Opus",
             outputContainer: "WebM",
             outputChannels: 2,
+            requestedPrebufferSeconds: 5,
             bufferAheadSeconds: audio.buffered.length
                 ? Number(Math.max(0, audio.buffered.end(audio.buffered.length - 1) - audio.currentTime).toFixed(2))
                 : 0,
             playbackRequested: Boolean(shouldPlay),
-            playbackStarted: !audio.paused,
         });
         return true;
     };
@@ -1512,6 +1536,7 @@ export default function ShakaMkvLab() {
         clearExternalAudioSource();
         externalAudioActiveRef.current = false;
         setExternalAudioActive(false);
+        setExternalAudioPlaying(false);
         setAudioConversionLoading(false);
         setAudioConversionLabel("");
         if (video) video.muted = false;
@@ -1810,20 +1835,29 @@ export default function ShakaMkvLab() {
         if (media === audioRef.current && externalAudioActiveRef.current) {
             suppressAudioPauseRef.current = false;
             if (!audioBufferReadyRef.current) {
-                suppressAudioPauseRef.current = true;
-                audioRef.current.pause();
+                // It is intentionally muted during this phase. Let it keep reading
+                // and filling the browser buffer instead of pausing the download.
+                audioRef.current.muted = true;
                 return;
             }
             if (externalAudioShouldPlayRef.current && videoRef.current?.paused) {
                 videoRef.current.play().catch((error) => appendLog("WARN", "Could not resume video alongside the selected audio.", error.message || String(error)));
             }
-            setPlaying(true);
+            const synchronized = Boolean(videoRef.current && !videoRef.current.paused && !audioRef.current.paused);
+            setExternalAudioPlaying(synchronized);
+            setPlaying(synchronized);
             return;
         }
 
-        if (media === videoRef.current && externalAudioActiveRef.current && audioRef.current?.paused) {
-            if (!audioBufferReadyRef.current) pauseVideoForAudioBuffer();
-            audioRef.current.play().catch((error) => appendLog("WARN", "Selected audio did not resume automatically.", error.message || String(error)));
+        if (media === videoRef.current && externalAudioActiveRef.current) {
+            if (audioRef.current?.paused) {
+                if (!audioBufferReadyRef.current) pauseVideoForAudioBuffer();
+                audioRef.current.play().catch((error) => appendLog("WARN", "Selected audio did not resume automatically.", error.message || String(error)));
+                return;
+            }
+            const synchronized = Boolean(audioBufferReadyRef.current && audioRef.current && !audioRef.current.paused);
+            setExternalAudioPlaying(synchronized);
+            setPlaying(synchronized);
             return;
         }
 
@@ -1846,6 +1880,9 @@ export default function ShakaMkvLab() {
             }
 
             if (externalAudioActiveRef.current) {
+                setExternalAudioPlaying(false);
+                setAudioConversionLoading(false);
+                setAudioConversionLabel("");
                 externalAudioShouldPlayRef.current = false;
                 audioSelectionGenerationRef.current += 1;
                 clearExternalAudioSource();
@@ -1870,6 +1907,7 @@ export default function ShakaMkvLab() {
         if (!externalAudioActiveRef.current || event.currentTarget !== videoRef.current) return;
         const video = videoRef.current;
         externalAudioShouldPlayRef.current = externalAudioShouldPlayRef.current || !video.paused;
+        setExternalAudioPlaying(false);
         if (externalAudioShouldPlayRef.current) pauseVideoForAudioBuffer();
         audioSelectionGenerationRef.current += 1;
         clearExternalAudioSource();
@@ -1930,6 +1968,8 @@ export default function ShakaMkvLab() {
         });
 
         if (!externalAudioActiveRef.current) return;
+        setExternalAudioPlaying(false);
+        setAudioConversionLoading(true);
         const media = event.currentTarget;
         if (media === audioRef.current) {
             pauseVideoForAudioBuffer();
@@ -1955,6 +1995,7 @@ export default function ShakaMkvLab() {
             externalAudioActiveRef.current = false;
             audioBufferReadyRef.current = false;
             setExternalAudioActive(false);
+            setExternalAudioPlaying(false);
             setAudioConversionLoading(false);
             setAudioConversionLabel("");
             if (videoRef.current) {
@@ -2114,8 +2155,9 @@ export default function ShakaMkvLab() {
                         </label>
                     ))}
                 </div>
-                {audioConversionLoading && <p className="mt-3 text-xs text-amber-300">Buffering {audioConversionLabel} audio. The video waits for a short Opus prebuffer, then both clocks resume together.</p>}
-                {externalAudioActive && <p className="mt-3 text-xs text-emerald-300">Playing the selected source audio as a separate Opus stream, synchronized with video playback and seeking. The original MKV remains unchanged.</p>}
+                {audioConversionLoading && <p className="mt-3 text-xs text-amber-300">Buffering {audioConversionLabel || "selected"} audio. The video waits for a 5-second Opus prebuffer before both clocks resume.</p>}
+                {externalAudioActive && externalAudioPlaying && !audioConversionLoading && <p className="mt-3 text-xs text-emerald-300">Playing the selected source audio. Video and audio are synchronized; the original MKV remains unchanged.</p>}
+                {externalAudioActive && !externalAudioPlaying && !audioConversionLoading && <p className="mt-3 text-xs text-white/60">Hindi audio selected. Press Play to start it from the current video position.</p>}
                 <p className="mt-3 text-xs leading-5 text-white/40">All source audio tracks are listed. Browser-incompatible tracks are converted to Opus while they stream, rather than waiting for the entire MKV to finish converting.</p>
             </section>}
 

@@ -9,6 +9,7 @@ import ViewFile from "./pages/dashboard/components/ViewFile.jsx";
 import PublicFolder from "./pages/PublicFolder.jsx";
 import UploadTrayPage from "./pages/dashboard/components/UploadTrayPage.jsx";
 import ClipboardPage from "./pages/dashboard/components/ClipboardPage.jsx";
+import ShakaMkvLab from "./pages/ShakaMkvLab.jsx";
 import {AUTH_SESSION_END_EVENT, AUTH_SESSION_START_EVENT, getToken} from "./pages/dashboard/utils.js";
 import {ThemeProvider} from "./ThemeContext.jsx";
 
@@ -211,6 +212,7 @@ function PersistentRoutePages() {
             <Route path="/signup" element={hasStoredSession ? <Navigate to="/home" replace/> : <Auth initialMode="signup"/>}/>
             <Route path="/upload-tray" element={hasStoredSession ? <UploadTrayPage/> : <Navigate to="/" replace/>}/>
             <Route path="/clipboard" element={hasStoredSession ? <ClipboardPage/> : <Navigate to="/login" replace/>}/>
+            <Route path="/shaka-mkv-lab" element={hasStoredSession ? <ShakaMkvLab/> : <Navigate to="/login" replace/>}/>
             <Route path="/dashboard" element={<LegacyDashboardRedirect/>}/>
             <Route path="/upload" element={hasStoredSession ? <UploadPage/> : <Navigate to="/" replace/>}/>
             <Route path="/home/*" element={hasStoredSession ? null : <Navigate to="/" replace/>}/>

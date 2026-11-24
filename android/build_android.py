@@ -200,6 +200,7 @@ def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:
         ROOT / "core",
         ROOT / "android" / "app" / "src" / "main" / "python",
         ROOT / "android" / "app" / "src" / "main" / "java",
+        ROOT / "android" / "app" / "src" / "main" / "res",
         ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml",
         ROOT / "android" / "app" / "build.gradle.kts",
         ROOT / "android" / "build.gradle.kts",

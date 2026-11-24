@@ -78,6 +78,25 @@ function audioCodecString(name) {
     return codecs[String(name || "").toLowerCase()] || "";
 }
 
+function createManualStream(id, codecType) {
+    return {
+        id,
+        index: String(id - 1),
+        codec_type: codecType,
+        codec_name: "",
+        profile: "",
+        pix_fmt: "",
+        codec_tag_string: "",
+        width: "",
+        height: "",
+        avg_frame_rate: "",
+        bit_rate: "",
+        channels: "",
+        sample_rate: "",
+        language: "",
+    };
+}
+
 function describeTrack(track, index) {
     const resolution = track.width > 0 && track.height > 0 ? track.width + "×" + track.height : "";
     const channels = track.channelsCount ? track.channelsCount + " ch" : "";
@@ -123,8 +142,12 @@ export default function ShakaMkvLab() {
     const [selectedTracks, setSelectedTracks] = useState({audio: "", video: "", text: ""});
     const [inspection, setInspection] = useState(null);
     const [inspectionError, setInspectionError] = useState("");
+    const [manualFileName, setManualFileName] = useState("");
+    const [manualCues, setManualCues] = useState("unknown");
+    const [manualStreams, setManualStreams] = useState([createManualStream(1, "video")]);
+    const nextManualStreamId = useRef(2);
     const [capabilities, setCapabilities] = useState([]);
-    const [capabilityMessage, setCapabilityMessage] = useState("Load an ffprobe inspection JSON to query this file's codecs.");
+    const [capabilityMessage, setCapabilityMessage] = useState("Enter the file's stream codecs below to query this browser.");
     const [droppedFrames, setDroppedFrames] = useState(null);
     const [decodedFrames, setDecodedFrames] = useState(null);
     const [seekResult, setSeekResult] = useState("Not tested");
@@ -279,38 +302,69 @@ export default function ShakaMkvLab() {
             : "No supported audio/video codec strings could be mapped from this ffprobe report.");
     }, []);
 
-    const loadInspectionFile = async (file) => {
-        if (!file) return;
+    const updateManualStream = (id, field, value) => {
+        setManualStreams((current) => current.map((stream) => (
+            stream.id === id ? {...stream, [field]: value} : stream
+        )));
+    };
+
+    const addManualStream = (codecType) => {
+        const id = nextManualStreamId.current++;
+        setManualStreams((current) => [...current, createManualStream(id, codecType)]);
+    };
+
+    const removeManualStream = (id) => {
+        setManualStreams((current) => current.filter((stream) => stream.id !== id));
+    };
+
+    const applyManualInspection = async () => {
         try {
-            const parsed = JSON.parse(await file.text());
-            const report = parsed.ffprobe ? parsed : {ffprobe: parsed};
-            if (!Array.isArray(report.ffprobe.streams)) throw new Error("The JSON must contain an ffprobe streams array.");
-            // Never carry absolute local paths into the browser result or exported report.
-            const ffprobe = report.ffprobe;
-            const rawName = report.fileName || (ffprobe.format && ffprobe.format.filename) || file.name;
-            const safeName = String(rawName).replace(/\\/g, "/").split("/").pop() || file.name;
-            if (ffprobe.format && typeof ffprobe.format === "object") delete ffprobe.format.filename;
+            const streams = manualStreams
+                .filter((stream) => stream.codec_name.trim())
+                .map((stream, position) => {
+                    const result = {
+                        index: Number.isFinite(Number(stream.index)) ? Number(stream.index) : position,
+                        codec_type: stream.codec_type,
+                        codec_name: stream.codec_name.trim().toLowerCase(),
+                    };
+                    ["profile", "pix_fmt", "codec_tag_string", "avg_frame_rate"].forEach((field) => {
+                        if (stream[field].trim()) result[field] = stream[field].trim();
+                    });
+                    ["width", "height", "bit_rate", "channels", "sample_rate"].forEach((field) => {
+                        if (stream[field].trim() && Number.isFinite(Number(stream[field]))) {
+                            result[field] = Number(stream[field]);
+                        }
+                    });
+                    if (stream.language.trim()) result.tags = {language: stream.language.trim()};
+                    return result;
+                });
+
+            if (!streams.length) {
+                throw new Error("Enter at least one video, audio or subtitle codec before applying the file details.");
+            }
+
             const normalized = {
-                fileName: safeName,
-                fileSize: report.fileSize || null,
-                cuesPresent: typeof report.cuesPresent === "boolean" ? report.cuesPresent : null,
-                cuesEvidence: report.cuesEvidence || "",
-                cuesTool: report.cuesTool || "",
-                cuesError: report.cuesError || "",
-                ffprobeError: report.ffprobeError || "",
-                ffprobe,
+                fileName: manualFileName.trim() || "Manually described MKV",
+                fileSize: null,
+                cuesPresent: manualCues === "present" ? true : manualCues === "missing" ? false : null,
+                cuesEvidence: manualCues === "present"
+                    ? "Manually reported as present by the tester."
+                    : manualCues === "missing" ? "Manually reported as missing by the tester." : "",
+                cuesTool: "Manual browser entry",
+                cuesError: "",
+                ffprobeError: "",
+                ffprobe: {streams},
             };
+
             setInspection(normalized);
             setInspectionError("");
-            setPgsResult(normalized.ffprobe.streams.some((stream) => stream.codec_name === "hdmv_pgs_subtitle")
+            setPgsResult(streams.some((stream) => stream.codec_name === "hdmv_pgs_subtitle")
                 ? "Expected unsupported by documented MKV subtitle list"
                 : "Not present in this file");
-            if (!fileName.trim()) setFileName(normalized.fileName);
             await runCapabilities(normalized);
-        } catch (parseError) {
-            setInspection(null);
+        } catch (manualError) {
+            setInspectionError(manualError.message || String(manualError));
             setCapabilities([]);
-            setInspectionError(parseError.message || String(parseError));
         }
     };
 
@@ -588,24 +642,87 @@ export default function ShakaMkvLab() {
                     <p className="text-[11px] leading-5 text-white/40">Signed URLs are never included in exported reports or written to local storage.</p>
                 </div>
                 <div className="space-y-3">
-                    <h2 className="font-semibold">2. Attach ffprobe + Cues inspection JSON</h2>
-                    <p className="text-xs leading-5 text-white/55">Run scripts/internal/inspect-shaka-mkv.py on the original MKV files. It uses ffprobe for streams and mkvinfo for the Cues index.</p>
-                    <label className="flex min-h-28 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-white/15 bg-black/20 p-4 text-center text-sm text-white/65 hover:border-emerald-500/40">
-                        <span className="material-symbols-outlined mb-1 text-2xl">upload_file</span>
-                        Choose inspection JSON
-                        <input className="hidden" type="file" accept="application/json,.json" onChange={(event) => void loadInspectionFile(event.target.files && event.target.files[0])}/>
+                    <h2 className="font-semibold">2. Enter the file details manually</h2>
+                    <label className="block text-xs text-white/65">File name
+                        <input className={inputClass} value={manualFileName} onChange={(event) => setManualFileName(event.target.value)} placeholder="Movie name / sample label"/>
                     </label>
+                    <label className="block text-xs text-white/65">MKV Cues index
+                        <select className={inputClass} value={manualCues} onChange={(event) => setManualCues(event.target.value)}>
+                            <option value="unknown">Not checked</option>
+                            <option value="present">Present</option>
+                            <option value="missing">Missing</option>
+                        </select>
+                    </label>
+                    <div className="space-y-2">
+                        {manualStreams.map((stream, index) => (
+                            <div key={stream.id} className="rounded-lg border border-white/10 bg-black/20 p-3">
+                                <div className="mb-2 flex items-center justify-between gap-2">
+                                    <span className="text-xs font-semibold text-white">Stream {index + 1}</span>
+                                    <button type="button" className="text-[11px] text-red-300 hover:text-red-200" onClick={() => removeManualStream(stream.id)}>Remove</button>
+                                </div>
+                                <div className="grid grid-cols-2 gap-2">
+                                    <label className="text-[11px] text-white/55">Type
+                                        <select className={inputClass} value={stream.codec_type} onChange={(event) => updateManualStream(stream.id, "codec_type", event.target.value)}>
+                                            <option value="video">Video</option>
+                                            <option value="audio">Audio</option>
+                                            <option value="subtitle">Subtitle</option>
+                                        </select>
+                                    </label>
+                                    <label className="text-[11px] text-white/55">Stream index
+                                        <input className={inputClass} value={stream.index} onChange={(event) => updateManualStream(stream.id, "index", event.target.value)} placeholder="0"/>
+                                    </label>
+                                    <label className="col-span-2 text-[11px] text-white/55">Codec name
+                                        <input className={inputClass} value={stream.codec_name} onChange={(event) => updateManualStream(stream.id, "codec_name", event.target.value)} placeholder="hevc, ac3, aac, hdmv_pgs_subtitle…"/>
+                                    </label>
+                                    <label className="text-[11px] text-white/55">Profile
+                                        <input className={inputClass} value={stream.profile} onChange={(event) => updateManualStream(stream.id, "profile", event.target.value)} placeholder="Main 10"/>
+                                    </label>
+                                    <label className="text-[11px] text-white/55">Pixel format
+                                        <input className={inputClass} value={stream.pix_fmt} onChange={(event) => updateManualStream(stream.id, "pix_fmt", event.target.value)} placeholder="yuv420p10le"/>
+                                    </label>
+                                    <label className="text-[11px] text-white/55">Codec tag (video)
+                                        <input className={inputClass} value={stream.codec_tag_string} onChange={(event) => updateManualStream(stream.id, "codec_tag_string", event.target.value)} placeholder="hvc1 / hev1"/>
+                                    </label>
+                                    <label className="text-[11px] text-white/55">Language
+                                        <input className={inputClass} value={stream.language} onChange={(event) => updateManualStream(stream.id, "language", event.target.value)} placeholder="eng / hin"/>
+                                    </label>
+                                    <label className="text-[11px] text-white/55">Width
+                                        <input className={inputClass} value={stream.width} onChange={(event) => updateManualStream(stream.id, "width", event.target.value)} placeholder="1920"/>
+                                    </label>
+                                    <label className="text-[11px] text-white/55">Height
+                                        <input className={inputClass} value={stream.height} onChange={(event) => updateManualStream(stream.id, "height", event.target.value)} placeholder="1080"/>
+                                    </label>
+                                    <label className="text-[11px] text-white/55">Frame rate
+                                        <input className={inputClass} value={stream.avg_frame_rate} onChange={(event) => updateManualStream(stream.id, "avg_frame_rate", event.target.value)} placeholder="60/1"/>
+                                    </label>
+                                    <label className="text-[11px] text-white/55">Bitrate (bps)
+                                        <input className={inputClass} value={stream.bit_rate} onChange={(event) => updateManualStream(stream.id, "bit_rate", event.target.value)} placeholder="12000000"/>
+                                    </label>
+                                    <label className="text-[11px] text-white/55">Channels (audio)
+                                        <input className={inputClass} value={stream.channels} onChange={(event) => updateManualStream(stream.id, "channels", event.target.value)} placeholder="6"/>
+                                    </label>
+                                    <label className="text-[11px] text-white/55">Sample rate (audio)
+                                        <input className={inputClass} value={stream.sample_rate} onChange={(event) => updateManualStream(stream.id, "sample_rate", event.target.value)} placeholder="48000"/>
+                                    </label>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                        <button type="button" className={buttonClass} onClick={() => addManualStream("video")}>+ Video track</button>
+                        <button type="button" className={buttonClass} onClick={() => addManualStream("audio")}>+ Audio track</button>
+                        <button type="button" className={buttonClass} onClick={() => addManualStream("subtitle")}>+ Subtitle track</button>
+                    </div>
+                    <button type="button" className={primaryButtonClass} onClick={() => void applyManualInspection()}>Apply details and query codecs</button>
+                    <p className="text-[11px] leading-5 text-white/40">Enter values from the file's media information. Add one row for every video, audio and subtitle track. Cues status is a manual observation, not independently verified by the browser.</p>
                     {inspection && <div className="rounded-lg border border-white/10 bg-black/20 p-3 text-xs">
                         <div className="font-medium text-white">{inspection.fileName}</div>
                         <div className="mt-2 flex flex-wrap gap-2">
-                            <Pill value={inspection.cuesPresent === true ? "Cues present" : inspection.cuesPresent === false ? "Cues missing" : "Cues not checked"}/>
+                            <Pill value={inspection.cuesPresent === true ? "Cues reported present" : inspection.cuesPresent === false ? "Cues reported missing" : "Cues not checked"}/>
                             <Pill value={streams.filter((stream) => stream.codec_type === "audio").length + " audio"}/>
                             <Pill value={streams.filter((stream) => stream.codec_type === "video").length + " video"}/>
                             <Pill value={streams.filter((stream) => stream.codec_type === "subtitle").length + " subtitle"}/>
                         </div>
-                        {inspection.cuesEvidence && <p className="mt-2 break-words text-white/45">Cues evidence: {inspection.cuesEvidence}</p>}
-                        {inspection.cuesError && <p className="mt-2 text-amber-200">mkvinfo: {inspection.cuesError}</p>}
-                        {inspection.ffprobeError && <p className="mt-2 text-red-300">ffprobe: {inspection.ffprobeError}</p>}
                     </div>}
                     {inspectionError && <p className="text-xs text-red-300">{inspectionError}</p>}
                 </div>

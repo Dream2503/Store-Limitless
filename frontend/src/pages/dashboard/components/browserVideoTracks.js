@@ -263,7 +263,7 @@ function parseMatroskaAudioTrackHeader(bytes) {
 async function inspectMatroskaSourceTracks(shaka, streamUrl) {
     const parser = shaka?.mkv?.MatroskaIndexParser;
     const mediaSource = window.ManagedMediaSource || window.MediaSource;
-    const maxHeaderBytes = 1024 * 1024;
+    const maxHeaderBytes = 4 * 1024 * 1024;
 
     for (let requestedBytes = 65536; requestedBytes <= maxHeaderBytes; requestedBytes *= 2) {
         try {

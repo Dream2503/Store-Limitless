@@ -838,7 +838,7 @@ fenced code blocks, lists, blockquotes, horizontal rules, and HTTP (S) links; it
 Video playback uses the original file's raw HTTP byte-range stream. StoreLimitless does not dynamically transcode media or extract separate audio and
 subtitle tracks on the server. The custom player provides playback speeds from 0.25x through 2x, progress seeking, volume/mute, fullscreen, and keyboard
 shortcuts; Left/Right Arrow keys seek backward/forward by 5 seconds while viewing video and do not switch files, while those keys continue to navigate
-between files in non-video previews. A double-click toggles fullscreen, and on touch devices a double-tap in the left/right zones seeks backward/forward by 10 seconds while a
+between files in non-video previews. Browser video streaming uses bounded network retries and stall detection; if playback makes no progress for 45 seconds, the player shows a recovery action instead of leaving the buffering spinner running indefinitely. MKV retries resume from the current playhead position. A double-click toggles fullscreen, and on touch devices a double-tap in the left/right zones seeks backward/forward by 10 seconds while a
 tap in the center toggles playback. Default browser subtitle cues are positioned above the progress bar, and the Android caption overlay is raised to keep text clear of the controls. Use the **Copy stream URL** action to copy the signed `/public/stream/{token}` URL, then open it in VLC. Browser
 preview depends on the browser's supported codecs; VLC can handle formats the browser cannot.
 

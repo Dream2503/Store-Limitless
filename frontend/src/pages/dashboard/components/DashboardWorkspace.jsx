@@ -372,13 +372,13 @@ export default function DashboardWorkspace(props) {
                                     key={file.id}
                                     data-selection-id={itemKey}
                                     draggable={false}
+                                    className="select-none"
                                     onMouseDown={(event) => beginMoveDrag(event, selectionItem)}
                                     onTouchStart={(event) => handleTouchItemStart(event, selectionItem)}
                                     onDragStart={(event) => {
                                         event.preventDefault();
                                         event.stopPropagation();
                                     }}
-                                    onSelectStart={(event) => event.preventDefault()}
                                     onClick={(event) => handleSelectItem(selectionItem, event)}
                                     onContextMenu={(event) => handleItemContextMenu(event, selectionItem)}
                                     onDoubleClick={(event) => {

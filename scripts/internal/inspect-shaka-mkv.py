@@ -81,16 +81,17 @@ def inspect_cues(path: Path, executable: str) -> tuple[bool | None, str, str, in
         process.wait()
         raise
 
-    if exit_code != 0:
-        return None, "\n".join(evidence), "mkvinfo exited with code " + str(exit_code), exit_code
+    if exit_code not in (0, 1):
+        return None, "\n".join(evidence), "mkvinfo failed with exit code " + str(exit_code), exit_code
 
-    # mkvinfo --all parses the complete EBML element tree. A Cues element (or
-    # its CuePoint children) in that output is direct evidence of a seek index.
+    # mkvinfo exit code 1 means it completed with warnings; the scan still
+    # completed, so retain any Cues evidence while surfacing the warning.
     cues_lines = [
         line for line in evidence
         if re.search(r"\bCues\b|\bCue point\b|\bCue track positions?\b", line, re.IGNORECASE)
     ]
-    return bool(cues_lines), "\n".join(cues_lines), "", exit_code
+    warning = "mkvinfo completed with warnings (exit code 1)." if exit_code == 1 else ""
+    return bool(cues_lines), "\n".join(cues_lines), warning, exit_code
 
 
 def safe_report_name(path: Path) -> str:

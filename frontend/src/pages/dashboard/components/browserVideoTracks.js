@@ -1,5 +1,6 @@
 const SHAKA_VERSION = "5.3.6";
 const SHAKA_URL = "https://cdn.jsdelivr.net/npm/shaka-player@" + SHAKA_VERSION + "/dist/shaka-player.experimental.js";
+const MATROSKA_VIDEO_MIME_TYPE = "video/x-matroska";
 
 let shakaLoadPromise = null;
 
@@ -548,9 +549,11 @@ export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChan
     const handleVideoPlaying = () => { streamingRecoveryAttempts = 0; };
     const loadWithTimeout = async (startTime) => {
         let timeoutId = null;
-        const loadPromise = startTime === undefined
-            ? player.load(streamUrl)
-            : player.load(streamUrl, startTime);
+        // Private stream URLs contain an opaque token rather than an .mkv
+        // filename. Supply the known Matroska MIME type explicitly so Shaka
+        // selects its Matroska parser without issuing a HEAD request to guess
+        // the type. Some Colab/Quick Tunnel backends still answer HEAD with 405.
+        const loadPromise = player.load(streamUrl, startTime, MATROSKA_VIDEO_MIME_TYPE);
         const timeoutPromise = new Promise((_, reject) => {
             timeoutId = window.setTimeout(() => {
                 reject(new Error("The MKV player did not finish loading within 90 seconds."));

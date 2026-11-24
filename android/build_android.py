@@ -9,6 +9,7 @@ Generated Android build files are kept in the repository-level build directory.
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 import shutil
@@ -28,6 +29,7 @@ GENERATED_RUNTIME_ASSETS = GENERATED_ASSETS / "runtime"
 GENERATED_CONFIG = GENERATED_RUNTIME_ASSETS / "mobile-env.json"
 CA_CERT_SOURCE = ANDROID_DIR / "app" / "src" / "main" / "res" / "raw" / "prod_ca_2021.crt"
 GENERATED_CA_CERT = GENERATED_RUNTIME_ASSETS / "postgres-ca.crt"
+GENERATED_BUILD_INFO = GENERATED_RUNTIME_ASSETS / "build-info.json"
 APK_OUTPUT_DIR = ROOT / "releases" / "android"
 APK_OUTPUT = APK_OUTPUT_DIR / "StoreLimitless.apk"
 
@@ -164,6 +166,62 @@ def resolve_android_version() -> tuple[int, str]:
     return version_code, version_name
 
 
+def fingerprint_sources(paths: list[Path]) -> str:
+    """Hash source files deterministically, including their relative paths."""
+    digest = hashlib.sha256()
+    files: list[Path] = []
+    for path in paths:
+        if path.is_file():
+            files.append(path)
+        elif path.is_dir():
+            files.extend(
+                item for item in path.rglob("*")
+                if item.is_file() and "__pycache__" not in item.parts and item.suffix in {".py", ".js", ".jsx", ".ts", ".tsx", ".css", ".json", ".html"}
+            )
+    for file_path in sorted(set(files), key=lambda item: item.relative_to(ROOT).as_posix()):
+        relative = file_path.relative_to(ROOT).as_posix().encode("utf-8")
+        contents = file_path.read_bytes()
+        digest.update(len(relative).to_bytes(4, "big"))
+        digest.update(relative)
+        digest.update(len(contents).to_bytes(8, "big"))
+        digest.update(contents)
+    return digest.hexdigest()
+
+
+def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:
+    """Write immutable runtime identities into the APK before Gradle packages it."""
+    backend_fingerprint = fingerprint_sources([
+        ROOT / "backend",
+        ROOT / "core",
+        ROOT / "android" / "app" / "src" / "main" / "python",
+        ROOT / "requirements-mobile.txt",
+    ])
+    frontend_fingerprint = fingerprint_sources([
+        ROOT / "frontend" / "src",
+        ROOT / "frontend" / "public",
+        ROOT / "frontend" / "package.json",
+        ROOT / "frontend" / "package-lock.json",
+        ROOT / "frontend" / "index.html",
+        ROOT / "frontend" / "vite.config.js",
+    ])
+    info = {
+        "schema": 1,
+        "versionCode": version_code,
+        "versionName": version_name,
+        "backendFingerprint": backend_fingerprint,
+        "frontendFingerprint": frontend_fingerprint,
+    }
+    GENERATED_BUILD_INFO.write_text(
+        json.dumps(info, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    try:
+        GENERATED_BUILD_INFO.chmod(0o600)
+    except OSError:
+        pass
+    return info
+
+
 def main() -> int:
     if sys.version_info < (3, 10):
         raise SystemExit("Python 3.10 or newer is required.")
@@ -203,7 +261,10 @@ def main() -> int:
     print("==> Read Android configuration from core/utils/env.py")
     print("==> Bundling keys: " + ", ".join(sorted(config.keys())))
     version_code, version_name = resolve_android_version()
+    build_info = write_build_info(version_code, version_name)
     print(f"==> Android version: {version_name} (versionCode {version_code})")
+    print(f"==> Backend fingerprint: {build_info['backendFingerprint']}")
+    print(f"==> Frontend fingerprint: {build_info['frontendFingerprint']}")
     print("==> Building the installable Android release APK")
 
     subprocess.run(
@@ -237,6 +298,14 @@ def main() -> int:
                 "The APK is missing assets/runtime/mobile-env.json. Check the generated "
                 "asset source directory in android/app/build.gradle.kts."
             )
+        build_info_asset = "assets/runtime/build-info.json"
+        if build_info_asset not in names:
+            raise SystemExit(
+                f"The APK is missing {build_info_asset}; runtime update verification cannot be trusted."
+            )
+        packaged_build_info = json.loads(archive.read(build_info_asset))
+        if packaged_build_info != build_info:
+            raise SystemExit("The APK runtime build identity does not match the source fingerprints.")
         certificate_asset = "assets/runtime/postgres-ca.crt"
         if certificate_asset not in names:
             raise SystemExit(

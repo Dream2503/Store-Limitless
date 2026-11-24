@@ -231,11 +231,14 @@ async def get_file_tree(
         file_records.append(record)
 
     storage_used_bytes: int = sum(max(0, int(file.size or 0)) for file in all_files)
-    return JSONResponse({
-        "directories": directory_records,
-        "files": file_records,
-        "storage_used_bytes": storage_used_bytes,
-    })
+    return JSONResponse(
+        {
+            "directories": directory_records,
+            "files": file_records,
+            "storage_used_bytes": storage_used_bytes,
+        },
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 def _clean_name(name: str, entity: str) -> str:

@@ -517,7 +517,7 @@ export default function ClipboardPage() {
                     <p className="clipboard-eyebrow mb-2">PERSONAL WORKSPACE</p>
                     <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">Your clipboard</h2>
                     <p className="clipboard-muted mt-2 max-w-xl text-sm leading-6">
-                        Save text and screenshots here, then pick them up from another device using the same account.
+                        Save text or any file under 10 MB here, then pick it up from another device using the same account.
                     </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

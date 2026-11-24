@@ -191,7 +191,21 @@ internal class NativeMedia3Controller(
                         // PGS and VobSub are bitmap subtitle formats. The React
                         // caption overlay only accepts text, so render bitmap cues
                         // natively over the TextureView using Media3's SubtitleView.
-                        val bitmapCues = cueGroup.cues.filter { it.bitmap != null }
+                        val bitmapCues = cueGroup.cues
+                            .filter { it.bitmap != null }
+                            .map { cue ->
+                                // PGS/VobSub subtitles are raster images, so
+                                // text-size settings cannot enlarge them. Scale
+                                // their declared width and height by the same 3x.
+                                cue.buildUpon().apply {
+                                    if (cue.bitmapHeight > 0f) {
+                                        setBitmapHeight((cue.bitmapHeight * 3f).coerceAtMost(1f))
+                                    }
+                                    if (cue.size > 0f) {
+                                        setSize((cue.size * 3f).coerceAtMost(1f))
+                                    }
+                                }.build()
+                            }
                         subtitleView?.setCues(bitmapCues)
                         if (bitmapCues.isNotEmpty()) {
                             Log.d(TAG, "Rendering ${bitmapCues.size} bitmap subtitle cue(s)")

@@ -379,10 +379,13 @@ function parseMatroskaTrackEntry(bytes, entry) {
         default: track.codecString = ""; break;
     }
 
-    const container = track.codecId === "A_VORBIS" ? "webm" : "mp4";
-    track.mimeType = "audio/" + container + (track.codecString
-        ? '; codecs="' + track.codecString + '"'
-        : "");
+    const usesWebmContainer = ["A_OPUS", "A_VORBIS"].includes(track.codecId);
+    const usesRawMpegAudio = track.codecId === "A_MPEG/L3";
+    track.mimeType = usesRawMpegAudio
+        ? "audio/mpeg"
+        : "audio/" + (usesWebmContainer ? "webm" : "mp4") + (track.codecString
+            ? '; codecs="' + track.codecString + '"'
+            : "");
 
     return track;
 }

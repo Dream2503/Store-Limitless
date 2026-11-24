@@ -483,20 +483,310 @@ def _audio_transcode_cache_path(file: File, audio_index: int, channels: int) -> 
     return TRANSFER_PATH / "media-audio-cache" / f"{cache_key}.webm"
 
 
+async def _start_private_ffmpeg_input_server(
+        file: File,
+) -> tuple[asyncio.AbstractServer, str]:
+    """Expose one file to FFmpeg on loopback with true HTTP byte-range seeking."""
+
+    secret_path = uuid4().hex
+
+    async def handle_client(
+            reader: asyncio.StreamReader,
+            writer: asyncio.StreamWriter,
+    ) -> None:
+        try:
+            request_line = await asyncio.wait_for(reader.readline(), timeout=15)
+            if not request_line:
+                return
+
+            try:
+                method, target, _ = request_line.decode("latin-1").strip().split(" ", 2)
+            except ValueError:
+                writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+                return
+
+            headers: dict[str, str] = {}
+            while True:
+                header_line = await asyncio.wait_for(reader.readline(), timeout=15)
+                if header_line in (b"\r\n", b"\n", b""):
+                    break
+                name, separator, value = header_line.decode("latin-1").partition(":")
+                if separator:
+                    headers[name.strip().lower()] = value.strip()
+
+            if target.split("?", 1)[0] != "/" + secret_path:
+                writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+                return
+
+            if method not in {"GET", "HEAD"}:
+                writer.write(
+                    b"HTTP/1.1 405 Method Not Allowed\r\n"
+                    b"Allow: GET, HEAD\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                await writer.drain()
+                return
+
+            range_header = headers.get("range")
+            try:
+                source_stream = await Stream.prepare(file, range_header)
+            except ValueError:
+                writer.write(
+                    f"HTTP/1.1 416 Range Not Satisfiable\r\n"
+                    f"Content-Range: bytes */{file.size}\r\n"
+                    f"Accept-Ranges: bytes\r\n"
+                    f"Content-Length: 0\r\n"
+                    f"Connection: close\r\n\r\n".encode("ascii")
+                )
+                await writer.drain()
+                return
+
+            byte_range = source_stream.byte_range
+            content_length = byte_range.end - byte_range.start + 1
+            partial = range_header is not None
+            status = 206 if partial else 200
+            status_text = "Partial Content" if partial else "OK"
+
+            response_headers = [
+                f"HTTP/1.1 {status} {status_text}",
+                f"Content-Type: {get_file_mime_type(file.name)}",
+                f"Content-Length: {content_length}",
+                "Accept-Ranges: bytes",
+                "Cache-Control: no-store",
+                "Connection: close",
+            ]
+            if partial:
+                response_headers.append(
+                    f"Content-Range: bytes {byte_range.start}-{byte_range.end}/{file.size}"
+                )
+
+            writer.write(("\r\n".join(response_headers) + "\r\n\r\n").encode("latin-1"))
+            await writer.drain()
+
+            if method == "HEAD":
+                return
+
+            async for source_chunk in source_stream.stream():
+                writer.write(source_chunk)
+                await writer.drain()
+
+        except (asyncio.CancelledError, ConnectionError, BrokenPipeError, asyncio.TimeoutError):
+            # FFmpeg closes an HTTP request when it seeks to another Matroska
+            # cluster. That is normal byte-range seeking, not a playback failure.
+            return
+        except Exception as error:
+            write_log(
+                "WARNING",
+                Database,
+                "MEDIA AUDIO INPUT",
+                file.username,
+                f"Internal range request failed file_id={file.id} "
+                f"error={type(error).__name__}: {sanitize_sensitive_urls(str(error))[:350]}",
+            )
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except (ConnectionError, BrokenPipeError):
+                pass
+
+    server = await asyncio.start_server(
+        handle_client,
+        host="127.0.0.1",
+        port=0,
+        limit=64 * 1024,
+        backlog=16,
+    )
+    socket = server.sockets[0]
+    port = int(socket.getsockname()[1])
+    return server, f"http://127.0.0.1:{port}/{secret_path}"
+
+
+async def _stream_transcoded_audio_process(
+        file: File,
+        audio_index: int,
+        start_seconds: float,
+        *,
+        cache_path: Path | None,
+) -> AsyncGenerator[bytes]:
+    """Seek to one Matroska timestamp and progressively encode only its audio."""
+
+    ffmpeg_path = await asyncio.to_thread(get_ffmpeg_path)
+    server, input_url = await _start_private_ffmpeg_input_server(file)
+    temporary_path = (
+        cache_path.with_name(f"{cache_path.stem}.{uuid4().hex}.tmp.webm")
+        if cache_path is not None else None
+    )
+    cache_handle = None
+
+    command = [
+        str(ffmpeg_path),
+        "-hide_banner",
+        "-loglevel", "error",
+        "-nostdin",
+        "-ss", f"{max(0.0, start_seconds):.3f}",
+        "-seekable", "1",
+        "-rw_timeout", "60000000",
+        "-i", input_url,
+        "-map", f"0:a:{audio_index}",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-af", "aresample=48000,asetpts=PTS-STARTPTS",
+        "-c:a", "libopus",
+        "-application", "audio",
+        "-frame_duration", "20",
+        "-b:a", "160k",
+        "-vbr", "on",
+        "-ac", "2",
+        "-ar", "48000",
+        "-flush_packets", "1",
+        "-f", "webm",
+        "-live", "1",
+        "-cluster_time_limit", "500",
+        "-cluster_size_limit", "524288",
+        "pipe:1",
+    ]
+
+    process: asyncio.subprocess.Process | None = None
+    stderr_task: asyncio.Task[bytes] | None = None
+    output_bytes = 0
+    first_output_logged = False
+
+    try:
+        if temporary_path is not None:
+            cache_handle = await asyncio.to_thread(temporary_path.open, "wb")
+
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        if process.stdout is None or process.stderr is None:
+            raise RuntimeError("FFmpeg did not create its output pipes.")
+
+        stderr_task = asyncio.create_task(process.stderr.read())
+
+        # Emit short live WebM clusters while FFmpeg fetches only the indexed
+        # source ranges needed for the selected timestamp and following audio.
+        while True:
+            output_chunk = await process.stdout.read(32 * 1024)
+            if not output_chunk:
+                break
+
+            if not first_output_logged:
+                first_output_logged = True
+                write_log(
+                    "INFO",
+                    Database,
+                    "MEDIA AUDIO TRANSCODE",
+                    file.username,
+                    f"First browser-playable Opus packet ready file_id={file.id} "
+                    f"audio_index={audio_index} start_seconds={start_seconds:.3f}",
+                )
+
+            output_bytes += len(output_chunk)
+            if cache_handle is not None:
+                cache_handle.write(output_chunk)
+            yield output_chunk
+
+        return_code = await process.wait()
+        stderr = await stderr_task
+
+        if return_code != 0 or output_bytes == 0:
+            detail = sanitize_sensitive_urls(
+                stderr.decode("utf-8", "replace")
+            ).strip()[:600]
+            if not detail:
+                detail = f"exit_code={return_code}, output_bytes={output_bytes}"
+            write_log(
+                "ERROR",
+                Database,
+                "MEDIA AUDIO TRANSCODE",
+                file.username,
+                f"Audio stream failed file_id={file.id} audio_index={audio_index} "
+                f"start_seconds={start_seconds:.3f} exit_code={return_code} detail={detail!r}",
+            )
+            raise RuntimeError(
+                "FFmpeg could not finish the selected audio stream. "
+                "Check the server log for the FFmpeg diagnostic."
+            )
+
+        if cache_handle is not None and temporary_path is not None and cache_path is not None:
+            cache_handle.flush()
+            cache_handle.close()
+            cache_handle = None
+            await asyncio.to_thread(temporary_path.replace, cache_path)
+            write_log(
+                "INFO",
+                Database,
+                "MEDIA AUDIO TRANSCODE",
+                file.username,
+                f"Cached complete browser-compatible audio file_id={file.id} "
+                f"audio_index={audio_index} channels=2 size={cache_path.stat().st_size}",
+            )
+
+    except asyncio.CancelledError:
+        raise
+
+    except Exception as error:
+        write_log(
+            "ERROR",
+            Database,
+            "MEDIA AUDIO TRANSCODE",
+            file.username,
+            f"Audio stream aborted file_id={file.id} audio_index={audio_index} "
+            f"start_seconds={start_seconds:.3f} "
+            f"error={type(error).__name__}: {sanitize_sensitive_urls(str(error))[:500]}",
+        )
+        raise
+
+    finally:
+        if cache_handle is not None:
+            await asyncio.to_thread(cache_handle.close)
+
+        if process is not None and process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            await process.wait()
+
+        if stderr_task is not None and not stderr_task.done():
+            stderr_task.cancel()
+            await asyncio.gather(stderr_task, return_exceptions=True)
+
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+        server.close()
+        await server.wait_closed()
+
+
 async def _stream_transcoded_audio(
         file: File,
         audio_index: int,
         channels: int,
         start_seconds: float,
 ) -> AsyncGenerator[bytes]:
-    """Pipe selected source audio through FFmpeg and stream Opus/WebM as it is encoded."""
+    """Stream selected audio with indexed source seeking and a short browser buffer."""
 
     cache_path = _audio_transcode_cache_path(file, audio_index, channels)
-    lock = _AUDIO_TRANSCODE_LOCKS.setdefault(str(cache_path), asyncio.Lock())
+    if start_seconds > 0.05:
+        async for output_chunk in _stream_transcoded_audio_process(
+            file,
+            audio_index,
+            start_seconds,
+            cache_path=None,
+        ):
+            yield output_chunk
+        return
 
+    lock = _AUDIO_TRANSCODE_LOCKS.setdefault(str(cache_path), asyncio.Lock())
     async with lock:
-        cache_complete_file = start_seconds <= 0.05
-        if cache_complete_file and cache_path.is_file() and cache_path.stat().st_size > 0:
+        if cache_path.is_file() and cache_path.stat().st_size > 0:
             handle = await asyncio.to_thread(cache_path.open, "rb")
             try:
                 while chunk := await asyncio.to_thread(handle.read, 64 * 1024):
@@ -505,208 +795,13 @@ async def _stream_transcoded_audio(
                 await asyncio.to_thread(handle.close)
             return
 
-        await asyncio.to_thread(cache_path.parent.mkdir, parents=True, exist_ok=True)
-        temporary_path = cache_path.with_name(
-            f"{cache_path.stem}.{uuid4().hex}.tmp.webm"
-        )
-
-        try:
-            ffmpeg_path = await asyncio.to_thread(get_ffmpeg_path)
-        except Exception as error:
-            write_log(
-                "ERROR",
-                Database,
-                "MEDIA AUDIO TRANSCODE",
-                file.username,
-                f"FFmpeg is unavailable for file_id={file.id} audio_index={audio_index}: "
-                f"{sanitize_sensitive_urls(str(error))[:400]}",
-            )
-            raise RuntimeError(
-                "FFmpeg is required to convert this audio track for browser playback."
-            ) from error
-
-        write_log(
-            "INFO",
-            Database,
-            "MEDIA AUDIO TRANSCODE",
-            file.username,
-            f"Starting progressive Opus/WebM stream file_id={file.id} "
-            f"audio_index={audio_index} start_seconds={start_seconds:.3f}",
-        )
-
-        command = [
-            str(ffmpeg_path),
-            "-hide_banner",
-            "-loglevel", "error",
-            "-nostdin",
-            "-i", "pipe:0",
-            "-ss", f"{max(0.0, start_seconds):.3f}",
-            "-map", f"0:a:{audio_index}",
-            "-vn",
-            "-sn",
-            "-dn",
-            "-c:a", "libopus",
-            "-application", "audio",
-            "-frame_duration", "20",
-            "-b:a", "160k",
-            "-vbr", "on",
-            "-ac", "2",
-            "-ar", "48000",
-            "-flush_packets", "1",
-            "-f", "webm",
-            "pipe:1",
-        ]
-
-        stream = await Stream.prepare(file)
-        process: asyncio.subprocess.Process | None = None
-        input_task: asyncio.Task[bool] | None = None
-        stderr_task: asyncio.Task[bytes] | None = None
-        cache_handle = None
-        output_bytes = 0
-        first_output_logged = False
-        input_complete = False
-
-        async def pump_source() -> bool:
-            """Feed the Discord-backed source into FFmpeg without buffering the whole file."""
-
-            if process is None or process.stdin is None:
-                raise RuntimeError("FFmpeg input pipe was not created.")
-
-            source_complete = True
-            source_iterator = stream.stream()
-            try:
-                async for source_chunk in source_iterator:
-                    try:
-                        process.stdin.write(source_chunk)
-                        await process.stdin.drain()
-                    except (BrokenPipeError, ConnectionResetError):
-                        source_complete = False
-                        break
-            finally:
-                await source_iterator.aclose()
-                process.stdin.close()
-                try:
-                    await process.stdin.wait_closed()
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-
-            return source_complete
-
-        try:
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            if process.stdout is None or process.stderr is None:
-                raise RuntimeError("FFmpeg did not create its output pipes.")
-
-            stderr_task = asyncio.create_task(process.stderr.read())
-            input_task = asyncio.create_task(pump_source())
-
-            if cache_complete_file:
-                cache_handle = await asyncio.to_thread(temporary_path.open, "wb")
-
-            # This loop yields each Opus/WebM fragment as soon as FFmpeg creates
-            # it. It does not wait for the multi-gigabyte MKV input to finish.
-            while True:
-                output_chunk = await process.stdout.read(64 * 1024)
-                if not output_chunk:
-                    break
-
-                if not first_output_logged:
-                    first_output_logged = True
-                    write_log(
-                        "INFO",
-                        Database,
-                        "MEDIA AUDIO TRANSCODE",
-                        file.username,
-                        f"First browser-playable audio bytes ready file_id={file.id} "
-                        f"audio_index={audio_index} start_seconds={start_seconds:.3f}",
-                    )
-
-                output_bytes += len(output_chunk)
-                if cache_handle is not None:
-                    cache_handle.write(output_chunk)
-                yield output_chunk
-
-            input_complete = await input_task
-            return_code = await process.wait()
-            stderr = await stderr_task
-
-            if return_code != 0 or not input_complete or output_bytes == 0:
-                detail = sanitize_sensitive_urls(
-                    stderr.decode("utf-8", "replace")
-                ).strip()[:600]
-                if not detail:
-                    detail = (
-                        f"exit_code={return_code}, source_complete={input_complete}, "
-                        f"output_bytes={output_bytes}"
-                    )
-                write_log(
-                    "ERROR",
-                    Database,
-                    "MEDIA AUDIO TRANSCODE",
-                    file.username,
-                    f"Audio stream failed file_id={file.id} audio_index={audio_index} "
-                    f"start_seconds={start_seconds:.3f} detail={detail!r}",
-                )
-                raise RuntimeError(
-                    "FFmpeg could not finish the selected audio stream. "
-                    "Check the server log for the FFmpeg diagnostic."
-                )
-
-            if cache_handle is not None:
-                cache_handle.flush()
-                cache_handle.close()
-                cache_handle = None
-                await asyncio.to_thread(temporary_path.replace, cache_path)
-                write_log(
-                    "INFO",
-                    Database,
-                    "MEDIA AUDIO TRANSCODE",
-                    file.username,
-                    f"Cached complete browser-compatible audio file_id={file.id} "
-                    f"audio_index={audio_index} channels=2 size={cache_path.stat().st_size}",
-                )
-
-        except asyncio.CancelledError:
-            raise
-
-        except Exception as error:
-            write_log(
-                "ERROR",
-                Database,
-                "MEDIA AUDIO TRANSCODE",
-                file.username,
-                f"Audio stream aborted file_id={file.id} audio_index={audio_index} "
-                f"start_seconds={start_seconds:.3f} "
-                f"error={type(error).__name__}: {sanitize_sensitive_urls(str(error))[:500]}",
-            )
-            raise
-
-        finally:
-            if cache_handle is not None:
-                await asyncio.to_thread(cache_handle.close)
-
-            if input_task is not None and not input_task.done():
-                input_task.cancel()
-                await asyncio.gather(input_task, return_exceptions=True)
-
-            if process is not None and process.returncode is None:
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
-                await process.wait()
-
-            if stderr_task is not None and not stderr_task.done():
-                stderr_task.cancel()
-                await asyncio.gather(stderr_task, return_exceptions=True)
-
-            if temporary_path.exists():
-                temporary_path.unlink(missing_ok=True)
+        async for output_chunk in _stream_transcoded_audio_process(
+            file,
+            audio_index,
+            start_seconds,
+            cache_path=cache_path,
+        ):
+            yield output_chunk
 
 
 async def _audio_cache_file_response(
@@ -853,7 +948,7 @@ async def _public_compatible_audio_response(
         )
 
     cache_path = _audio_transcode_cache_path(file, audio_index, channels)
-    if start_seconds <= 0.05 and cache_path.is_file() and cache_path.stat().st_size > 0:
+    if cache_path.is_file() and cache_path.stat().st_size > 0:
         return await _audio_cache_file_response(
             cache_path,
             request,

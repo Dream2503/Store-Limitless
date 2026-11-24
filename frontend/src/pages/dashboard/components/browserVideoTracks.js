@@ -267,17 +267,25 @@ async function inspectMatroskaSourceTracks(shaka, streamUrl) {
 
     for (let requestedBytes = 65536; requestedBytes <= maxHeaderBytes; requestedBytes *= 2) {
         try {
-            const response = await fetch(streamUrl, {
-                method: "GET",
-                headers: {Range: "bytes=0-" + (requestedBytes - 1)},
-                cache: "no-store",
-                credentials: "omit",
-            });
-            if (response.status !== 206) {
-                await response.body?.cancel().catch(() => {});
-                throw new Error("MKV track inventory expected HTTP 206 but received HTTP " + response.status + ".");
+            const requestController = new AbortController();
+            const requestTimeout = window.setTimeout(() => requestController.abort(), 20000);
+            let bytes;
+            try {
+                const response = await fetch(streamUrl, {
+                    method: "GET",
+                    headers: {Range: "bytes=0-" + (requestedBytes - 1)},
+                    cache: "no-store",
+                    credentials: "omit",
+                    signal: requestController.signal,
+                });
+                if (response.status !== 206) {
+                    await response.body?.cancel().catch(() => {});
+                    throw new Error("MKV track inventory expected HTTP 206 but received HTTP " + response.status + ".");
+                }
+                bytes = new Uint8Array(await response.arrayBuffer());
+            } finally {
+                window.clearTimeout(requestTimeout);
             }
-            const bytes = new Uint8Array(await response.arrayBuffer());
             const parsed = parseMatroskaAudioTrackHeader(bytes);
             if (!parsed.complete) {
                 if (bytes.byteLength < requestedBytes) break;
@@ -327,7 +335,7 @@ async function inspectMatroskaSourceTracks(shaka, streamUrl) {
             return [];
         }
     }
-    console.warn("StoreLimitless could not find a complete Matroska Tracks element within the 1 MiB scan limit.");
+    console.warn("StoreLimitless could not find a complete Matroska Tracks element within the 4 MiB scan limit.");
     return [];
 }
 function getShakaTrackLists(player) {
@@ -575,8 +583,19 @@ export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChan
         });
 
         await loadWithTimeout(undefined);
-        sourceTracks = await inspectMatroskaSourceTracks(shaka, streamUrl);
         publishTracks();
+
+        let inventoryGeneration = 0;
+        const refreshSourceInventory = async () => {
+            const generation = ++inventoryGeneration;
+            const discoveredTracks = await inspectMatroskaSourceTracks(shaka, streamUrl);
+            if (destroyed || generation !== inventoryGeneration) return;
+            sourceTracks = discoveredTracks;
+            publishTracks();
+        };
+        // Track inventory is optional metadata work. Do not hold player attachment
+        // open while a large range request is being inspected.
+        void refreshSourceInventory();
 
         const reload = async (startTime = 0) => {
             const safeStartTime = Number.isFinite(Number(startTime))
@@ -584,12 +603,13 @@ export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChan
                 : 0;
             streamingRecoveryAttempts = 0;
             await loadWithTimeout(safeStartTime);
-            sourceTracks = await inspectMatroskaSourceTracks(shaka, streamUrl);
             publishTracks();
+            void refreshSourceInventory();
         };
 
         const destroy = () => {
             destroyed = true;
+            inventoryGeneration += 1;
             player.removeEventListener("trackschanged", handleTracksChanged);
             player.removeEventListener("variantchanged", handleTracksChanged);
             player.removeEventListener("adaptation", handleTracksChanged);

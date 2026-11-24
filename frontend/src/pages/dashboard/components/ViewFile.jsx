@@ -867,20 +867,6 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         } catch { /* Pointer capture may already have been released. */ }
     }, [setProgressFromPointer]);
 
-    const jumpChapter = useCallback((direction) => {
-        const video = videoRef.current;
-        const track = Array.from(video?.textTracks || []).find((item) => item.kind === "chapters" && item.cues?.length);
-        if (!video || !track) return false;
-        const cues = Array.from(track.cues).sort((a, b) => a.startTime - b.startTime);
-        if (direction < 0) {
-            let previous = cues[0];
-            for (const cue of cues) { if (cue.startTime < video.currentTime - 0.5) previous = cue; else break; }
-            return seekTo(previous.startTime);
-        }
-        const next = cues.find((cue) => cue.startTime > video.currentTime + 0.5);
-        return next ? seekTo(next.startTime) : false;
-    }, [seekTo]);
-
     const finishSpacebarHold = useCallback((toggleQuickPress = false) => {
         if (!spaceKeyDownRef.current) return;
 
@@ -1015,7 +1001,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         if (key === "," && livePaused) { event.preventDefault(); seekBy(-1 / 30, false); return; }
         if (key === "." && livePaused) event.preventDefault(), seekBy(1 / 30, false);
     }, [
-        active, captionsOn, changeVolume, duration, fullscreen, isNativeMedia3, jumpChapter, muted, trackMenuType,
+        active, captionsOn, changeVolume, duration, fullscreen, isNativeMedia3, muted, trackMenuType,
         nativeBridge, playbackRate, playing, revealControls, seekBy, seekTo, showShortcuts, showCenterFeedback,
         textTracks.length, toggleCaptions, toggleFullscreen, toggleMute, togglePlayback, volume,
     ]);

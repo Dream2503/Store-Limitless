@@ -209,6 +209,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         if (!useBrowserShaka || !active || !streamUrl) return undefined;
 
         let cancelled = false;
+        let destroyController = null;
         setBrowserTracks({audio: [], video: [], text: []});
         setTextTracks([]);
         setCaptionsOn(false);
@@ -232,8 +233,9 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                     return;
                 }
 
+                destroyController = controller.destroy;
                 browserShakaRef.current = controller.player;
-                browserShakaDestroyRef.current = controller.destroy;
+                browserShakaDestroyRef.current = destroyController;
                 controller.refreshTracks();
                 setPlaybackError("");
             } catch (error) {
@@ -251,10 +253,11 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
 
         return () => {
             cancelled = true;
-            const destroy = browserShakaDestroyRef.current;
-            browserShakaDestroyRef.current = null;
-            browserShakaRef.current = null;
-            if (destroy) void destroy().catch((error) => {
+            if (destroyController && browserShakaDestroyRef.current === destroyController) {
+                browserShakaDestroyRef.current = null;
+                browserShakaRef.current = null;
+            }
+            if (destroyController) void destroyController().catch((error) => {
                 console.warn("Could not release the browser MKV player:", error);
             });
         };

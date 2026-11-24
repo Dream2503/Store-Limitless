@@ -1058,7 +1058,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                             <span className="font-medium text-[#a9d8bb]">Downloaded</span>
                             <span className="font-mono tabular-nums text-[#c5d8cc]">{downloadPercent.toFixed(1)}%</span>
                         </div>
-                        <ProgressBar percent={downloadPercent} muted={isQueued}/>
+                        <ProgressBar percent={downloadPercent} muted={isQueued} fillClassName={DOWNLOAD_FILL}/>
                         {downloadTotal > 0
                             ? <p className="font-mono text-[11px] tabular-nums text-[#789083]">
                                 Downloaded {formatFileSize(downloadTransfer)} / {formatFileSize(downloadTotal)}
@@ -1158,7 +1158,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                             percent={storagePercent}
                             muted={isQueued}
                             indeterminate={storageTotal <= 0}
-                            fillClassName="bg-gradient-to-r from-[#3387c7] to-[#56c7db]"
+                            fillClassName={UPLOAD_FILL}
                         />
                         {storageTotal > 0
                             ? <TransferDetails transfer={storageTransfer} total={storageTotal} status="uploading" inline speed={uploadSpeed} eta={uploadEta}/>

@@ -438,6 +438,14 @@ export default function ShakaMkvLab() {
                 appendLog("WARN", "Shaka response filters are unavailable; response status and byte counts may not be logged.");
             }
 
+            if (networkingEngine?.addEventListener) {
+                networkingEngine.addEventListener("retry", (event) => {
+                    appendLog("WARN", "Shaka is retrying a network request.", {
+                        error: shakaErrorDetails(event.error || {}, shaka),
+                    });
+                });
+            }
+
             player.addEventListener("error", (event) => {
                 appendLog("ERROR", "Shaka emitted a playback error.", shakaErrorDetails(event.detail || {}, shaka));
             });

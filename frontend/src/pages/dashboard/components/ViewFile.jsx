@@ -560,15 +560,15 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 // crowd/music effects mixed into the other channels.
                 route(0, 0, 1);
                 route(1, 1, 1);
-                route(2, 0, 1.15);
-                route(2, 1, 1.15);
+                route(2, 0, 1.4);
+                route(2, 1, 1.4);
                 route(3, 0, 0.25);
                 route(3, 1, 0.25);
-                route(4, 0, 0.65);
-                route(5, 1, 0.65);
+                route(4, 0, sourceChannels === 8 ? 0.5 : 0.65);
+                route(5, 1, sourceChannels === 8 ? 0.5 : 0.65);
                 if (sourceChannels === 8) {
-                    route(6, 0, 0.65);
-                    route(7, 1, 0.65);
+                    route(6, 0, 0.5);
+                    route(7, 1, 0.5);
                 }
                 source.connect(splitter);
             } else {
@@ -631,7 +631,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             console.info("StoreLimitless browser audio graph initialized", {
                 detectedSourceChannels: sourceChannels || "unknown",
                 downmix: sourceChannels === 6 || sourceChannels === 8 ? "center-boosted surround-to-stereo" : "explicit speaker-to-stereo",
-                dialogueChannelBoost: sourceChannels === 6 || sourceChannels === 8 ? "15%" : "standard speaker matrix",
+                dialogueChannelBoost: sourceChannels === 6 || sourceChannels === 8 ? "center channel lifted to 1.4x into both stereo outputs" : "standard speaker matrix",
             });
             return true;
         } catch (error) {

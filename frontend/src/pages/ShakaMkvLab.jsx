@@ -1935,7 +1935,9 @@ export default function ShakaMkvLab() {
 
         // When the user switches near the end of the current window, also wait
         // for the next segment so the first audible buffer does not end immediately.
-        if ((baseSegment + 1) * AUDIO_SEGMENT_SECONDS - targetTime < 0.35) {
+        const hasFollowingSegment = !Number.isFinite(video.duration)
+            || (baseSegment + 1) * AUDIO_SEGMENT_SECONDS < video.duration - 0.1;
+        if (hasFollowingSegment && (baseSegment + 1) * AUDIO_SEGMENT_SECONDS - targetTime < 0.35) {
             const nextReady = await waitForAudioSegmentReady(sourceTrack, baseSegment + 1, streamUrl, generation);
             if (nextReady && generation === audioSelectionGenerationRef.current) {
                 await appendAudioSegment(sourceTrack, baseSegment + 1, generation);
@@ -2059,7 +2061,9 @@ export default function ShakaMkvLab() {
         );
         if (!segmentReady || generation !== audioSelectionGenerationRef.current) return;
         await appendAudioSegment(sourceTrack, targetSegment, generation);
-        if ((targetSegment + 1) * AUDIO_SEGMENT_SECONDS - target < 0.35) {
+        const hasFollowingSegment = !Number.isFinite(video.duration)
+            || (targetSegment + 1) * AUDIO_SEGMENT_SECONDS < video.duration - 0.1;
+        if (hasFollowingSegment && (targetSegment + 1) * AUDIO_SEGMENT_SECONDS - target < 0.35) {
             const nextReady = await waitForAudioSegmentReady(
                 sourceTrack,
                 targetSegment + 1,

@@ -23,7 +23,10 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID_DIR = ROOT / "android"
 ENV_FILE = ROOT / "core" / "utils" / "env.py"
+# Private generated metadata must survive Gradle's clean task.
 BUILD_DIR = ROOT / ".android-build"
+# Android Gradle Plugin writes APK outputs to the repository-level Gradle build dir.
+GRADLE_BUILD_DIR = ROOT / "build"
 GENERATED_ASSETS = BUILD_DIR / "generated" / "mobile-assets"
 GENERATED_RUNTIME_ASSETS = GENERATED_ASSETS / "runtime"
 GENERATED_CONFIG = GENERATED_RUNTIME_ASSETS / "mobile-env.json"
@@ -293,8 +296,8 @@ def main() -> int:
     )
 
     apk_candidates = (
-        BUILD_DIR / "outputs" / "apk" / "release" / "app-release.apk",
-        BUILD_DIR / "outputs" / "apk" / "release" / "app-release-unsigned.apk",
+        GRADLE_BUILD_DIR / "outputs" / "apk" / "release" / "app-release.apk",
+        GRADLE_BUILD_DIR / "outputs" / "apk" / "release" / "app-release-unsigned.apk",
     )
     apk = next((candidate for candidate in apk_candidates if candidate.is_file()), None)
     if apk is None:

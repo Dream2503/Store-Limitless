@@ -887,6 +887,7 @@ export default function ShakaMkvLab() {
     const audioBufferReadyRef = useRef(false);
     const audioPreparationTimerRef = useRef(null);
     const audioPreparationPollBusyRef = useRef(false);
+    const audioPreparationGenerationRef = useRef(0);
     const audioRestartAtRef = useRef(0);
     const audioSyncRateRef = useRef(1);
     const audioSelectionGenerationRef = useRef(0);
@@ -924,6 +925,7 @@ export default function ShakaMkvLab() {
     };
 
     const startBackgroundAudioPreparation = async (streamUrl, sourceTracks) => {
+        const generation = ++audioPreparationGenerationRef.current;
         const incompatibleTracks = sourceTracks.filter((track) => !track.mseSupported);
         if (!incompatibleTracks.length) {
             setAudioPreparation({});
@@ -981,12 +983,20 @@ export default function ShakaMkvLab() {
             }
         }));
 
+        if (generation !== audioPreparationGenerationRef.current || activeStreamUrlRef.current !== streamUrl) return;
         if (audioPreparationTimerRef.current) {
             window.clearInterval(audioPreparationTimerRef.current);
+            audioPreparationTimerRef.current = null;
         }
 
         const pollStatuses = async () => {
-            if (audioPreparationPollBusyRef.current || activeStreamUrlRef.current !== streamUrl) return;
+            if (generation !== audioPreparationGenerationRef.current) return;
+            if (activeStreamUrlRef.current !== streamUrl) {
+                if (audioPreparationTimerRef.current) window.clearInterval(audioPreparationTimerRef.current);
+                audioPreparationTimerRef.current = null;
+                return;
+            }
+            if (audioPreparationPollBusyRef.current) return;
             audioPreparationPollBusyRef.current = true;
             try {
                 const pollableTracks = incompatibleTracks.filter(
@@ -1288,6 +1298,7 @@ export default function ShakaMkvLab() {
         setTracks({audio: [], video: [], text: []});
         setSourceAudioTracks([]);
         setAudioPreparation({});
+        audioPreparationGenerationRef.current += 1;
         if (audioPreparationTimerRef.current) {
             window.clearInterval(audioPreparationTimerRef.current);
             audioPreparationTimerRef.current = null;
@@ -2039,6 +2050,7 @@ export default function ShakaMkvLab() {
     useEffect(() => () => {
         if (metricsTimerRef.current) window.clearInterval(metricsTimerRef.current);
         if (audioPreparationTimerRef.current) window.clearInterval(audioPreparationTimerRef.current);
+        audioPreparationGenerationRef.current += 1;
         const player = playerRef.current;
         playerRef.current = null;
         if (player) void player.destroy();

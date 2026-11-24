@@ -117,6 +117,89 @@ function responseHeader(headers, wantedName) {
     return key ? headers[key] : "";
 }
 
+
+function getResponseHeader(headers, name) {
+    if (headers?.get) return headers.get(name) || "";
+    return responseHeader(headers, name) || "";
+}
+
+function filenameFromHeaders(headers) {
+    const disposition = getResponseHeader(headers, "content-disposition");
+    const encoded = disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+    if (encoded) {
+        try {
+            return decodeURIComponent(encoded[1].trim().replace(/^["']|["']$/g, ""));
+        } catch {
+            return encoded[1].trim().replace(/^["']|["']$/g, "");
+        }
+    }
+    const quoted = disposition.match(/filename\s*=\s*"([^"]+)"/i);
+    if (quoted) return quoted[1];
+    const plain = disposition.match(/filename\s*=\s*([^;]+)/i);
+    return plain ? plain[1].trim().replace(/^["']|["']$/g, "") : "";
+}
+
+const AUDIO_FILE_EXTENSIONS = new Set([
+    "aac", "ac3", "eac3", "mp3", "mp2", "m4a", "m4b", "m4p",
+    "mka", "oga", "ogg", "opus", "flac", "wav", "wave", "aif",
+    "aiff", "caf", "amr", "wma",
+]);
+const VIDEO_FILE_EXTENSIONS = new Set([
+    "mkv", "mk3d", "mp4", "m4v", "mov", "webm", "ogv", "avi",
+    "mpg", "mpeg", "m2v", "ts", "mts", "m2ts", "3gp", "3g2",
+    "flv", "wmv",
+]);
+
+function classifyMediaStream(contentType, filename) {
+    const mimeType = String(contentType || "application/octet-stream")
+        .split(";")[0].trim().toLowerCase();
+    const safeFilename = String(filename || "").split(/[?#]/, 1)[0];
+    const extensionMatch = safeFilename.toLowerCase().match(/\.([a-z0-9]+)$/);
+    const extension = extensionMatch ? extensionMatch[1] : "";
+
+    const isMatroska = /matroska|x-mkv/i.test(mimeType)
+        || ["mkv", "mka", "mks", "mk3d"].includes(extension);
+    const isManifest = /application\/dash\+xml|application\/vnd\.apple\.mpegurl|application\/x-mpegurl|application\/vnd\.ms-sstr\+xml/i.test(mimeType)
+        || ["mpd", "m3u8", "m3u", "ism"].includes(extension);
+
+    const isAudio = mimeType.startsWith("audio/")
+        || (AUDIO_FILE_EXTENSIONS.has(extension) && !mimeType.startsWith("video/"));
+    const isVideo = mimeType.startsWith("video/")
+        || (VIDEO_FILE_EXTENSIONS.has(extension) && !isAudio);
+    const isMedia = isMatroska || isManifest || isAudio || isVideo;
+
+    return {
+        mimeType,
+        filename: safeFilename,
+        extension,
+        mediaKind: isAudio && !isVideo ? "audio" : "video",
+        strategy: isMatroska || isManifest ? "shaka" : "native",
+        isMatroska,
+        isManifest,
+        isMedia,
+    };
+}
+
+function waitForMediaMetadata(element, timeoutMs = 15000) {
+    if (!element || element.readyState >= 1) return Promise.resolve(Boolean(element));
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (ready) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            element.removeEventListener("loadedmetadata", onLoaded);
+            element.removeEventListener("error", onError);
+            resolve(ready);
+        };
+        const onLoaded = () => finish(true);
+        const onError = () => finish(false);
+        const timer = window.setTimeout(() => finish(false), timeoutMs);
+        element.addEventListener("loadedmetadata", onLoaded, {once: true});
+        element.addEventListener("error", onError, {once: true});
+    });
+}
+
 async function inspectMkvTracks(shaka, streamUrl, appendLog) {
     const IndexParser = shaka?.mkv?.MatroskaIndexParser;
     const CodecTools = shaka?.mkv?.MatroskaCodecs;
@@ -267,7 +350,7 @@ async function inspectMkvTracks(shaka, streamUrl, appendLog) {
 
 async function runBrowserCodecPreflight(appendLog) {
     const mediaSource = window.ManagedMediaSource || window.MediaSource;
-    appendLog("INFO", "Checking this browser's MediaSource codec support before parsing the MKV.", {
+    appendLog("INFO", "Checking browser playback capabilities with container-correct codec probes.", {
         secureContext: window.isSecureContext,
         mediaSourceAvailable: Boolean(mediaSource),
         mediaSourceTypeCheckAvailable: Boolean(mediaSource?.isTypeSupported),
@@ -276,83 +359,95 @@ async function runBrowserCodecPreflight(appendLog) {
         userAgent: navigator.userAgent,
     });
 
-    if (!mediaSource?.isTypeSupported) {
-        appendLog("ERROR", "MediaSource.isTypeSupported() is unavailable in this browser.");
-        return;
-    }
-
     const candidates = [
-        {kind: "video", label: "HEVC Main 8-bit", codec: "hvc1.1.6.L120.B0"},
-        {kind: "video", label: "HEVC Main 10-bit · level 4.1", codec: "hvc1.2.4.L123.B0"},
-        {kind: "video", label: "HEVC Main 10-bit · level 4.2", codec: "hvc1.2.4.L126.B0"},
-        {kind: "video", label: "HEVC Main 10-bit · level 5.1", codec: "hvc1.2.4.L153.B0"},
-        {kind: "video", label: "H.264 High", codec: "avc1.640028"},
-        {kind: "video", label: "VP9 Profile 0", codec: "vp09.00.40.08"},
-        {kind: "audio", label: "AC-3", codec: "ac-3"},
-        {kind: "audio", label: "E-AC-3", codec: "ec-3"},
-        {kind: "audio", label: "AAC-LC", codec: "mp4a.40.2"},
-        {kind: "audio", label: "Opus", codec: "opus"},
-        {kind: "audio", label: "MP3", codec: "mp3"},
-        {kind: "audio", label: "FLAC", codec: "flac"},
-        {kind: "audio", label: "Vorbis", codec: "vorbis"},
+        {kind: "video", label: "H.264 High in MP4", nativeMime: 'video/mp4; codecs="avc1.640028"', mseMime: 'video/mp4; codecs="avc1.640028"'},
+        {kind: "video", label: "HEVC Main 8-bit in MP4", nativeMime: 'video/mp4; codecs="hvc1.1.6.L120.B0"', mseMime: 'video/mp4; codecs="hvc1.1.6.L120.B0"'},
+        {kind: "video", label: "HEVC Main 10-bit in MP4", nativeMime: 'video/mp4; codecs="hvc1.2.4.L123.B0"', mseMime: 'video/mp4; codecs="hvc1.2.4.L123.B0"'},
+        {kind: "video", label: "VP9 in WebM", nativeMime: 'video/webm; codecs="vp09.00.40.08"', mseMime: 'video/webm; codecs="vp09.00.40.08"'},
+        {kind: "video", label: "VP8 in WebM", nativeMime: 'video/webm; codecs="vp8"', mseMime: 'video/webm; codecs="vp8"'},
+        {kind: "video", label: "AV1 in MP4", nativeMime: 'video/mp4; codecs="av01.0.08M.08"', mseMime: 'video/mp4; codecs="av01.0.08M.08"'},
+        {kind: "audio", label: "AAC-LC in MP4", nativeMime: 'audio/mp4; codecs="mp4a.40.2"', mseMime: 'audio/mp4; codecs="mp4a.40.2"'},
+        {kind: "audio", label: "HE-AAC in MP4", nativeMime: 'audio/mp4; codecs="mp4a.40.5"', mseMime: 'audio/mp4; codecs="mp4a.40.5"'},
+        {kind: "audio", label: "Opus in WebM", nativeMime: 'audio/webm; codecs="opus"', mseMime: 'audio/webm; codecs="opus"'},
+        {kind: "audio", label: "AC-3 in MP4", nativeMime: 'audio/mp4; codecs="ac-3"', mseMime: 'audio/mp4; codecs="ac-3"'},
+        {kind: "audio", label: "E-AC-3 in MP4", nativeMime: 'audio/mp4; codecs="ec-3"', mseMime: 'audio/mp4; codecs="ec-3"'},
+        {kind: "audio", label: "MP3", nativeMime: "audio/mpeg", mseMime: 'audio/mp4; codecs="mp3"'},
+        {kind: "audio", label: "FLAC", nativeMime: "audio/flac", mseMime: 'audio/mp4; codecs="flac"'},
+        {kind: "audio", label: "Vorbis in Ogg/WebM", nativeMime: 'audio/ogg; codecs="vorbis"', mseMime: 'audio/webm; codecs="vorbis"'},
     ];
 
     for (const candidate of candidates) {
-        const mimeType = candidate.kind + '/mp4; codecs="' + candidate.codec + '"';
-        let mseSupported = false;
+        const nativeElement = candidate.kind === "video"
+            ? document.createElement("video")
+            : document.createElement("audio");
+        let nativeCanPlay = "";
+        let mseSupported = null;
+
         try {
-            mseSupported = Boolean(mediaSource.isTypeSupported(mimeType));
+            nativeCanPlay = nativeElement.canPlayType(candidate.nativeMime);
         } catch (error) {
-            appendLog("WARN", "MediaSource codec check threw an exception.", {
+            appendLog("WARN", "Native codec capability probe threw an exception.", {
                 codec: candidate.label,
-                mimeType,
+                mimeType: candidate.nativeMime,
                 error: error?.message || String(error),
             });
         }
 
-        appendLog(mseSupported ? "SUCCESS" : "WARN", "MediaSource codec support candidate.", {
+        if (mediaSource?.isTypeSupported) {
+            try {
+                mseSupported = Boolean(mediaSource.isTypeSupported(candidate.mseMime));
+            } catch (error) {
+                appendLog("WARN", "MediaSource codec capability probe threw an exception.", {
+                    codec: candidate.label,
+                    mimeType: candidate.mseMime,
+                    error: error?.message || String(error),
+                });
+            }
+        }
+
+        appendLog(nativeCanPlay || mseSupported ? "SUCCESS" : "WARN", "Codec capability probe.", {
             codec: candidate.label,
-            mimeType,
-            supported: mseSupported,
+            nativeMimeType: candidate.nativeMime,
+            nativeCanPlay: nativeCanPlay || "no",
+            mseMimeType: candidate.mseMime,
+            mseSupported: mseSupported === null ? "unavailable" : mseSupported,
         });
 
-        if (!navigator.mediaCapabilities?.decodingInfo) continue;
-        const codecConfig = {contentType: mimeType};
-        if (candidate.kind === "video") {
-            Object.assign(codecConfig, {
-                width: 1920,
-                height: 1080,
-                bitrate: 20000000,
-                framerate: 60,
-            });
-        } else {
-            Object.assign(codecConfig, {
-                channels: candidate.codec === "ac-3" || candidate.codec === "ec-3" ? "6" : "2",
-                bitrate: candidate.codec === "ac-3" || candidate.codec === "ec-3" ? 640000 : 192000,
-                samplerate: 48000,
-            });
-        }
+        if (!mseSupported || !navigator.mediaCapabilities?.decodingInfo) continue;
+        const config = {
+            contentType: candidate.mseMime,
+            ...(candidate.kind === "video"
+                ? {width: 1920, height: 1080, bitrate: 12000000, framerate: 30}
+                : {
+                    channels: ["ac-3", "ec-3"].includes(candidate.mseMime.includes("ac-3") ? "ac-3" : "")
+                        ? "6" : "2",
+                    bitrate: candidate.mseMime.includes("ac-3") || candidate.mseMime.includes("ec-3") ? 640000 : 192000,
+                    samplerate: 48000,
+                }),
+        };
 
         try {
             const result = await navigator.mediaCapabilities.decodingInfo({
                 type: "media-source",
-                [candidate.kind]: codecConfig,
+                [candidate.kind]: config,
             });
-            appendLog(result.supported ? "SUCCESS" : "WARN", "MediaCapabilities codec estimate.", {
+            appendLog(result.supported ? "SUCCESS" : "WARN", "MediaCapabilities estimate for codec/container pair.", {
                 codec: candidate.label,
+                mimeType: candidate.mseMime,
                 supported: Boolean(result.supported),
                 smooth: Boolean(result.smooth),
                 powerEfficient: Boolean(result.powerEfficient),
             });
         } catch (error) {
-            appendLog("WARN", "MediaCapabilities query could not evaluate this candidate.", {
+            appendLog("WARN", "MediaCapabilities query could not evaluate this codec/container pair.", {
                 codec: candidate.label,
+                mimeType: candidate.mseMime,
                 error: error?.message || String(error),
             });
         }
     }
 
-    appendLog("INFO", "Codec preflight uses standard MP4/MSE codec candidates because Shaka repackages MKV tracks for browser playback. These are browser capability probes, not extracted metadata from this file.");
+    appendLog("INFO", "Native canPlayType and MediaSource checks are separate hints. A codec is not globally unsupported merely because one container/API combination returns false; actual file playback remains the definitive test.");
 }
 
 const inputClass = "h-11 min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0b100d] px-3 text-sm text-white outline-none placeholder:text-white/30 focus:border-emerald-500/60 disabled:opacity-40";
@@ -362,12 +457,16 @@ const primaryButtonClass = "inline-flex h-11 items-center justify-center rounded
 export default function ShakaMkvLab() {
     const navigate = useNavigate();
     const videoRef = useRef(null);
+    const audioRef = useRef(null);
+    const activeMediaRef = useRef(null);
     const playerRef = useRef(null);
     const logAreaRef = useRef(null);
     const logsRef = useRef([]);
     const metricsTimerRef = useRef(null);
 
     const [fileId, setFileId] = useState("");
+    const [mediaKind, setMediaKind] = useState("video");
+    const [playbackMode, setPlaybackMode] = useState("");
     const [loading, setLoading] = useState(false);
     const [loaded, setLoaded] = useState(false);
     const [logs, setLogs] = useState([]);
@@ -432,6 +531,39 @@ export default function ShakaMkvLab() {
     };
 
     const checkByteRanges = async (streamUrl) => {
+        appendLog("INFO", "Inspecting stream response headers with HEAD.");
+        let headResponse = null;
+        try {
+            headResponse = await fetch(streamUrl, {
+                method: "HEAD",
+                cache: "no-store",
+                credentials: "omit",
+            });
+        } catch (error) {
+            appendLog("WARN", "HEAD metadata request failed; the range response will be used for MIME detection.", {
+                error: error?.message || String(error),
+            });
+        }
+
+        if (headResponse && !headResponse.ok) {
+            appendLog("WARN", "HEAD metadata request returned a non-success status.", {
+                status: headResponse.status,
+            });
+        }
+
+        let contentType = getResponseHeader(headResponse?.headers, "content-type").split(";")[0].trim().toLowerCase();
+        const contentLength = getResponseHeader(headResponse?.headers, "content-length");
+        const acceptRanges = getResponseHeader(headResponse?.headers, "accept-ranges");
+        const filename = filenameFromHeaders(headResponse?.headers);
+
+        appendLog("INFO", "Stream metadata discovered.", {
+            headStatus: headResponse?.status ?? null,
+            contentType: contentType || "not provided",
+            contentLength: contentLength || "not provided",
+            acceptRanges: acceptRanges || "not provided",
+            filename: filename || "not exposed",
+        });
+
         appendLog("INFO", "Checking HTTP byte-range support.");
         const response = await fetch(streamUrl, {
             method: "GET",
@@ -440,22 +572,38 @@ export default function ShakaMkvLab() {
             credentials: "omit",
         });
         const contentRange = response.headers.get("content-range") || "";
-        const contentLength = response.headers.get("content-length") || "";
+        const rangeContentType = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+        const rangeContentLength = response.headers.get("content-length") || "";
+        const rangeFilename = filenameFromHeaders(response.headers);
         await response.body?.cancel().catch(() => {});
+
+        if (!contentType) contentType = rangeContentType;
+        const detectedFilename = filename || rangeFilename;
 
         if (response.status === 206 && /^bytes 0-1\/\d+$/i.test(contentRange)) {
             setRangeStatus("Pass · HTTP 206");
-            appendLog("SUCCESS", "Byte-range request passed.", {status: response.status, contentRange, contentLength});
-            return;
+            appendLog("SUCCESS", "Byte-range request passed.", {
+                status: response.status,
+                contentRange,
+                contentLength: rangeContentLength || contentLength || "not provided",
+            });
+        } else {
+            setRangeStatus("Failed · HTTP " + response.status);
+            appendLog(response.ok ? "WARN" : "ERROR", "Byte-range response was not the expected HTTP 206.", {
+                status: response.status,
+                contentRange: contentRange || "missing",
+                contentLength: rangeContentLength || "not provided",
+            });
+            if (!response.ok) throw new Error("The stream endpoint returned HTTP " + response.status + " to the byte-range request.");
         }
 
-        setRangeStatus("Failed · HTTP " + response.status);
-        appendLog(response.ok ? "WARN" : "ERROR", "Byte-range response was not the expected HTTP 206.", {
-            status: response.status,
-            contentRange: contentRange || "missing",
-            contentLength: contentLength || "not provided",
-        });
-        if (!response.ok) throw new Error("The stream endpoint returned HTTP " + response.status + " to the byte-range request.");
+        return {
+            contentType: contentType || "application/octet-stream",
+            contentLength: contentLength || "",
+            acceptRanges: acceptRanges || "",
+            filename: detectedFilename || "",
+            rangeSupported: response.status === 206 && /^bytes 0-1\/\d+$/i.test(contentRange),
+        };
     };
 
     const runMediaCapabilities = async (discovered) => {
@@ -477,7 +625,15 @@ export default function ShakaMkvLab() {
         appendLog("INFO", "Checking browser codec capability estimates.", {streams: candidates.length});
         for (const candidate of candidates) {
             const track = candidate.track;
-            const mimeType = track.mimeType || (candidate.kind === "video" ? "video/mp4" : "audio/mp4");
+            const sourceMimeType = track.mimeType || "";
+            if (/matroska/i.test(sourceMimeType)) {
+                appendLog("INFO", "Skipping MediaCapabilities with the Matroska input MIME; the exact browser MSE output type was checked by the Matroska parser.", {
+                    trackId: track.id,
+                    codecs: track.codecs || "",
+                });
+                continue;
+            }
+            const mimeType = sourceMimeType || (candidate.kind === "video" ? "video/mp4" : "audio/mp4");
             const codecs = track.codecs || "";
             if (!codecs) {
                 appendLog("WARN", candidate.kind + " track has no codec string; MediaCapabilities check skipped.", {
@@ -526,7 +682,7 @@ export default function ShakaMkvLab() {
     };
 
     const runSeekTest = async () => {
-        const video = videoRef.current;
+        const video = activeMediaRef.current;
         if (!video || !Number.isFinite(video.duration) || video.duration < 4) {
             appendLog("WARN", "Automatic seek test skipped because the browser did not expose a usable duration.");
             return;
@@ -581,7 +737,8 @@ export default function ShakaMkvLab() {
         setDecodedFrames(null);
         setDroppedFrames(null);
 
-        appendLog("INFO", "StoreLimitless Shaka MKV test started.", {
+        setPlaybackMode("");
+        appendLog("INFO", "StoreLimitless media compatibility test started.", {
             fileId: id,
             browser: browserDetails(),
             shakaVersion: SHAKA_VERSION,
@@ -604,11 +761,13 @@ export default function ShakaMkvLab() {
                 await oldPlayer.destroy();
                 appendLog("INFO", "Previous Shaka player instance was released.");
             }
-            if (videoRef.current) {
-                videoRef.current.pause();
-                videoRef.current.removeAttribute("src");
-                videoRef.current.load();
+            for (const element of [videoRef.current, audioRef.current]) {
+                if (!element) continue;
+                element.pause();
+                element.removeAttribute("src");
+                element.load();
             }
+            activeMediaRef.current = null;
 
             const token = getToken();
             if (!token) throw new Error("Your StoreLimitless login has expired. Sign in again.");
@@ -633,89 +792,169 @@ export default function ShakaMkvLab() {
             appendLog("SUCCESS", "Private stream link created. The signed token is intentionally hidden from logs.");
             const streamUrl = API_URL + "/public/stream/" + encodeURIComponent(linkData.public_token);
 
-            await checkByteRanges(streamUrl);
+            const streamInfo = await checkByteRanges(streamUrl);
+            const classification = classifyMediaStream(streamInfo.contentType, streamInfo.filename);
+            if (!classification.isMedia) {
+                throw new Error("This file is not recognized as a supported audio/video media type. Detected MIME type: " + classification.mimeType);
+            }
 
-            appendLog("INFO", "Loading Shaka Player " + SHAKA_VERSION + " experimental MKV build.");
-            const shaka = await loadShaka();
-            shaka.polyfill.installAll();
-            appendLog("SUCCESS", "Shaka experimental bundle loaded.");
+            setMediaKind(classification.mediaKind);
+            setPlaybackMode(classification.strategy);
+            activeMediaRef.current = classification.mediaKind === "audio" ? audioRef.current : videoRef.current;
+            const mediaElement = activeMediaRef.current;
+            if (!mediaElement) throw new Error("The selected audio/video element is not mounted.");
+
+            appendLog("INFO", "Media source classified.", {
+                filename: classification.filename || "not exposed",
+                mimeType: classification.mimeType,
+                extension: classification.extension || "unknown",
+                mediaKind: classification.mediaKind,
+                playbackStrategy: classification.strategy,
+                format: classification.isMatroska ? "Matroska" : classification.isManifest ? "adaptive manifest" : "progressive media",
+                byteRanges: streamInfo.rangeSupported,
+            });
 
             await runBrowserCodecPreflight(appendLog);
-            await inspectMkvTracks(shaka, streamUrl, appendLog);
 
-            if (!videoRef.current) throw new Error("The test video element is not mounted.");
-            const player = new shaka.Player();
-            playerRef.current = player;
-            await player.attach(videoRef.current);
-            appendLog("SUCCESS", "Shaka attached to the browser video element.");
+            let shakaPlaybackActive = classification.strategy === "shaka";
+            if (shakaPlaybackActive) {
+                appendLog("INFO", "Loading Shaka Player " + SHAKA_VERSION + " for " + (classification.isMatroska ? "Matroska" : "adaptive manifest") + " playback.");
+                let player = null;
+                let shakaLoaded = false;
+                try {
+                    const shaka = await loadShaka();
+                    shaka.polyfill.installAll();
+                    appendLog("SUCCESS", "Shaka experimental bundle loaded.");
 
-            const networkingEngine = player.getNetworkingEngine?.();
-            if (networkingEngine?.registerRequestFilter) {
-                networkingEngine.registerRequestFilter((type, request) => {
-                    const rangeHeader = Object.entries(request.headers || {})
-                        .find(([name]) => name.toLowerCase() === "range");
-                    appendLog("NETWORK", "Shaka request started.", {
-                        requestType: requestTypeLabel(shaka, type),
-                        method: request.method || "GET",
-                        range: rangeHeader ? rangeHeader[1] : "no Range header",
-                    });
-                });
-            }
-            if (networkingEngine?.registerResponseFilter) {
-                networkingEngine.registerResponseFilter((type, response) => {
-                    const byteLength = response.data?.byteLength ?? response.data?.length ?? null;
-                    appendLog(response.status >= 200 && response.status < 300 ? "NETWORK" : "WARN",
-                        "Shaka network response received.", {
-                            requestType: requestTypeLabel(shaka, type),
-                            status: response.status ?? null,
-                            contentRange: responseHeader(response.headers, "content-range") || "not provided",
-                            contentLength: responseHeader(response.headers, "content-length") || "not provided",
-                            acceptRanges: responseHeader(response.headers, "accept-ranges") || "not provided",
-                            contentType: responseHeader(response.headers, "content-type") || "not provided",
-                            receivedBytes: byteLength,
+                    if (classification.isMatroska) {
+                        await inspectMkvTracks(shaka, streamUrl, appendLog);
+                    }
+
+                    player = new shaka.Player();
+                    playerRef.current = player;
+                    await player.attach(mediaElement);
+                    appendLog("SUCCESS", "Shaka attached to the selected browser media element.");
+
+                    const networkingEngine = player.getNetworkingEngine?.();
+                    if (networkingEngine?.registerRequestFilter) {
+                        networkingEngine.registerRequestFilter((type, request) => {
+                            const rangeHeader = Object.entries(request.headers || {})
+                                .find(([name]) => name.toLowerCase() === "range");
+                            appendLog("NETWORK", "Shaka request started.", {
+                                requestType: requestTypeLabel(shaka, type),
+                                method: request.method || "GET",
+                                range: rangeHeader ? rangeHeader[1] : "no Range header",
+                            });
                         });
-                });
-            } else {
-                appendLog("WARN", "Shaka response filters are unavailable; response status and byte counts may not be logged.");
-            }
+                    }
+                    if (networkingEngine?.registerResponseFilter) {
+                        networkingEngine.registerResponseFilter((type, response) => {
+                            const byteLength = response.data?.byteLength ?? response.data?.length ?? null;
+                            appendLog(response.status >= 200 && response.status < 300 ? "NETWORK" : "WARN",
+                                "Shaka network response received.", {
+                                    requestType: requestTypeLabel(shaka, type),
+                                    status: response.status ?? null,
+                                    contentRange: responseHeader(response.headers, "content-range") || "not provided",
+                                    contentLength: responseHeader(response.headers, "content-length") || "not provided",
+                                    acceptRanges: responseHeader(response.headers, "accept-ranges") || "not provided",
+                                    contentType: responseHeader(response.headers, "content-type") || "not provided",
+                                    receivedBytes: byteLength,
+                                });
+                        });
+                    } else {
+                        appendLog("WARN", "Shaka response filters are unavailable; response status and byte counts may not be logged.");
+                    }
 
-            if (networkingEngine?.addEventListener) {
-                networkingEngine.addEventListener("retry", (event) => {
-                    appendLog("WARN", "Shaka is retrying a network request.", {
-                        error: shakaErrorDetails(event.error || {}, shaka),
+                    if (networkingEngine?.addEventListener) {
+                        networkingEngine.addEventListener("retry", (event) => {
+                            appendLog("WARN", "Shaka is retrying a network request.", {
+                                error: shakaErrorDetails(event.error || {}, shaka),
+                            });
+                        });
+                    }
+
+                    player.addEventListener("error", (event) => {
+                        appendLog("ERROR", "Shaka emitted a playback error.", shakaErrorDetails(event.detail || {}, shaka));
                     });
-                });
+                    player.addEventListener("trackschanged", () => refreshTracks(player, true));
+                    player.addEventListener("variantchanged", () => refreshTracks(player, false));
+                    player.addEventListener("adaptation", () => refreshTracks(player, false));
+                    player.addEventListener("loading", () => appendLog("INFO", "Shaka started loading the media source."));
+                    player.addEventListener("streaming", () => appendLog("INFO", "Shaka entered streaming state."));
+
+                    appendLog("INFO", "Calling Shaka load() for the detected media source. The signed URL is not logged.");
+                    await player.load(streamUrl);
+                    shakaLoaded = true;
+                } catch (error) {
+                    const nativeCanPlay = mediaElement.canPlayType?.(classification.mimeType) || "";
+                    if (!classification.isMatroska && classification.isManifest && nativeCanPlay) {
+                        appendLog("WARN", "Shaka could not load this manifest; retrying through native browser playback.", {
+                            nativeCanPlay,
+                            mimeType: classification.mimeType,
+                            error: shakaErrorDetails(error, window.shaka),
+                        });
+                        if (playerRef.current) {
+                            const failedPlayer = playerRef.current;
+                            playerRef.current = null;
+                            await failedPlayer.destroy().catch(() => {});
+                        }
+                        shakaPlaybackActive = false;
+                        setPlaybackMode("native");
+                    } else {
+                        throw error;
+                    }
+                }
+
+                if (shakaLoaded) {
+                    setLoaded(true);
+                    appendLog("SUCCESS", "Shaka load() completed successfully.", {
+                        durationSeconds: Number.isFinite(mediaElement.duration) ? Math.round(mediaElement.duration) : null,
+                        readyState: mediaElement.readyState,
+                    });
+                    const discovered = refreshTracks(player, true);
+                    await runMediaCapabilities(discovered);
+                }
             }
 
-            player.addEventListener("error", (event) => {
-                appendLog("ERROR", "Shaka emitted a playback error.", shakaErrorDetails(event.detail || {}, shaka));
-            });
-            player.addEventListener("trackschanged", () => refreshTracks(player, true));
-            player.addEventListener("variantchanged", () => refreshTracks(player, false));
-            player.addEventListener("adaptation", () => refreshTracks(player, false));
-            player.addEventListener("loading", () => appendLog("INFO", "Shaka started loading the MKV stream."));
-            player.addEventListener("streaming", () => appendLog("INFO", "Shaka entered streaming state."));
+            if (!shakaPlaybackActive) {
+                const nativeCanPlay = mediaElement.canPlayType?.(classification.mimeType) || "";
+                appendLog(nativeCanPlay ? "SUCCESS" : "WARN", "Native browser playback capability.", {
+                    mimeType: classification.mimeType,
+                    canPlayType: nativeCanPlay || "no",
+                    note: "canPlayType is a hint; actual playback and decoding must still be tested.",
+                });
 
-            appendLog("INFO", "Calling Shaka load() for the MKV stream. The signed URL is not logged.");
-            await player.load(streamUrl);
-            setLoaded(true);
-            appendLog("SUCCESS", "Shaka load() completed successfully.", {
-                durationSeconds: Number.isFinite(videoRef.current.duration) ? Math.round(videoRef.current.duration) : null,
-                readyState: videoRef.current.readyState,
-            });
+                const metadataPromise = waitForMediaMetadata(mediaElement);
+                mediaElement.preload = "metadata";
+                mediaElement.src = streamUrl;
+                mediaElement.load();
+                const metadataReady = await metadataPromise;
+                setLoaded(true);
+                if (metadataReady) {
+                    appendLog("SUCCESS", "Native browser media metadata loaded.", {
+                        durationSeconds: Number.isFinite(mediaElement.duration) ? Math.round(mediaElement.duration) : null,
+                        readyState: mediaElement.readyState,
+                        videoWidth: mediaElement.videoWidth || null,
+                        videoHeight: mediaElement.videoHeight || null,
+                    });
+                } else {
+                    appendLog("WARN", "Native playback metadata did not arrive before the diagnostic timeout. Press Play to test the stream; any browser media error will be logged.");
+                }
+            } else {
+                appendLog("INFO", "Shaka track selectors are available below. Press Play and listen to verify audio.");
+            }
 
-            const discovered = refreshTracks(player, true);
-            await runMediaCapabilities(discovered);
             await runSeekTest();
+            appendLog("INFO", "Automatic checks completed. Browser APIs can report track discovery and media events, but cannot confirm that sound reaches your speakers or measure perceived A/V sync.");
 
-            appendLog("INFO", "Automatic checks completed. Press Play in the player to verify audible sound; the browser cannot confirm what comes out of your speakers.");
-            appendLog("INFO", "Check audio and subtitle selectors below. Subtitle tracks not exposed by Shaka cannot be selected here; PGS bitmap subtitles may be absent from the MKV parser.");
             metricsTimerRef.current = window.setInterval(() => {
-                const video = videoRef.current;
+                const media = activeMediaRef.current;
                 const currentPlayer = playerRef.current;
-                if (!video || !currentPlayer) return;
-                const quality = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
-                const stats = currentPlayer.getStats ? currentPlayer.getStats() : {};
+                if (!media) return;
+                const quality = classification.mediaKind === "video" && media.getVideoPlaybackQuality
+                    ? media.getVideoPlaybackQuality()
+                    : null;
+                const stats = currentPlayer?.getStats ? currentPlayer.getStats() : {};
                 const decoded = quality && Number.isFinite(quality.totalVideoFrames)
                     ? quality.totalVideoFrames
                     : Number.isFinite(stats.decodedFrames) ? stats.decodedFrames : null;
@@ -725,6 +964,7 @@ export default function ShakaMkvLab() {
                 setDecodedFrames(decoded);
                 setDroppedFrames(dropped);
             }, 2000);
+
         } catch (error) {
             const isShakaError = error && typeof error === "object"
                 && (typeof error.code === "number" || Array.isArray(error.data));
@@ -747,13 +987,45 @@ export default function ShakaMkvLab() {
         try {
             if (kind === "text" && !value) {
                 player.selectTextTrack(null);
+                player.setTextTrackVisibility?.(false);
                 setSelectedTracks((current) => ({...current, text: ""}));
                 appendLog("SUCCESS", "Subtitles turned off.");
                 return;
             }
 
-            const track = collection.find((item) => String(item.id) === String(value));
-            if (!track) throw new Error("The selected track ID is no longer available.");
+            const staleTrack = (tracks[kind] || []).find((item) => String(item.id) === String(value));
+            let track = collection.find((item) => String(item.id) === String(value));
+            if (!track && staleTrack) {
+                const matches = collection.filter((item) =>
+                    item.language === staleTrack.language
+                    && item.codecs === staleTrack.codecs
+                    && item.label === staleTrack.label
+                    && (item.width || 0) === (staleTrack.width || 0)
+                    && (item.height || 0) === (staleTrack.height || 0)
+                    && (item.channelsCount || 0) === (staleTrack.channelsCount || 0));
+                if (matches.length === 1) track = matches[0];
+            }
+            if (!track && collection.length === 1) track = collection[0];
+
+            if (!track) {
+                refreshTracks(player, false);
+                appendLog("WARN", "The selected track changed while Shaka refreshed its track list. The current track list has been reloaded; select again.", {
+                    kind,
+                    requestedTrackId: value,
+                    availableTrackIds: collection.map((item) => item.id),
+                });
+                return;
+            }
+
+            if (track.active) {
+                setSelectedTracks((current) => ({...current, [kind]: String(track.id)}));
+                appendLog("INFO", "The selected " + kind + " track is already active; no redundant Shaka selection was issued.", {
+                    trackId: track.id,
+                    label: track.label || "",
+                    language: track.language || "",
+                });
+                return;
+            }
 
             if (kind === "audio") player.selectAudioTrack(track, 3);
             else if (kind === "video") player.selectVideoTrack(track, true, 3);
@@ -804,30 +1076,50 @@ export default function ShakaMkvLab() {
         if (player) void player.destroy();
     }, []);
 
-    const onVideoPlaying = () => {
+    const onMediaPlaying = (event) => {
+        const media = event.currentTarget;
         setPlaying(true);
-        appendLog("SUCCESS", "Video playback started.", {
-            currentTimeSeconds: Number((videoRef.current?.currentTime || 0).toFixed(2)),
-            muted: Boolean(videoRef.current?.muted),
-            volume: videoRef.current?.volume ?? null,
+        appendLog("SUCCESS", "Media playback started.", {
+            mediaKind,
+            currentTimeSeconds: Number((media.currentTime || 0).toFixed(2)),
+            muted: Boolean(media.muted),
+            volume: media.volume ?? null,
         });
     };
 
-    const onVideoPause = () => {
+    const onMediaPause = () => {
         setPlaying(false);
-        appendLog("INFO", "Video playback paused.");
+        appendLog("INFO", "Media playback paused.");
     };
 
-    const onVideoError = () => {
-        const mediaError = videoRef.current?.error;
+    const onMediaError = (event) => {
+        const mediaError = event.currentTarget?.error;
+        const errorNames = {
+            1: "MEDIA_ERR_ABORTED",
+            2: "MEDIA_ERR_NETWORK",
+            3: "MEDIA_ERR_DECODE",
+            4: "MEDIA_ERR_SRC_NOT_SUPPORTED",
+        };
         appendLog("ERROR", "Browser media element reported an error.", {
+            mediaKind,
             code: mediaError?.code ?? null,
-            message: mediaError?.message || "No browser media error message was provided.",
+            codeName: errorNames[mediaError?.code] || "UNKNOWN",
+            message: mediaError?.message || "The browser did not provide a media error message. Check codec/container support and the network log.",
         });
     };
 
-    const onVideoWaiting = () => appendLog("WARN", "Browser video element is waiting for media data.");
-    const onVideoCanPlay = () => appendLog("SUCCESS", "Browser video element reports canplay.");
+    const onMediaWaiting = () => appendLog("WARN", "Browser media element is waiting for media data.");
+    const onMediaCanPlay = () => appendLog("SUCCESS", "Browser media element reports canplay.");
+    const onMediaLoadedMetadata = (event) => {
+        const media = event.currentTarget;
+        appendLog("INFO", "Browser media metadata became available.", {
+            mediaKind,
+            durationSeconds: Number.isFinite(media.duration) ? Math.round(media.duration) : null,
+            videoWidth: media.videoWidth || null,
+            videoHeight: media.videoHeight || null,
+            audioTracksExposed: media.audioTracks?.length ?? "not exposed by browser",
+        });
+    };
 
     return <main className="min-h-screen bg-[#090d0a] px-4 py-5 text-white sm:px-6">
         <div className="mx-auto flex max-w-5xl flex-col gap-4">
@@ -837,8 +1129,8 @@ export default function ShakaMkvLab() {
                         <span className="h-2 w-2 rounded-full bg-emerald-400"/>
                         ISOLATED TEST · PRODUCTION PLAYER UNCHANGED
                     </div>
-                    <h1 className="mt-2 text-2xl font-semibold tracking-tight">MKV playback test</h1>
-                    <p className="mt-1 text-sm text-white/55">Enter a file ID. The page runs the checks and records the results.</p>
+                    <h1 className="mt-2 text-2xl font-semibold tracking-tight">Media playback compatibility lab</h1>
+                    <p className="mt-1 text-sm text-white/55">Test Matroska, adaptive manifests, video files and audio-only files using the best available browser playback path.</p>
                 </div>
                 <button type="button" className={buttonClass} onClick={() => navigate("/home")}>Back to files</button>
             </header>
@@ -865,23 +1157,37 @@ export default function ShakaMkvLab() {
             <section className="overflow-hidden rounded-xl border border-white/10 bg-black">
                 <video
                     ref={videoRef}
-                    className="aspect-video max-h-[65vh] w-full bg-black"
+                    className={mediaKind === "video" ? "aspect-video max-h-[65vh] w-full bg-black" : "hidden"}
                     controls
                     playsInline
-                    onPlaying={onVideoPlaying}
-                    onPause={onVideoPause}
-                    onError={onVideoError}
-                    onWaiting={onVideoWaiting}
-                    onCanPlay={onVideoCanPlay}
+                    preload="metadata"
+                    onPlaying={onMediaPlaying}
+                    onPause={onMediaPause}
+                    onError={onMediaError}
+                    onWaiting={onMediaWaiting}
+                    onCanPlay={onMediaCanPlay}
+                    onLoadedMetadata={onMediaLoadedMetadata}
+                />
+                <audio
+                    ref={audioRef}
+                    className={mediaKind === "audio" ? "w-full bg-black p-4" : "hidden"}
+                    controls
+                    preload="metadata"
+                    onPlaying={onMediaPlaying}
+                    onPause={onMediaPause}
+                    onError={onMediaError}
+                    onWaiting={onMediaWaiting}
+                    onCanPlay={onMediaCanPlay}
+                    onLoadedMetadata={onMediaLoadedMetadata}
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#111713] px-4 py-3 text-xs text-white/60">
                     <span>{loaded ? (playing ? "Playing" : "Stream loaded") : loading ? "Test in progress" : "No test loaded"}</span>
                     <span>Range: {rangeStatus}</span>
-                    <span>Frames: {decodedFrames ?? "—"} decoded · {droppedFrames ?? "—"} dropped</span>
+                    <span>{mediaKind === "video" ? "Frames: " + (decodedFrames ?? "—") + " decoded · " + (droppedFrames ?? "—") + " dropped" : "Audio stream"}</span>
                 </div>
             </section>
 
-            {loaded && <section className="rounded-xl border border-white/10 bg-[#111713] p-4">
+            {loaded && playbackMode === "shaka" && <section className="rounded-xl border border-white/10 bg-[#111713] p-4">
                 <h2 className="mb-3 text-sm font-semibold">Tracks discovered by Shaka</h2>
                 <div className="grid gap-3 sm:grid-cols-3">
                     {[
@@ -934,7 +1240,7 @@ export default function ShakaMkvLab() {
                 <p className="mt-2 text-[11px] text-white/35">The log is kept in this page only. Copy it and paste it into the chat when a test fails.</p>
             </section>
 
-            <p className="text-center text-[11px] leading-5 text-white/30">Shaka Player {SHAKA_VERSION} experimental build. This is a separate test page and does not change the production player, backend streaming, or Android Media3.</p>
+            <p className="text-center text-[11px] leading-5 text-white/30">Shaka Player {SHAKA_VERSION} experimental build for Matroska and adaptive manifests; native HTML media playback for progressive audio/video files. This lab does not transcode unsupported formats or change the production player, backend streaming, or Android Media3.</p>
         </div>
     </main>;
 }

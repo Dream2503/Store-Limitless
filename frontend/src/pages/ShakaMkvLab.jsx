@@ -253,10 +253,10 @@ function waitForMediaBuffer(element, minimumAheadSeconds = 1.5, timeoutMs = 4500
                     ahead = Math.max(ahead, end - current);
                 }
             }
-            // Prefer a measured forward buffer. HAVE_FUTURE_DATA is a fallback
-            // for browser implementations that do not expose useful live ranges.
-            return ahead >= minimumAheadSeconds || (element.readyState >= 3 && ahead >= 1.25)
-                || (element.readyState >= 3 && element.buffered.length === 0);
+            // Do not treat a single decodable packet as a useful prebuffer.
+            // Require a real forward TimeRange so the video does not race ahead
+            // while the independent transcoded stream is still catching up.
+            return ahead >= minimumAheadSeconds;
         };
         const finish = (ready) => {
             if (settled) return;
@@ -1480,8 +1480,8 @@ export default function ShakaMkvLab() {
 
         const buffered = await bufferPromise;
         if (generation !== audioSelectionGenerationRef.current) return false;
-        if (!buffered && audio.readyState < 3) {
-            throw new Error("The selected audio did not build enough forward buffer to start playback.");
+        if (!buffered) {
+            throw new Error("The selected audio did not build the required five-second forward buffer to start playback.");
         }
 
         // The silent priming pass may have advanced its own clock while video was

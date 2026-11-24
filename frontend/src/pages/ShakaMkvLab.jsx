@@ -1705,6 +1705,14 @@ export default function ShakaMkvLab() {
         audio.pause();
 
         const mediaSource = audioMediaSourceRef.current;
+        const sourceBuffer = audioSourceBufferRef.current;
+        if (sourceBuffer?.updating) {
+            try {
+                sourceBuffer.abort();
+            } catch {
+                // The source may already be detached by a concurrent seek.
+            }
+        }
         if (mediaSource && mediaSource.readyState === "open") {
             try {
                 mediaSource.endOfStream();
@@ -1797,6 +1805,11 @@ export default function ShakaMkvLab() {
                         reject(new Error("Audio SourceBuffer failed while waiting for its previous segment."));
                     }, {once: true});
                 });
+            }
+
+            if (generation !== audioSelectionGenerationRef.current
+                || audioSourceBufferRef.current !== sourceBuffer) {
+                return false;
             }
 
             // Each cached fMP4 segment has its own init section and a local zero-based
@@ -2191,8 +2204,13 @@ export default function ShakaMkvLab() {
         }
 
         void seekPreparedAudioAt(targetTime, externalAudioShouldPlayRef.current).catch((error) => {
-            appendLog("ERROR", "Could not seek the prepared audio cache.", {
+            setAudioConversionLoading(false);
+            setAudioConversionLabel("");
+            setExternalAudioPlaying(false);
+            audioBufferReadyRef.current = false;
+            appendLog("ERROR", "Could not seek the live-demuxed audio segment. The Hindi track remains selected and Play can retry the destination window.", {
                 message: error?.message || String(error),
+                targetTimeSeconds: Number(Math.max(0, targetTime).toFixed(3)),
             });
         });
     };

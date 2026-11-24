@@ -549,12 +549,26 @@ async def _ensure_transcoded_audio(
             # the process while the Discord-backed source is still being streamed.
             stderr_task = asyncio.create_task(process.stderr.read())
 
-            async for chunk in stream.stream():
-                process.stdin.write(chunk)
-                await process.stdin.drain()
+            source_iterator = stream.stream()
+            try:
+                async for chunk in source_iterator:
+                    try:
+                        process.stdin.write(chunk)
+                        await process.stdin.drain()
+                    except (BrokenPipeError, ConnectionResetError):
+                        # FFmpeg can reject an unsupported/malformed stream before
+                        # the source has finished downloading. Stop feeding bytes,
+                        # close the generator, then report FFmpeg's stderr below.
+                        break
+            finally:
+                await source_iterator.aclose()
 
             process.stdin.close()
-            await process.stdin.wait_closed()
+            try:
+                await process.stdin.wait_closed()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
             return_code = await process.wait()
             stderr = await stderr_task
 

@@ -2168,7 +2168,7 @@ export default function ShakaMkvLab() {
                 {audioConversionLoading && <p className="mt-3 text-xs text-amber-300">Buffering {audioConversionLabel || "selected"} audio. The video waits for a 5-second Opus prebuffer before both clocks resume.</p>}
                 {externalAudioActive && externalAudioPlaying && !audioConversionLoading && <p className="mt-3 text-xs text-emerald-300">Playing the selected source audio. Video and audio are synchronized; the original MKV remains unchanged.</p>}
                 {externalAudioActive && !externalAudioPlaying && !audioConversionLoading && <p className="mt-3 text-xs text-white/60">Hindi audio selected. Press Play to start it from the current video position.</p>}
-                <p className="mt-3 text-xs leading-5 text-white/40">All source audio tracks are listed. Browser-incompatible tracks are converted to Opus while they stream, rather than waiting for the entire MKV to finish converting.</p>
+                <p className="mt-3 text-xs leading-5 text-white/40">English AAC plays directly through Shaka. Browser-incompatible Hindi E-AC-3 needs FFmpeg conversion into Opus, so it builds a short forward buffer first; after that, audio and video resume together. The original MKV is never re-encoded.</p>
             </section>}
 
             <section className="rounded-xl border border-white/10 bg-[#111713] p-4">

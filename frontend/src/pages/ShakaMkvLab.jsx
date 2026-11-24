@@ -1076,6 +1076,9 @@ export default function ShakaMkvLab() {
         setTracks({audio: [], video: [], text: []});
         setSourceAudioTracks([]);
         setSelectedSourceAudioIndex("");
+        audioSelectionGenerationRef.current += 1;
+        suppressAudioPauseRef.current = true;
+        externalAudioStartTimeRef.current = 0;
         setExternalAudioActive(false);
         externalAudioActiveRef.current = false;
         setAudioConversionLoading(false);

@@ -511,36 +511,40 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const audioMergerRef = useRef(null);
     const audioDownmixRef = useRef(null);
     const audioChannelGainsRef = useRef([]);
+    const audioRoutingChannelsRef = useRef(null);
     const audioCompressorRef = useRef(null);
     const audioGainRef = useRef(null);
 
-    const ensureBrowserAudioGraph = useCallback((sourceChannels = 0) => {
-        const video = videoRef.current;
-        if (!video) return false;
-        if (audioGainRef.current && audioCompressorRef.current && audioContextRef.current) return true;
+    // MKV track inventory runs asynchronously. A Colab tunnel may be slow enough
+    // that playback starts before the channel count is known. Keep the single
+    // MediaElementAudioSourceNode alive, but allow its downstream routing to be
+    // rebuilt as soon as Matroska metadata reveals the actual channel layout.
+    const configureBrowserAudioRouting = useCallback((sourceChannels = 0) => {
+        const context = audioContextRef.current;
+        const source = audioSourceRef.current;
+        const compressor = audioCompressorRef.current;
+        if (!context || !source || !compressor) return false;
 
-        const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
-        if (!AudioContextConstructor) return false;
-
-        let context = null;
-        let source = null;
-        let splitter = null;
-        let merger = null;
-        let downmix = null;
-        let compressor = null;
-        let gain = null;
-        const channelGains = [];
+        const knownSurroundChannels = sourceChannels === 6 || sourceChannels === 8
+            ? sourceChannels
+            : 0;
+        if (audioRoutingChannelsRef.current === knownSurroundChannels) return true;
 
         try {
-            context = new AudioContextConstructor();
-            source = context.createMediaElementSource(video);
+            source.disconnect();
+            audioSplitterRef.current?.disconnect();
+            audioMergerRef.current?.disconnect();
+            audioDownmixRef.current?.disconnect();
+            audioChannelGainsRef.current.forEach((node) => node.disconnect());
 
-            // Keep the browser from silently discarding a 5.1 center/dialogue
-            // channel: Matroska exposes the selected track's channel count, so
-            // build an explicit center-aware matrix for known 5.1/7.1 sources.
-            if (sourceChannels === 6 || sourceChannels === 8) {
-                splitter = context.createChannelSplitter(sourceChannels);
-                splitter.channelCount = sourceChannels;
+            let splitter = null;
+            let merger = null;
+            let downmix = null;
+            const channelGains = [];
+
+            if (knownSurroundChannels) {
+                splitter = context.createChannelSplitter(knownSurroundChannels);
+                splitter.channelCount = knownSurroundChannels;
                 splitter.channelCountMode = "explicit";
                 splitter.channelInterpretation = "discrete";
 
@@ -555,32 +559,76 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                     channelGains.push(channelGain);
                 };
 
-                // Channel order: L, R, C, LFE, surround/back L, surround/back R.
-                // Lift the center channel slightly so dialogue is not buried by
-                // crowd/music effects mixed into the other channels.
+                // Matroska's default 5.1/7.1 speaker order:
+                // L, R, C, LFE, surround/back L, surround/back R.
+                // Keep dialogue from the center channel in both stereo outputs.
                 route(0, 0, 1);
                 route(1, 1, 1);
                 route(2, 0, 1.4);
                 route(2, 1, 1.4);
                 route(3, 0, 0.25);
                 route(3, 1, 0.25);
-                route(4, 0, sourceChannels === 8 ? 0.5 : 0.65);
-                route(5, 1, sourceChannels === 8 ? 0.5 : 0.65);
-                if (sourceChannels === 8) {
+                route(4, 0, knownSurroundChannels === 8 ? 0.5 : 0.65);
+                route(5, 1, knownSurroundChannels === 8 ? 0.5 : 0.65);
+                if (knownSurroundChannels === 8) {
                     route(6, 0, 0.5);
                     route(7, 1, 0.5);
                 }
+
                 source.connect(splitter);
+                merger.connect(compressor);
             } else {
-                // Explicit speaker-aware downmix for stereo output. The Web
-                // Audio speaker matrix folds a 5.1 center channel into both
-                // outputs (rather than treating multichannel audio as discrete).
+                // Fallback while metadata is unavailable: use the Web Audio
+                // speaker downmix rather than treating multichannel data as
+                // discrete stereo and accidentally dropping the center channel.
                 downmix = context.createGain();
                 downmix.channelCount = 2;
                 downmix.channelCountMode = "explicit";
                 downmix.channelInterpretation = "speakers";
                 source.connect(downmix);
+                downmix.connect(compressor);
             }
+
+            audioSplitterRef.current = splitter;
+            audioMergerRef.current = merger;
+            audioDownmixRef.current = downmix;
+            audioChannelGainsRef.current = channelGains;
+            audioRoutingChannelsRef.current = knownSurroundChannels;
+
+            console.info("StoreLimitless browser audio routing configured", {
+                detectedSourceChannels: knownSurroundChannels || "unknown",
+                downmix: knownSurroundChannels ? "center-boosted surround-to-stereo" : "speaker-aware stereo fallback",
+                dialogueChannelBoost: knownSurroundChannels ? "center channel lifted to 1.4x into both stereo outputs" : "waiting for Matroska channel metadata",
+            });
+            return true;
+        } catch (error) {
+            console.warn("StoreLimitless could not configure browser audio channel routing:", error);
+            return false;
+        }
+    }, []);
+
+    const ensureBrowserAudioGraph = useCallback((sourceChannels = 0) => {
+        const video = videoRef.current;
+        if (!video) return false;
+
+        if (audioGainRef.current && audioCompressorRef.current && audioContextRef.current) {
+            if (sourceChannels === 6 || sourceChannels === 8) {
+                configureBrowserAudioRouting(sourceChannels);
+            }
+            return true;
+        }
+
+        const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextConstructor) return false;
+
+        let context = null;
+        let source = null;
+        let compressor = null;
+        let gain = null;
+
+        try {
+            context = new AudioContextConstructor();
+            source = context.createMediaElementSource(video);
 
             compressor = context.createDynamicsCompressor();
             compressor.channelCount = 2;
@@ -597,9 +645,6 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             gain.channelCountMode = "explicit";
             gain.channelInterpretation = "speakers";
             gain.gain.value = 1;
-
-            if (merger) merger.connect(compressor);
-            else downmix.connect(compressor);
             compressor.connect(gain);
 
             // The player is intended for laptop/headphone stereo playback.
@@ -615,12 +660,13 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
 
             audioContextRef.current = context;
             audioSourceRef.current = source;
-            audioSplitterRef.current = splitter;
-            audioMergerRef.current = merger;
-            audioDownmixRef.current = downmix;
-            audioChannelGainsRef.current = channelGains;
+            audioRoutingChannelsRef.current = null;
             audioCompressorRef.current = compressor;
             audioGainRef.current = gain;
+
+            if (!configureBrowserAudioRouting(sourceChannels)) {
+                throw new Error("Could not establish a browser audio channel route.");
+            }
 
             // Web Audio now owns volume scaling. Keep the media element at unity.
             video.volume = 1;
@@ -630,23 +676,41 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             });
             console.info("StoreLimitless browser audio graph initialized", {
                 detectedSourceChannels: sourceChannels || "unknown",
-                downmix: sourceChannels === 6 || sourceChannels === 8 ? "center-boosted surround-to-stereo" : "explicit speaker-to-stereo",
-                dialogueChannelBoost: sourceChannels === 6 || sourceChannels === 8 ? "center channel lifted to 1.4x into both stereo outputs" : "standard speaker matrix",
+                routingCanUpgradeAfterInventory: true,
             });
             return true;
         } catch (error) {
             console.warn("StoreLimitless could not initialize browser audio processing:", error);
             source?.disconnect();
-            splitter?.disconnect();
-            merger?.disconnect();
-            downmix?.disconnect();
-            channelGains.forEach((node) => node.disconnect());
+            audioSplitterRef.current?.disconnect();
+            audioMergerRef.current?.disconnect();
+            audioDownmixRef.current?.disconnect();
+            audioChannelGainsRef.current.forEach((node) => node.disconnect());
             compressor?.disconnect();
             gain?.disconnect();
             if (context) void context.close().catch(() => {});
+            audioContextRef.current = null;
+            audioSourceRef.current = null;
+            audioSplitterRef.current = null;
+            audioMergerRef.current = null;
+            audioDownmixRef.current = null;
+            audioChannelGainsRef.current = [];
+            audioRoutingChannelsRef.current = null;
+            audioCompressorRef.current = null;
+            audioGainRef.current = null;
             return false;
         }
-    }, []);
+    }, [configureBrowserAudioRouting]);
+
+    // Upgrade an already-running fallback downmix when the asynchronous
+    // Matroska header scan finishes after playback has begun.
+    useEffect(() => {
+        if (!isNativeMedia3 && (browserAudioChannelCount === 6 || browserAudioChannelCount === 8)) {
+            if (audioContextRef.current && audioGainRef.current) {
+                configureBrowserAudioRouting(browserAudioChannelCount);
+            }
+        }
+    }, [browserAudioChannelCount, configureBrowserAudioRouting, isNativeMedia3]);
 
     const togglePlayback = useCallback(() => {
         const video = videoRef.current;
@@ -1525,6 +1589,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             audioSplitterRef.current = null;
             audioMergerRef.current = null;
             audioDownmixRef.current = null;
+            audioRoutingChannelsRef.current = null;
             audioSourceRef.current = null;
             audioContextRef.current = null;
         };

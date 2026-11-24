@@ -27,7 +27,6 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.SubtitleView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -60,9 +59,10 @@ internal class NativeMedia3Controller(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
-    private var surfaceContainer: AspectRatioFrameLayout? = null
+    private var surfaceContainer: FrameLayout? = null
     private var textureView: TextureView? = null
     private var subtitleView: SubtitleView? = null
+    private var videoAspectRatio = 0f
     private var activeUrl: String? = null
     private var savedSystemUiVisibility: Int? = null
     private var savedRootPadding: IntArray? = null
@@ -105,7 +105,9 @@ internal class NativeMedia3Controller(
             }
 
             releasePlayer(keepSurface = true)
+            videoAspectRatio = 0f
             ensureSurface()
+            updateVideoSurfaceLayout()
             activeUrl = streamUrl
 
             try {
@@ -181,9 +183,12 @@ internal class NativeMedia3Controller(
                         val height = videoSize.height.toFloat()
                         if (width > 0f && height > 0f) {
                             val ratio = width * videoSize.pixelWidthHeightRatio / height
-                            surfaceContainer?.setAspectRatio(
-                                if (videoSize.unappliedRotationDegrees % 180 == 0) ratio else 1f / ratio,
-                            )
+                            // Size the native TextureView itself to the fitted
+                            // video rectangle. Centering is explicit instead of
+                            // relying on AspectRatioFrameLayout's child placement,
+                            // which could leave portrait output anchored to one side.
+                            videoAspectRatio = if (videoSize.unappliedRotationDegrees % 180 == 0) ratio else 1f / ratio
+                            updateVideoSurfaceLayout()
                         }
                     }
 
@@ -341,6 +346,47 @@ internal class NativeMedia3Controller(
         params.gravity = Gravity.TOP or Gravity.LEFT
         container.layoutParams = params
         container.visibility = if (player != null) android.view.View.VISIBLE else android.view.View.GONE
+        container.post { updateVideoSurfaceLayout() }
+    }
+
+    /**
+     * Fit the video and bitmap-subtitle surfaces inside the React player bounds.
+     * The native container stays full-size and black; the two content surfaces
+     * get identical, explicitly centered dimensions so portrait/square videos
+     * have equal blank bars on their left and right instead of hugging an edge.
+     */
+    private fun updateVideoSurfaceLayout() {
+        val container = surfaceContainer ?: return
+        val containerWidth = container.width
+        val containerHeight = container.height
+        if (containerWidth <= 0 || containerHeight <= 0) return
+
+        val ratio = videoAspectRatio
+        val (contentWidth, contentHeight) = if (ratio.isFinite() && ratio > 0f) {
+            val containerRatio = containerWidth.toFloat() / containerHeight.toFloat()
+            if (containerRatio > ratio) {
+                containerHeight * ratio
+                    .toInt()
+                    .coerceAtLeast(1) to containerHeight
+            } else {
+                containerWidth to (containerWidth / ratio)
+                    .toInt()
+                    .coerceAtLeast(1)
+            }
+        } else {
+            containerWidth to containerHeight
+        }
+
+        textureView?.layoutParams = FrameLayout.LayoutParams(
+            contentWidth,
+            contentHeight,
+            Gravity.CENTER,
+        )
+        subtitleView?.layoutParams = FrameLayout.LayoutParams(
+            contentWidth,
+            contentHeight,
+            Gravity.CENTER,
+        )
     }
 
     fun setFullscreen(enabled: Boolean) = onMain { setFullscreenInternal(enabled) }
@@ -421,11 +467,18 @@ internal class NativeMedia3Controller(
             isFocusable = false
             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val container = AspectRatioFrameLayout(activity).apply {
-            setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT)
-            setBackgroundColor(Color.TRANSPARENT)
+        val container = FrameLayout(activity).apply {
+            // Keep the complete React player rectangle opaque black. The video
+            // and native bitmap subtitle surfaces are separately fitted/centered
+            // inside it by updateVideoSurfaceLayout().
+            setBackgroundColor(Color.BLACK)
+            clipChildren = true
+            clipToPadding = true
             isClickable = false
             isFocusable = false
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                updateVideoSurfaceLayout()
+            }
             addView(
                 texture,
                 FrameLayout.LayoutParams(
@@ -496,7 +549,10 @@ internal class NativeMedia3Controller(
             surfaceContainer = null
             textureView = null
             subtitleView = null
+            videoAspectRatio = 0f
         } else {
+            videoAspectRatio = 0f
+            updateVideoSurfaceLayout()
             updateSurfaceVisibility(false)
         }
     }

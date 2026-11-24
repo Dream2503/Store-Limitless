@@ -159,8 +159,8 @@ function classifyMediaStream(contentType, filename) {
 
     const isMatroska = /matroska|x-mkv/i.test(mimeType)
         || ["mkv", "mka", "mks", "mk3d"].includes(extension);
-    const isManifest = /application\/dash\+xml|application\/vnd\.apple\.mpegurl|application\/x-mpegurl|application\/vnd\.ms-sstr\+xml/i.test(mimeType)
-        || ["mpd", "m3u8", "m3u", "ism"].includes(extension);
+    const isManifest = /application\/dash\+xml|application\/vnd\.apple\.mpegurl|application\/x-mpegurl/i.test(mimeType)
+        || ["mpd", "m3u8", "m3u"].includes(extension);
 
     const isAudio = mimeType.startsWith("audio/")
         || (AUDIO_FILE_EXTENSIONS.has(extension) && !mimeType.startsWith("video/"));
@@ -419,8 +419,7 @@ async function runBrowserCodecPreflight(appendLog) {
             ...(candidate.kind === "video"
                 ? {width: 1920, height: 1080, bitrate: 12000000, framerate: 30}
                 : {
-                    channels: ["ac-3", "ec-3"].includes(candidate.mseMime.includes("ac-3") ? "ac-3" : "")
-                        ? "6" : "2",
+                    channels: candidate.label === "AC-3 in MP4" || candidate.label === "E-AC-3 in MP4" ? "6" : "2",
                     bitrate: candidate.mseMime.includes("ac-3") || candidate.mseMime.includes("ec-3") ? 640000 : 192000,
                     samplerate: 48000,
                 }),

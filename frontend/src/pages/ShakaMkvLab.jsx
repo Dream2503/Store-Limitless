@@ -79,7 +79,7 @@ function requestTypeLabel(shaka, value) {
 }
 
 function safeErrorValue(value) {
-    if (typeof value === "string" && /^https?:\\/\\//i.test(value)) return "[private stream URL redacted]";
+    if (typeof value === "string" && (value.startsWith("http://") || value.startsWith("https://"))) return "[private stream URL redacted]";
     if (value instanceof Error || (value && typeof value === "object" && value.message && value.name)) {
         return {name: value.name || "Error", message: value.message || String(value)};
     }

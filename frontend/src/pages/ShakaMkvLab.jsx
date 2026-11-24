@@ -1007,11 +1007,20 @@ export default function ShakaMkvLab() {
                         streamUrl + "/audio/" + track.audioIndex + "/prepare/status",
                         {cache: "no-store"},
                     );
-                    const result = await response.json().catch(() => ({}));
+                    let result = await response.json().catch(() => ({}));
                     if (!response.ok) throw new Error(result.detail || "HTTP " + response.status);
+                    if (result.status === "not_started") {
+                        const retryResponse = await fetch(
+                            streamUrl + "/audio/" + track.audioIndex + "/prepare",
+                            {method: "POST", cache: "no-store"},
+                        );
+                        result = await retryResponse.json().catch(() => ({}));
+                        if (!retryResponse.ok) throw new Error(result.detail || "HTTP " + retryResponse.status);
+                    }
                     return [String(track.audioIndex), result];
                 }));
 
+                if (generation !== audioPreparationGenerationRef.current || activeStreamUrlRef.current !== streamUrl) return;
                 const next = Object.fromEntries(results);
                 setAudioPreparation((current) => ({...current, ...next}));
 

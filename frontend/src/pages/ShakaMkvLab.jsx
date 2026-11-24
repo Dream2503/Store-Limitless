@@ -133,6 +133,7 @@ export default function ShakaMkvLab() {
     const [rangeStatus, setRangeStatus] = useState("Not tested");
     const [loaded, setLoaded] = useState(false);
     const [playing, setPlaying] = useState(false);
+    const [hasPlayed, setHasPlayed] = useState(false);
     const [tracks, setTracks] = useState({audio: [], video: [], text: []});
     const [selectedTracks, setSelectedTracks] = useState({audio: "", video: "", text: ""});
     const [inspection, setInspection] = useState(null);
@@ -346,6 +347,7 @@ export default function ShakaMkvLab() {
         setError("");
         setLoaded(false);
         setPlaying(false);
+        setHasPlayed(false);
         setTracks({audio: [], video: [], text: []});
         setSelectedTracks({audio: "", video: "", text: ""});
         setDroppedFrames(null);
@@ -503,6 +505,7 @@ export default function ShakaMkvLab() {
             },
             playback: {
                 loaded,
+                playedAtLeastOnce: hasPlayed,
                 playing: Boolean(video && !video.paused && !video.ended),
                 rangeStatus,
                 seekResult,
@@ -617,7 +620,13 @@ export default function ShakaMkvLab() {
 
             <section className="grid gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(280px,1fr)]">
                 <div className="overflow-hidden rounded-xl border border-white/10 bg-black">
-                    <video ref={videoRef} className="aspect-video w-full bg-black" controls playsInline/>
+                    <video
+                        ref={videoRef}
+                        className="aspect-video w-full bg-black"
+                        controls
+                        playsInline
+                        onPlay={() => setHasPlayed(true)}
+                    />
                     <div className="border-t border-white/10 bg-[#111713] p-3 text-xs text-white/60">{message}</div>
                     {error && <div className="border-t border-red-500/20 bg-red-500/10 p-3 text-sm text-red-200">{error}</div>}
                 </div>
@@ -737,7 +746,7 @@ export default function ShakaMkvLab() {
                         <tbody>{results.map((item, index) => <tr key={item.recordedAt + "-" + index} className="border-t border-white/10">
                             <td className="py-2 pr-3">{item.browser.browser}<div className="text-white/40">{item.browser.platform}</div></td>
                             <td className="py-2 pr-3">{item.file.name}</td>
-                            <td className="py-2 pr-3">{item.playback.loaded ? "Loaded" : "Failed"}</td>
+                            <td className="py-2 pr-3">{item.playback.playedAtLeastOnce ? "Played" : item.playback.loaded ? "Loaded, not played" : "Failed to load"}</td>
                             <td className="py-2 pr-3">{item.playback.seekResult}</td>
                             <td className="py-2 pr-3">{item.playback.audioSyncResult}</td>
                             <td className="py-2">{item.playback.droppedFrames === null ? "—" : item.playback.droppedFrames}</td>

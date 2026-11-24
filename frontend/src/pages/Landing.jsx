@@ -30,7 +30,7 @@ const features = [{
 }, {
     icon: "content_paste",
     title: "Cross-device clipboard",
-    description: "Save text and supported images to your account, then retrieve them when you sign in on another device.",
+    description: "Save text and any file under 10 MB to your account, then retrieve them when you sign in on another device.",
     guide: "/guide/clipboard-media",
 }, {
     icon: "movie",

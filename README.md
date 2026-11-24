@@ -843,25 +843,21 @@ preview depends on the browser's supported codecs; VLC can handle formats the br
 
 Treat the copied stream URL as a bearer link: anyone who has it can access the shared file, and the current signed-token format has no expiry timestamp.
 
-#### Isolated Shaka MKV compatibility lab
+#### Isolated media playback compatibility lab
 
-The authenticated `/shaka-mkv-lab` route is a simple file-ID test page. Enter a numeric StoreLimitless file ID and click **Run test**. The page uses the current login to create a private session-bound stream and then automatically:
+The authenticated `/shaka-mkv-lab` route is a format-aware diagnostic player. Enter a numeric StoreLimitless file ID and click **Run test**. It creates a private, session-bound stream URL and reads the stream's metadata with `HEAD` before making a two-byte HTTP Range request. The lab uses the stored filename and MIME type to choose a playback path:
 
-- Checks the stream's HTTP byte-range response.
-- Loads the pinned Shaka Player 5.3.6 experimental Matroska bundle, runs automatic MediaSource/MediaCapabilities probes for HEVC Main/Main 10 and common audio/video codecs, parses the actual Matroska TrackEntries with Shaka's own parser to report each track's CodecID and exact codec support, then attempts to load the MKV.
-- Reports every audio, video and text subtitle track Shaka exposes, including its codec, language, MIME type and relevant track details.
-- Queries the browser's MediaCapabilities API for discovered audio/video codecs where it can form a codec configuration.
-- Attempts a seek and records browser playback errors, track-selection results and decoded/dropped frame counters.
+- **Matroska:** `.mkv`, `.mka`, `.mks` and `.mk3d` use the pinned Shaka Player 5.3.6 experimental Matroska parser. This includes video MKVs and audio-only MKA files. It parses the actual Matroska TrackEntries, logs CodecID, type, language, dimensions, channels, codec-private metadata, and probes the corresponding MediaSource output type.
+- **Adaptive manifests:** DASH `.mpd` and HLS `.m3u8` / `.m3u` files are passed to Shaka. HLS may fall back to native browser playback when the browser advertises native support. A manifest whose segment URLs are relative to sibling files in StoreLimitless is not automatically expanded into separate private file URLs by this single-file stream endpoint; those segments must already be reachable by the browser.
+- **Progressive media:** common MP4/M4V, MOV, WebM, Ogg video/audio, MP3, AAC, M4A, Opus, FLAC and WAV files use the browser's native `<video>` or `<audio>` element. Actual playback depends on the browser's decoder and container support. Other recognized extensions may still fail when the browser cannot decode them.
 
-The player remains visible with audio, video and subtitle selectors. Press Play and listen to verify sound; browser APIs can report track discovery and playback events but cannot confirm that audio physically reaches the speakers or independently measure perceived A/V sync. If no text subtitle tracks appear, bitmap PGS may be unsupported by the experimental MKV parser; this does not prove the file has no subtitle streams.
+The codec preflight reports native `canPlayType()` and MediaSource `isTypeSupported()` separately, using container-appropriate MIME types (for example, MP3 as `audio/mpeg` and Vorbis as Ogg/WebM rather than MP4). These are capability hints, not a promise that every profile, channel layout, or real file can decode. The actual Matroska tracks are checked separately. Shaka track selectors appear for Shaka sources and expose the audio, video and text subtitle tracks Shaka reports; track selection re-resolves stale IDs against the current track list and avoids redundant selection of an already-active track.
 
-All test messages appear in the on-page log with timestamps and SUCCESS, INFO, NETWORK, WARN, TRACK or ERROR labels. Shaka request logs include request type and requested byte range; response logs include HTTP status, Content-Range, Content-Length, content type and received byte count. Shaka retry events and errors include the error code name, severity, category, request type and safely redacted error data. Use **Copy logs** to paste the complete diagnostic output into a support chat. The log deliberately omits the private stream token and signed URL. Logs stay in the page and are not uploaded or saved to local storage.
+The lab logs stream classification, detected MIME type, HTTP range responses, Shaka requests/retries, discovered tracks, native media errors, seek results and decoded/dropped video frame counters. Press Play and listen to verify sound; browser APIs cannot confirm that audio physically reaches the speakers or independently measure perceived A/V sync. Bitmap PGS/VobSub subtitles may not be exposed by the experimental Matroska parser.
 
-This experiment remains isolated: it does not replace the production HTML5 player, modify `ViewFile.jsx`, change FastAPI streaming, or touch Android Media3. Do not integrate Shaka into production until real files pass playback, track switching, seek, synchronization and frame-drop checks in the target browsers. If HEVC or AC-3 fails, evaluate a separate server-side fMP4 HLS/DASH remux path, AC-3 to AAC conversion, and PGS-to-WebVTT OCR. The hevc.js Shaka plugin is documented for fMP4 segment streams, not this raw-MKV parser, so it is not enabled here.
+This is a compatibility lab, not a universal transcoder. It does not install codecs into the browser, convert unsupported audio, re-encode video, or modify the original file. A format recognized by the lab is not guaranteed to be playable; unsupported media is reported through capability and playback diagnostics. The experiment remains isolated from the production HTML5 player in `ViewFile.jsx`, FastAPI streaming, and Android Media3.
 
-- `constants.js` centralizes the API URL, navigation entries, and shared keys/styles.
-- `utils.js` contains shared path, token, file-kind, route, and selection helpers. `getFileKind()` maps common code, configuration, text, Markdown,
-  PDF, audio, and video extensions to their viewer types.
+All log entries are timestamped and labelled SUCCESS, INFO, NETWORK, WARN, TRACK or ERROR. Shaka network logs include request type, byte range, response status, Content-Range, Content-Length, content type and received byte count. Error details are safely redacted: private stream tokens and signed URLs are never written to the log. Use **Copy logs** to paste diagnostic output into a support chat. Logs stay in the page and are not uploaded or saved to local storage.
 
 #### Dashboard hooks
 

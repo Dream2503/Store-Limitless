@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import cast
 from collections.abc import AsyncGenerator
 from urllib.parse import quote
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -24,9 +25,11 @@ from backend.database.redis_server import Redis
 from backend.server.jwt_handler import get_current_user
 from backend.server.security import create_public_zip_token, resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
 from backend.server.zip_stream import VirtualZip64Archive, ZipStreamEntry, stream_zip64
+from core.config import TRANSFER_PATH
 from core.storage import Database
 from core.stream import Stream
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
+from core.utils.binaries import get_ffmpeg_path
 from core.utils.discord_ import Discord
 from core.utils.progress import Progress
 from .upload_state import get_upload_job_metadata
@@ -466,6 +469,316 @@ async def public_stream_head(token: str, request: Request) -> Response:
 
     file = await _owned_public_file(token, request)
     return await _file_response(file, request, attachment=False, head_only=True)
+
+
+_AUDIO_TRANSCODE_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _audio_transcode_cache_path(file: File, audio_index: int, channels: int) -> Path:
+    """Build a private cache path from the immutable source file version and track settings."""
+
+    cache_key = sha256(
+        f"{_file_etag(file)}:{audio_index}:{channels}".encode("utf-8")
+    ).hexdigest()
+    return TRANSFER_PATH / "media-audio-cache" / f"{cache_key}.m4a"
+
+
+async def _ensure_transcoded_audio(
+        file: File,
+        audio_index: int,
+        channels: int,
+) -> Path:
+    """Transcode one Matroska audio stream to seekable AAC without re-encoding video."""
+
+    cache_path = _audio_transcode_cache_path(file, audio_index, channels)
+    lock = _AUDIO_TRANSCODE_LOCKS.setdefault(str(cache_path), asyncio.Lock())
+
+    async with lock:
+        if cache_path.is_file() and cache_path.stat().st_size > 0:
+            return cache_path
+
+        await asyncio.to_thread(cache_path.parent.mkdir, parents=True, exist_ok=True)
+        temporary_path = cache_path.with_name(
+            f"{cache_path.stem}.{uuid4().hex}.tmp.m4a"
+        )
+
+        try:
+            ffmpeg_path = await asyncio.to_thread(get_ffmpeg_path)
+        except Exception as error:
+            raise HTTPException(
+                status_code=503,
+                detail="FFmpeg is required to convert this audio track for browser playback.",
+                headers={"Access-Control-Allow-Origin": "*"},
+            ) from error
+
+        command = [
+            str(ffmpeg_path),
+            "-hide_banner",
+            "-loglevel", "error",
+            "-nostdin",
+            "-y",
+            "-i", "pipe:0",
+            "-map", f"0:a:{audio_index}",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-c:a", "aac",
+            "-profile:a", "aac_low",
+            "-b:a", "384k" if channels >= 6 else "192k",
+            "-ac", str(channels),
+            "-movflags", "+faststart",
+            "-f", "ipod",
+            str(temporary_path),
+        ]
+
+        stream = await Stream.prepare(file)
+        process: asyncio.subprocess.Process | None = None
+        stderr_task: asyncio.Task[bytes] | None = None
+
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            if process.stdin is None or process.stderr is None:
+                raise RuntimeError("FFmpeg did not create the required input/output pipes.")
+
+            # Drain stderr concurrently so a verbose FFmpeg failure cannot block
+            # the process while the Discord-backed source is still being streamed.
+            stderr_task = asyncio.create_task(process.stderr.read())
+
+            async for chunk in stream.stream():
+                process.stdin.write(chunk)
+                await process.stdin.drain()
+
+            process.stdin.close()
+            await process.stdin.wait_closed()
+            return_code = await process.wait()
+            stderr = await stderr_task
+
+            if return_code != 0:
+                detail = sanitize_sensitive_urls(
+                    stderr.decode("utf-8", "replace")
+                ).strip()[:600]
+                write_log(
+                    "WARNING",
+                    Database,
+                    "MEDIA AUDIO TRANSCODE",
+                    file.username,
+                    f"Audio transcode failed file_id={file.id} audio_index={audio_index} "
+                    f"exit_code={return_code} detail={detail!r}",
+                )
+                raise HTTPException(
+                    status_code=422,
+                    detail="FFmpeg could not convert the selected audio track. Check its codec and track index.",
+                    headers={"Access-Control-Allow-Origin": "*"},
+                )
+
+            if not temporary_path.is_file() or temporary_path.stat().st_size <= 0:
+                raise RuntimeError("FFmpeg completed without producing an audio file.")
+
+            await asyncio.to_thread(temporary_path.replace, cache_path)
+            write_log(
+                "INFO",
+                Database,
+                "MEDIA AUDIO TRANSCODE",
+                file.username,
+                f"Created browser-compatible audio cache file_id={file.id} "
+                f"audio_index={audio_index} channels={channels} "
+                f"size={cache_path.stat().st_size}",
+            )
+            return cache_path
+
+        except BaseException:
+            if process is not None and process.returncode is None:
+                process.kill()
+                await process.wait()
+            temporary_path.unlink(missing_ok=True)
+            if stderr_task is not None and not stderr_task.done():
+                stderr_task.cancel()
+                await asyncio.gather(stderr_task, return_exceptions=True)
+            raise
+
+
+async def _audio_cache_file_response(
+        cache_path: Path,
+        request: Request,
+        *,
+        head_only: bool,
+) -> Response:
+    """Serve a cached AAC file with the same single-range semantics as normal streams."""
+
+    size = cache_path.stat().st_size
+    etag_source = f"{cache_path.name}:{size}:{cache_path.stat().st_mtime_ns}"
+    etag = f'"{sha256(etag_source.encode("utf-8")).hexdigest()}"'
+    range_header = request.headers.get("range")
+    if_range = request.headers.get("if-range")
+
+    if range_header and if_range and if_range.strip() != etag:
+        range_header = None
+
+    start = 0
+    end = size - 1
+    partial = False
+
+    if range_header:
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+        if match is None:
+            return Response(
+                status_code=416,
+                headers={
+                    "Content-Range": f"bytes */{size}",
+                    "Accept-Ranges": "bytes",
+                    "ETag": etag,
+                    **_public_cors_headers(request),
+                },
+            )
+
+        first, last = match.groups()
+        if first:
+            start = int(first)
+            end = int(last) if last else size - 1
+            if start >= size or end < start:
+                return Response(
+                    status_code=416,
+                    headers={
+                        "Content-Range": f"bytes */{size}",
+                        "Accept-Ranges": "bytes",
+                        "ETag": etag,
+                        **_public_cors_headers(request),
+                    },
+                )
+            end = min(end, size - 1)
+        else:
+            suffix = int(last) if last else 0
+            if suffix <= 0:
+                return Response(
+                    status_code=416,
+                    headers={
+                        "Content-Range": f"bytes */{size}",
+                        "Accept-Ranges": "bytes",
+                        "ETag": etag,
+                        **_public_cors_headers(request),
+                    },
+                )
+            start = max(size - suffix, 0)
+        partial = True
+
+    length = end - start + 1
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Type": "audio/mp4",
+        "Content-Disposition": 'inline; filename="compatible-audio.m4a"',
+        "Cache-Control": "private, max-age=3600",
+        "ETag": etag,
+        "Content-Length": str(length),
+        "X-Content-Type-Options": "nosniff",
+        "X-Accel-Buffering": "no",
+        **_public_cors_headers(request),
+    }
+    if partial:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+
+    if head_only:
+        return Response(status_code=206 if partial else 200, headers=headers)
+
+    async def read_range() -> AsyncGenerator[bytes]:
+        handle = await asyncio.to_thread(cache_path.open, "rb")
+        try:
+            await asyncio.to_thread(handle.seek, start)
+            remaining = length
+            while remaining > 0:
+                chunk = await asyncio.to_thread(handle.read, min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+        finally:
+            await asyncio.to_thread(handle.close)
+
+    return StreamingResponse(
+        read_range(),
+        status_code=206 if partial else 200,
+        headers=headers,
+        media_type="audio/mp4",
+    )
+
+
+async def _public_compatible_audio_response(
+        token: str,
+        audio_index: int,
+        channels: int,
+        request: Request,
+        *,
+        head_only: bool,
+) -> Response:
+    """Authorize a private stream, convert one unsupported audio stream, then serve its AAC cache."""
+
+    if audio_index < 0 or audio_index > 31:
+        raise HTTPException(
+            status_code=422,
+            detail="Audio track index must be between 0 and 31.",
+            headers=_public_cors_headers(request),
+        )
+    if channels < 1 or channels > 8:
+        raise HTTPException(
+            status_code=422,
+            detail="Audio channel count must be between 1 and 8.",
+            headers=_public_cors_headers(request),
+        )
+
+    file = await _owned_public_file(token, request)
+    if not file.name.lower().endswith((".mkv", ".mka", ".mk3d")):
+        raise HTTPException(
+            status_code=415,
+            detail="Audio compatibility conversion is currently available for Matroska files only.",
+            headers=_public_cors_headers(request),
+        )
+
+    cache_path = await _ensure_transcoded_audio(file, audio_index, channels)
+    return await _audio_cache_file_response(
+        cache_path,
+        request,
+        head_only=head_only,
+    )
+
+
+@router.get("/stream/{token}/audio/{audio_index}")
+async def public_stream_compatible_audio(
+        token: str,
+        audio_index: int,
+        request: Request,
+        channels: int = Query(default=2, ge=1, le=8),
+) -> Response:
+    """Transcode one selected Matroska audio stream to AAC for browsers that cannot decode it."""
+
+    return await _public_compatible_audio_response(
+        token,
+        audio_index,
+        channels,
+        request,
+        head_only=False,
+    )
+
+
+@router.head("/stream/{token}/audio/{audio_index}")
+async def public_stream_compatible_audio_head(
+        token: str,
+        audio_index: int,
+        request: Request,
+        channels: int = Query(default=2, ge=1, le=8),
+) -> Response:
+    """Return metadata for one cached/transcoded audio stream."""
+
+    return await _public_compatible_audio_response(
+        token,
+        audio_index,
+        channels,
+        request,
+        head_only=True,
+    )
 
 
 @router.get("/download/{token}")

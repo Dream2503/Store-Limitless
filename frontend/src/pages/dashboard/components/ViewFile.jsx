@@ -196,6 +196,9 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const [browserShakaFailedFor, setBrowserShakaFailedFor] = useState("");
     const browserShakaRef = useRef(null);
     const browserShakaDestroyRef = useRef(null);
+    const browserShakaReloadRef = useRef(null);
+    const bufferWatchdogRef = useRef(null);
+    const bufferWatchdogTimeRef = useRef(0);
     const [trackMenuType, setTrackMenuType] = useState("");
     const [nativeCaptionLines, setNativeCaptionLines] = useState([]);
     const [captionsOn, setCaptionsOn] = useState(false);
@@ -234,6 +237,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
 
         const initialize = async () => {
             try {
+                setBuffering(true);
                 const controller = await attachBrowserMatroskaPlayer(
                     videoRef.current,
                     streamUrl,
@@ -242,6 +246,14 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                         setBrowserTracks(tracks);
                         setTextTracks(tracks.text);
                         setCaptionsOn(tracks.text.some((track) => track.selected));
+                    },
+                    (error) => {
+                        if (cancelled) return;
+                        console.error("StoreLimitless MKV streaming recovery was exhausted:", error);
+                        clearBufferWatchdog();
+                        setBuffering(false);
+                        setPlaying(false);
+                        setPlaybackError("The MKV stream could not recover after repeated network retries. Check the connection and retry playback from the current position.");
                     },
                 );
 
@@ -253,13 +265,19 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 destroyController = controller.destroy;
                 browserShakaRef.current = controller.player;
                 browserShakaDestroyRef.current = destroyController;
+                browserShakaReloadRef.current = controller.reload;
                 controller.refreshTracks();
                 setPlaybackError("");
+                clearBufferWatchdog();
+                setBuffering(false);
             } catch (error) {
                 if (cancelled) return;
                 console.error("StoreLimitless browser MKV playback failed:", error);
+                clearBufferWatchdog();
+                setBuffering(false);
                 browserShakaRef.current = null;
                 browserShakaDestroyRef.current = null;
+                browserShakaReloadRef.current = null;
                 setBrowserShakaFailedFor(streamUrl);
                 setBrowserTracks({audio: [], video: [], text: []});
                 setTextTracks([]);
@@ -272,13 +290,14 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             cancelled = true;
             if (destroyController && browserShakaDestroyRef.current === destroyController) {
                 browserShakaDestroyRef.current = null;
+                browserShakaReloadRef.current = null;
                 browserShakaRef.current = null;
             }
             if (destroyController) void destroyController().catch((error) => {
                 console.warn("Could not release the browser MKV player:", error);
             });
         };
-    }, [active, streamUrl, useBrowserShaka]);
+    }, [active, clearBufferWatchdog, streamUrl, useBrowserShaka]);
 
     // The Android Media3 engine supplies video frames and the timeline. React
     // remains responsible for the visible player controls and track menus.
@@ -424,6 +443,44 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         }
     }, [isNativeMedia3, playing, showShortcuts]);
 
+    const clearBufferWatchdog = useCallback(() => {
+        if (bufferWatchdogRef.current !== null) {
+            window.clearTimeout(bufferWatchdogRef.current);
+            bufferWatchdogRef.current = null;
+        }
+    }, []);
+
+    const armBufferWatchdog = useCallback(() => {
+        clearBufferWatchdog();
+        bufferWatchdogTimeRef.current = videoRef.current?.currentTime || 0;
+        bufferWatchdogRef.current = window.setTimeout(() => {
+            bufferWatchdogRef.current = null;
+            const video = videoRef.current;
+            if (!active || !video || video.paused || video.ended) {
+                setBuffering(false);
+                return;
+            }
+
+            const currentTime = Number(video.currentTime) || 0;
+            if (currentTime > bufferWatchdogTimeRef.current + 0.25) {
+                // Playback is still progressing. Give the next buffer wait its own window.
+                armBufferWatchdog();
+                return;
+            }
+
+            console.error("StoreLimitless video playback made no progress while buffering.", {
+                currentTime,
+                readyState: video.readyState,
+                networkState: video.networkState,
+                source: video.currentSrc || activeSource,
+            });
+            video.pause();
+            setPlaying(false);
+            setBuffering(false);
+            setPlaybackError("The video stream stopped delivering data for 45 seconds. Check your connection, then retry playback. The retry will resume from the current position.");
+        }, 45000);
+    }, [active, activeSource, clearBufferWatchdog]);
+
     const togglePlayback = useCallback(() => {
         const video = videoRef.current;
         if (isNativeMedia3) {
@@ -443,6 +500,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         if (video.paused || video.ended) {
             setPlaybackError("");
             setBuffering(true);
+            armBufferWatchdog();
             void video.play()
                 .then(() => showCenterFeedback("play"))
                 .catch((error) => {
@@ -458,7 +516,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             showCenterFeedback("pause");
         }
         revealControls();
-    }, [isNativeMedia3, nativeBridge, playing, revealControls, showCenterFeedback]);
+    }, [armBufferWatchdog, isNativeMedia3, nativeBridge, playing, revealControls, showCenterFeedback]);
 
     // Keep hidden persistent viewers silent while the dashboard view is active.
     useEffect(() => {
@@ -660,16 +718,33 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             userAgent: navigator.userAgent,
         };
         console.error("StoreLimitless video playback failed:", diagnostic);
+        clearBufferWatchdog();
         setBuffering(false);
         setPlaying(false);
         setPlaybackError(message);
-    }, [activeSource]);
+    }, [activeSource, clearBufferWatchdog]);
 
     const retryPlayback = useCallback(() => {
         if (isNativeMedia3) {
             setPlaybackError("");
             setBuffering(true);
             nativeBridge.retryNativeVideo?.();
+            return;
+        }
+        if (matroskaSource && browserShakaRef.current && browserShakaReloadRef.current) {
+            const video = videoRef.current;
+            const resumeAt = video?.currentTime || currentTime;
+            setPlaybackError("");
+            setBuffering(true);
+            armBufferWatchdog();
+            void browserShakaReloadRef.current(resumeAt)
+                .then(() => video?.play())
+                .catch((error) => {
+                    clearBufferWatchdog();
+                    setBuffering(false);
+                    setPlaybackError("The MKV stream could not restart: " + (error?.message || error?.code || "unknown playback error"));
+                    console.error("StoreLimitless could not reload the MKV stream:", error);
+                });
             return;
         }
         if (matroskaSource && browserShakaFailedFor === streamUrl) {
@@ -682,6 +757,8 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         if (!video) return;
         setPlaybackError("");
         setBuffering(true);
+        armBufferWatchdog();
+        restorePlaybackRef.current = {time: video.currentTime || currentTime, playing: true};
         try {
             video.load();
             void video.play().catch((error) => {
@@ -696,7 +773,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             setBuffering(false);
             setPlaybackError(`Playback could not restart: ${error?.message || "unknown media error"}`);
         }
-    }, [browserShakaFailedFor, isNativeMedia3, matroskaSource, nativeBridge, streamUrl]);
+    }, [armBufferWatchdog, browserShakaFailedFor, clearBufferWatchdog, currentTime, isNativeMedia3, matroskaSource, nativeBridge, streamUrl]);
 
     const openWithAnotherPlayer = useCallback(() => {
         const bridge = window.AndroidTransfers;
@@ -1127,6 +1204,8 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             window.clearTimeout(ignoreClickTimerRef.current);
             window.clearTimeout(longPressTimerRef.current);
             window.clearTimeout(spaceHoldTimerRef.current);
+            window.clearTimeout(bufferWatchdogRef.current);
+            bufferWatchdogRef.current = null;
             if (spaceHoldActiveRef.current && Number.isFinite(spaceHoldOriginalRateRef.current)) {
                 if (isNativeMedia3) nativeBridge.setNativeVideoPlaybackRate?.(spaceHoldOriginalRateRef.current);
                 else if (videoElement) videoElement.playbackRate = spaceHoldOriginalRateRef.current;
@@ -1215,24 +1294,26 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 onContextMenu={(event) => event.preventDefault()}
                 onLoadedMetadata={handleLoadedMetadata}
                 onError={handleVideoError}
-                onEmptied={() => { setBuffering(false); setPlaybackError(""); }}
+                onEmptied={() => { clearBufferWatchdog(); setBuffering(false); setPlaybackError(""); }}
                 onDurationChange={(event) => {
                     if (Number.isFinite(event.currentTarget.duration)) setDuration(event.currentTarget.duration);
                     updateBuffered();
                 }}
                 onTimeUpdate={(event) => { setCurrentTime(event.currentTarget.currentTime || 0); updateBuffered(); }}
                 onProgress={updateBuffered}
-                onPlay={() => { setPlaying(true); setBuffering(false); revealControls(); }}
+                onPlay={() => { setPlaying(true); setBuffering(false); clearBufferWatchdog(); revealControls(); }}
                 onPause={() => {
                     setPlaying(false);
                     setBuffering(false);
+                    clearBufferWatchdog();
                     setControlsVisible(true);
                     window.clearTimeout(controlsTimerRef.current);
                 }}
-                onWaiting={() => setBuffering(true)}
-                onCanPlay={() => setBuffering(false)}
-                onPlaying={() => setBuffering(false)}
-                onEnded={() => { setPlaying(false); setControlsVisible(true); }}
+                onWaiting={() => { setBuffering(true); armBufferWatchdog(); }}
+                onStalled={() => { setBuffering(true); armBufferWatchdog(); }}
+                onCanPlay={() => { setBuffering(false); clearBufferWatchdog(); }}
+                onPlaying={() => { setBuffering(false); clearBufferWatchdog(); }}
+                onEnded={() => { setPlaying(false); setBuffering(false); clearBufferWatchdog(); setControlsVisible(true); }}
                 onVolumeChange={(event) => { setVolume(event.currentTarget.volume); setMuted(event.currentTarget.muted); }}
                 onRateChange={(event) => {
                     // The temporary 2× hold must not overwrite the user's saved speed.

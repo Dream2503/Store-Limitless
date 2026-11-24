@@ -299,7 +299,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 console.warn("Could not release the browser MKV player:", error);
             });
         };
-    }, [active, armBufferWatchdog, clearBufferWatchdog, streamUrl, useBrowserShaka]);
+    }, [active, clearBufferWatchdog, streamUrl, useBrowserShaka]);
 
     // The Android Media3 engine supplies video frames and the timeline. React
     // remains responsible for the visible player controls and track menus.
@@ -511,6 +511,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             void video.play()
                 .then(() => showCenterFeedback("play"))
                 .catch((error) => {
+                    clearBufferWatchdog();
                     setBuffering(false);
                     setPlaybackError(
                         error?.name === "NotAllowedError"
@@ -769,6 +770,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         try {
             video.load();
             void video.play().catch((error) => {
+                clearBufferWatchdog();
                 setBuffering(false);
                 setPlaybackError(
                     error?.name === "NotAllowedError"
@@ -777,6 +779,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 );
             });
         } catch (error) {
+            clearBufferWatchdog();
             setBuffering(false);
             setPlaybackError(`Playback could not restart: ${error?.message || "unknown media error"}`);
         }

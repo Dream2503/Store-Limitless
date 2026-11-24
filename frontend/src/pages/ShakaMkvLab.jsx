@@ -797,7 +797,6 @@ export default function ShakaMkvLab() {
     const activeMediaRef = useRef(null);
     const activeStreamUrlRef = useRef("");
     const playerRef = useRef(null);
-    const playerRef = useRef(null);
     const logAreaRef = useRef(null);
     const logsRef = useRef([]);
     const metricsTimerRef = useRef(null);

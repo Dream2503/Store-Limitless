@@ -529,30 +529,8 @@ async def _start_private_ffmpeg_input_server(
                 return
 
             range_header = headers.get("range")
-            effective_range_header = range_header
-            if range_header and method == "GET":
-                range_match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
-                if range_match:
-                    raw_start, raw_end = range_match.groups()
-                    requested_start = int(raw_start) if raw_start else 0
-                    requested_end = int(raw_end) if raw_end else None
-                    # Stream at most one storage part for each open-ended/oversized
-                    # FFmpeg read. FFmpeg will issue the next Range request itself.
-                    # This prevents Stream.stream() from prefetching many unrelated
-                    # Discord parts when Matroska seeks to its Cues/target Cluster.
-                    read_window = max(1, int(Discord.MAX_SIZE))
-                    bounded_end = min(
-                        requested_end if requested_end is not None else file.size - 1,
-                        requested_start + read_window - 1,
-                        file.size - 1,
-                    )
-                    if requested_start <= bounded_end and (
-                        requested_end is None or requested_end > bounded_end
-                    ):
-                        effective_range_header = f"bytes={requested_start}-{bounded_end}"
-
             try:
-                source_stream = await Stream.prepare(file, effective_range_header)
+                source_stream = await Stream.prepare(file, range_header)
             except ValueError:
                 writer.write(
                     f"HTTP/1.1 416 Range Not Satisfiable\r\n"

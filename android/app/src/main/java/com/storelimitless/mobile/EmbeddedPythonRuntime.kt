@@ -292,14 +292,6 @@ internal object EmbeddedPythonRuntime {
                     }
                 }
 
-            val temporaryMarker = File(context.filesDir, backendMarker.name + ".tmp")
-            temporaryMarker.writeText(expectedBackend + "\n", Charsets.UTF_8)
-            if (backendMarker.exists()) {
-                check(backendMarker.delete()) { "Could not replace the backend build marker." }
-            }
-            check(temporaryMarker.renameTo(backendMarker)) {
-                "Could not save the backend build marker."
-            }
         }
 
         // WebView HTTP cache and temporary updater downloads are disposable.
@@ -312,6 +304,19 @@ internal object EmbeddedPythonRuntime {
         }
         check(context.cacheDir.mkdirs() || context.cacheDir.isDirectory) {
             "Could not recreate the application cache directory."
+        }
+
+        // Commit the backend fingerprint only after every required cache
+        // invalidation has succeeded. A failed cleanup is retried next launch.
+        if (backendChanged) {
+            val temporaryMarker = File(context.filesDir, backendMarker.name + ".tmp")
+            temporaryMarker.writeText(expectedBackend + "\n", Charsets.UTF_8)
+            if (backendMarker.exists()) {
+                check(backendMarker.delete()) { "Could not replace the backend build marker." }
+            }
+            check(temporaryMarker.renameTo(backendMarker)) {
+                "Could not save the backend build marker."
+            }
         }
 
         return backendChanged

@@ -2,6 +2,7 @@ package com.storelimitless.mobile
 
 import android.app.Activity
 import android.graphics.Color
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -32,6 +33,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.log10
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -68,12 +70,15 @@ internal class NativeMedia3Controller(
     private var isFullscreen = false
     private var baseVolume = 1f
     private var muted = false
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var loudnessEnhancerAttemptedSessionId = 0
     private var playbackRate = 1f
     private val trackChoices = mutableMapOf<String, TrackChoice>()
 
     private val stateTicker = object : Runnable {
         override fun run() {
             val current = player ?: return
+            if (baseVolume > 1f && loudnessEnhancer == null) applyVolume()
             dispatchEvent(EVENT_STATE, buildState(current))
             mainHandler.postDelayed(this, STATE_INTERVAL_MS)
         }
@@ -140,7 +145,7 @@ internal class NativeMedia3Controller(
 
                 player = exo
                 textureView?.let(exo::setVideoTextureView)
-                exo.volume = if (muted) 0f else baseVolume
+                exo.volume = if (muted) 0f else min(baseVolume, 1f)
                 exo.setPlaybackSpeed(playbackRate)
                 exo.addListener(object : Player.Listener {
                     override fun onTracksChanged(tracks: Tracks) {
@@ -246,9 +251,40 @@ internal class NativeMedia3Controller(
     }
 
     fun setVolume(value: Float, isMuted: Boolean) = onMain {
-        baseVolume = value.coerceIn(0f, 1f)
+        if (!value.isFinite()) return@onMain
+        baseVolume = value.coerceIn(0f, 2f)
         muted = isMuted
-        player?.volume = if (muted) 0f else baseVolume
+        applyVolume()
+    }
+
+    private fun applyVolume() {
+        val current = player ?: return
+        val requestedVolume = baseVolume.coerceIn(0f, 2f)
+        current.volume = if (muted) 0f else min(requestedVolume, 1f)
+
+        val targetGainMillibels = if (!muted && requestedVolume > 1f) {
+            (2000.0 * log10(requestedVolume.toDouble())).roundToInt()
+        } else {
+            0
+        }
+
+        if (targetGainMillibels <= 0) {
+            runCatching { loudnessEnhancer?.setTargetGain(0) }
+            return
+        }
+
+        val sessionId = current.audioSessionId
+        if (sessionId <= 0 || sessionId == loudnessEnhancerAttemptedSessionId) return
+
+        loudnessEnhancerAttemptedSessionId = sessionId
+        try {
+            val enhancer = LoudnessEnhancer(sessionId)
+            enhancer.setTargetGain(targetGainMillibels)
+            enhancer.enabled = true
+            loudnessEnhancer = enhancer
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not enable native volume boost for audio session $sessionId", error)
+        }
     }
 
     fun setPlaybackRate(value: Float) = onMain {
@@ -417,6 +453,12 @@ internal class NativeMedia3Controller(
 
     private fun releasePlayer(keepSurface: Boolean) {
         mainHandler.removeCallbacks(stateTicker)
+        loudnessEnhancer?.let { enhancer ->
+            runCatching { enhancer.enabled = false }
+            runCatching { enhancer.release() }
+        }
+        loudnessEnhancer = null
+        loudnessEnhancerAttemptedSessionId = 0
         player?.let { current ->
             runCatching { current.clearVideoTextureView(textureView) }
             runCatching { current.release() }

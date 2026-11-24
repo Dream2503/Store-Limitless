@@ -440,7 +440,7 @@ function PDFPageCanvas({documentProxy, pageNumber, containerWidth, fitToWidth, z
     </div>;
 }
 
-function PDFDocumentViewer({streamUrl, fileName}) {
+export function PDFDocumentViewer({streamUrl, fileName}) {
     const [documentProxy, setDocumentProxy] = useState(null);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState("");

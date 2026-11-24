@@ -631,8 +631,10 @@ The code has separate endpoints for inline streaming and download-as-attachment.
 action, then uses it to request the corresponding public stream or download endpoint. The public token is signed using HMAC and binds the token to a
 file ID and username.
 
-The download endpoint also supports `HEAD`, byte ranges, `ETag`, and `If-Range` validators, which are used by the resumable-download manager to
-verify the source and resume safely. In the current implementation, the public token payload does not include an expiration timestamp. Treat links as
+The inline stream endpoint supports `HEAD` as well as `GET`. A `HEAD` response validates the same token/session and returns the file MIME type,
+content length, `Accept-Ranges`, and validators without sending file bytes. This lets media players identify extensionless token URLs before selecting
+a container parser. The download endpoint also supports `HEAD`, byte ranges, `ETag`, and `If-Range` validators, which are used by the
+resumable-download manager to verify the source and resume safely. In the current implementation, the public token payload does not include an expiration timestamp. Treat links as
 bearer capabilities: anyone who obtains a valid link may be able to use it until the signing secret changes or the referenced file ceases to resolve.
 Add expiry/revocation behavior before relying on links for sensitive files.
 

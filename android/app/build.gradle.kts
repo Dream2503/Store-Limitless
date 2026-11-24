@@ -90,7 +90,11 @@ dependencies {
     implementation("androidx.core:core:1.15.0")
     implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.media3:media3-exoplayer:1.11.1")
+    implementation("androidx.media3:media3-decoder:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
+    // LGPL FFmpeg extension adds AC-3, E-AC-3, DTS and MP3 audio decoders
+    // when the Android platform has no decoder for the selected track.
+    implementation("io.github.linusbjorklund.glimt:media3-ffmpeg-decoder:1.11.1-1@aar")
 }
 
 // Compile the existing React app and put the production output at the root of

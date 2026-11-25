@@ -166,7 +166,8 @@ upload status/progress, browser chunks, public streams, and other normal API tra
 go directly from the client to Cloudflare Tunnel and FastAPI instead of passing through Vercel.
 Already-open tabs refresh the discovered tunnel URL every five minutes so a backend restart
 can rotate the random hostname without requiring a page reload. If discovery is unavailable,
-the stable Vercel API URL remains as a compatibility fallback.
+normal API traffic is not sent through the Vercel proxy; requests wait for a successful tunnel
+discovery/recovery instead. The stable Vercel origin is reserved for tunnel control-plane calls.
 
 Vercel remains the small control plane for tunnel registration at backend startup and tunnel
 discovery when a browser session starts or refreshes its tunnel lease. It also continues to

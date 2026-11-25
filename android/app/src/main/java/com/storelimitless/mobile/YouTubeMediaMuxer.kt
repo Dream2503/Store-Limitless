@@ -72,12 +72,13 @@ object YouTubeMediaMuxer {
             val videoFormat = videoExtractor.getTrackFormat(videoTrack)
             val audioFormat = audioExtractor.getTrackFormat(audioTrack)
 
-            muxer = MediaMuxer(
+            val activeMuxer = MediaMuxer(
                 outputFile.absolutePath,
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
             )
-            val outputVideoTrack = muxer.addTrack(videoFormat)
-            val outputAudioTrack = muxer.addTrack(audioFormat)
+            muxer = activeMuxer
+            val outputVideoTrack = activeMuxer.addTrack(videoFormat)
+            val outputAudioTrack = activeMuxer.addTrack(audioFormat)
 
             val rotation = if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
                 videoFormat.getInteger(MediaFormat.KEY_ROTATION)
@@ -85,10 +86,10 @@ object YouTubeMediaMuxer {
                 0
             }
             if (rotation == 90 || rotation == 180 || rotation == 270) {
-                muxer.setOrientationHint(rotation)
+                activeMuxer.setOrientationHint(rotation)
             }
 
-            muxer.start()
+            activeMuxer.start()
             muxerStarted = true
 
             videoExtractor.selectTrack(videoTrack)
@@ -105,24 +106,26 @@ object YouTubeMediaMuxer {
             // Keep samples interleaved by presentation timestamp. Each track's
             // timestamps remain in their original timebase (microseconds).
             while (videoSample != null || audioSample != null) {
-                val writeVideo = videoSample != null &&
-                    (audioSample == null ||
-                        videoSample.presentationTimeUs <= audioSample.presentationTimeUs)
+                val pendingVideo = videoSample
+                val pendingAudio = audioSample
+                val writeVideo = pendingVideo != null &&
+                    (pendingAudio == null ||
+                        pendingVideo.presentationTimeUs <= pendingAudio.presentationTimeUs)
 
                 if (writeVideo) {
                     val sample = checkNotNull(videoSample)
-                    writeSample(muxer, outputVideoTrack, videoBuffer, videoInfo, sample)
+                    writeSample(activeMuxer, outputVideoTrack, videoBuffer, videoInfo, sample)
                     videoExtractor.advance()
                     videoSample = readNextSample(videoExtractor, videoBuffer)
                 } else {
                     val sample = checkNotNull(audioSample)
-                    writeSample(muxer, outputAudioTrack, audioBuffer, audioInfo, sample)
+                    writeSample(activeMuxer, outputAudioTrack, audioBuffer, audioInfo, sample)
                     audioExtractor.advance()
                     audioSample = readNextSample(audioExtractor, audioBuffer)
                 }
             }
 
-            muxer.stop()
+            activeMuxer.stop()
             muxerStarted = false
 
             if (!outputFile.isFile || outputFile.length() <= 0L) {

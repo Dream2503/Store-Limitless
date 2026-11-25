@@ -742,7 +742,7 @@ desktop_variant_fingerprint() {
     fi
 
     {
-        printf '%s\\n' "$os" "$host" "$include_frontend" "$VERSION" "$(uname -srm)"
+        printf '%s\n' "$os" "$host" "$include_frontend" "$VERSION" "$(uname -srm)"
         "${python_command[@]}" --version
         "${python_command[@]}" -m pip freeze
         if [[ "$os" == "windows" ]]; then "$WINE_BIN" --version; fi
@@ -764,7 +764,7 @@ BUILD_JOBS="$(printenv BUILD_JOBS || printf '4')"
 
 build_linux_variant() {
     local host="$1"
-    local overlay_root="$ROOT/build/host-configs/linux-$host"
+    local overlay_root="$ROOT/build/host-configs/linux-$host-${CORE_SOURCE_FINGERPRINT:0:16}"
     local workpath="$ROOT/build/pyi-linux-$host"
     local distpath="$ROOT/build/dist-linux-$host"
     local binary="$distpath/StoreLimitlessServer"
@@ -788,7 +788,7 @@ build_linux_variant() {
             --noconfirm --workpath "$workpath" --distpath "$distpath" "$SPEC"
         [[ -f "$binary" ]] || die "Linux HOST=$host executable was not generated."
         file "$binary" | grep -q 'ELF .* executable' || die "Linux HOST=$host output is not an ELF executable."
-        printf '%s\\n' "$fingerprint" > "$fingerprint_marker"
+        printf '%s\n' "$fingerprint" > "$fingerprint_marker"
     fi
     cp "$binary" "$output"
     chmod +x "$output"
@@ -798,7 +798,7 @@ build_linux_variant() {
 
 build_windows_variant() {
     local host="$1"
-    local overlay_root="$ROOT/build/host-configs/windows-$host"
+    local overlay_root="$ROOT/build/host-configs/windows-$host-${CORE_SOURCE_FINGERPRINT:0:16}"
     local overlay_windows
     local workpath_unix="$ROOT/build/pyi-windows-$host"
     local distpath_unix="$ROOT/build/dist-windows-$host"
@@ -828,7 +828,7 @@ build_windows_variant() {
             --noconfirm --workpath "$workpath" --distpath "$distpath" "$WINDOWS_SPEC"
         [[ -f "$binary" ]] || die "Windows HOST=$host executable was not generated."
         file "$binary" | grep -qi 'PE32' || die "Windows HOST=$host output is not a Windows executable."
-        printf '%s\\n' "$fingerprint" > "$fingerprint_marker"
+        printf '%s\n' "$fingerprint" > "$fingerprint_marker"
     fi
     cp "$binary" "$output"
     echo "==> [Windows/$host] Ready: $output"

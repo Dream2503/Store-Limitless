@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from asyncio import to_thread
 from datetime import datetime
 from time import monotonic, time
 from json import dumps, loads
@@ -297,6 +298,71 @@ class Redis:
                 )
 
     @classmethod
+    async def get_tree_records(
+        cls,
+        username: str,
+    ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+        """Return API-ready tree records without constructing every Pydantic model or decoding file links."""
+
+        directory_key = f"user:{username}:directories"
+        file_key = f"user:{username}:files"
+        names = (directory_key, file_key)
+
+        hgetall_many = getattr(cls.redis, "hgetall_many", None)
+        if callable(hgetall_many):
+            hashes = await hgetall_many(names)
+            directory_values = hashes.get(directory_key, {}).values()
+            file_values = hashes.get(file_key, {}).values()
+        else:
+            pipeline = cls.redis.pipeline(transaction=False)
+            pipeline.hgetall(directory_key)
+            pipeline.hgetall(file_key)
+            directory_hash, file_hash = await pipeline.execute()
+            directory_values = directory_hash.values()
+            file_values = file_hash.values()
+
+        directories: list[dict[str, object]] = []
+        for encoded in directory_values:
+            record = loads(encoded)
+            if not isinstance(record, dict):
+                continue
+            directories.append({
+                "id": record.get("id"),
+                "path": str(record.get("path") or ""),
+                "modified_at": record.get("modified_at"),
+                "deleted_at": record.get("deleted_at"),
+                "public_slug": str(record.get("public_slug") or ""),
+                "username": str(record.get("username") or username),
+                "is_deleted": bool(record.get("deleted_at")),
+            })
+
+        files: list[dict[str, object]] = []
+        for encoded in file_values:
+            record = loads(encoded)
+            if not isinstance(record, dict) or record.get("name") == ".clipboard.json":
+                continue
+
+            links = record.get("links")
+            files.append({
+                "id": record.get("id"),
+                "directory_id": record.get("directory_id"),
+                "name": str(record.get("name") or ""),
+                "type": str(record.get("type") or ""),
+                "size": int(record.get("size") or 0),
+                "modified_at": record.get("modified_at"),
+                "deleted_at": record.get("deleted_at"),
+                "username": str(record.get("username") or username),
+                "public_slug": str(record.get("public_slug") or ""),
+                "total_parts": len(links) if isinstance(links, list) else 0,
+                "is_deleted": bool(record.get("deleted_at")),
+            })
+
+        # Preserve the existing active-first, case-insensitive API ordering.
+        directories.sort(key=lambda item: (bool(item["is_deleted"]), str(item["path"]).casefold()))
+        files.sort(key=lambda item: (bool(item["is_deleted"]), str(item["name"]).casefold()))
+        return directories, files
+
+    @classmethod
     async def delete(cls, key: str, type: ValueTypes) -> None:
         """Delete a Redis key or a single Directory/File hash entry according to the supplied value type."""
 
@@ -420,52 +486,72 @@ class Redis:
             })
 
         elif isinstance(value, User):
-            with POOL.connection() as connection:
-                directories: list[DirectoryDict] = connection.execute(
-                    """
-                    SELECT id, path, modified_at, deleted_at, public_slug, username
-                    FROM directories
-                    WHERE username = %s;
-                    """,
-                    (value.username,),
-                ).fetchall()
+            def load_metadata() -> tuple[list[DirectoryDict], list[FileDict]]:
+                with POOL.connection() as connection:
+                    directories: list[DirectoryDict] = connection.execute(
+                        """
+                        SELECT id, path, modified_at, deleted_at, public_slug, username
+                        FROM directories
+                        WHERE username = %s;
+                        """,
+                        (value.username,),
+                    ).fetchall()
 
-                files: list[FileDict] = connection.execute(
-                    """
-                    SELECT id,
-                           directory_id,
-                           name,
-                           type,
-                           size,
-                           modified_at,
-                           links,
-                           deleted_at,
-                           username,
-                           public_slug
-                    FROM files
-                    WHERE username = %s;
-                    """,
-                    (value.username,),
-                ).fetchall()
+                    files: list[FileDict] = connection.execute(
+                        """
+                        SELECT id,
+                               directory_id,
+                               name,
+                               type,
+                               size,
+                               modified_at,
+                               links,
+                               deleted_at,
+                               username,
+                               public_slug
+                        FROM files
+                        WHERE username = %s;
+                        """,
+                        (value.username,),
+                    ).fetchall()
 
-            await cls.redis.hset(key, mapping={
+                return directories, files
+
+            # Synchronous PostgreSQL work must never block Android's embedded
+            # FastAPI event loop while the local metadata snapshot is rebuilt.
+            directories, files = await to_thread(load_metadata)
+            user_mapping = {
                 "username": value.username,
                 "password": value.password,
                 "first_name": value.first_name,
                 "last_name": value.last_name,
                 "created_at": value.created_at.isoformat(),
-            })
+            }
+            directory_mapping = {
+                str(directory["id"]): dumps(directory, default=str)
+                for directory in directories
+            }
+            file_mapping = {
+                str(file["id"]): dumps(file, default=str)
+                for file in files
+            }
 
-            await cls.redis.delete(f"{key}:directories", f"{key}:files", )
-
-            if directories:
-                await cls.redis.hset(
-                    f"{key}:directories",
-                    mapping={str(directory["id"]): dumps(directory, default=str) for directory in directories}
-                )
-
-            if files:
-                await cls.redis.hset(f"{key}:files", mapping={str(file["id"]): dumps(file, default=str) for file in files})
+            replace_hashes = getattr(cls.redis, "replace_hashes", None)
+            if callable(replace_hashes):
+                # SQLite can replace all three account metadata hashes in one
+                # transaction instead of issuing thousands of individual writes.
+                await replace_hashes({
+                    key: user_mapping,
+                    f"{key}:directories": directory_mapping,
+                    f"{key}:files": file_mapping,
+                })
+            else:
+                await cls.redis.hset(key, mapping=user_mapping)
+                await cls.redis.delete(f"{key}:directories", f"{key}:files")
+                if directory_mapping:
+                    await cls.redis.hset(f"{key}:directories", mapping=directory_mapping)
+                if file_mapping:
+                    await cls.redis.hset(f"{key}:files", mapping=file_mapping)
 
         elif isinstance(value, Directory):
             if value.id is None:

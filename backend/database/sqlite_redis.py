@@ -313,6 +313,37 @@ class SQLiteRedisClient:
             ).fetchall()
             return {str(row["field"]): str(row["value"]) for row in rows}
 
+    async def hgetall_many(self, names: tuple[str, ...] | list[str]) -> dict[str, dict[str, str]]:
+        """Read several hashes in one SQLite worker dispatch and one indexed query."""
+
+        normalized_names = tuple(dict.fromkeys(str(name) for name in names))
+        return await asyncio.to_thread(self._hgetall_many, normalized_names)
+
+    def _hgetall_many(self, names: tuple[str, ...]) -> dict[str, dict[str, str]]:
+        result = {name: {} for name in names}
+        if not names:
+            return result
+
+        placeholders = ",".join("?" for _ in names)
+        with self._guard:
+            if self._closed:
+                raise RuntimeError("SQLite Redis adapter is closed")
+
+            for name in names:
+                key_type = self._key_type(self._connection, name)
+                if key_type is not None and key_type != "hash":
+                    raise TypeError("WRONGTYPE Operation against a key holding the wrong kind of value")
+
+            rows = self._connection.execute(
+                f"SELECT key, field, value FROM redis_hashes WHERE key IN ({placeholders})",
+                names,
+            ).fetchall()
+
+            for row in rows:
+                result[str(row["key"])][str(row["field"])] = str(row["value"])
+
+        return result
+
     async def hget(self, name: str, key: str) -> str | None:
         return await asyncio.to_thread(self._hget, name, key)
 
@@ -361,22 +392,46 @@ class SQLiteRedisClient:
 
         with self._transaction() as connection:
             self._ensure_type(connection, name, "hash")
-            added = 0
-            for field, item_value in entries.items():
-                exists = connection.execute(
-                    "SELECT 1 FROM redis_hashes WHERE key = ? AND field = ?",
-                    (str(name), str(field)),
-                ).fetchone()
-                if exists is None:
-                    added += 1
-                connection.execute(
-                    """
-                    INSERT INTO redis_hashes(key, field, value) VALUES (?, ?, ?)
-                    ON CONFLICT(key, field) DO UPDATE SET value = excluded.value
-                    """,
-                    (str(name), str(field), str(item_value)),
-                )
+            existing = {
+                str(row["field"])
+                for row in connection.execute(
+                    "SELECT field FROM redis_hashes WHERE key = ?",
+                    (str(name),),
+                ).fetchall()
+            }
+            added = sum(1 for field in entries if str(field) not in existing)
+            connection.executemany(
+                """
+                INSERT INTO redis_hashes(key, field, value) VALUES (?, ?, ?)
+                ON CONFLICT(key, field) DO UPDATE SET value = excluded.value
+                """,
+                [(str(name), str(field), str(item_value)) for field, item_value in entries.items()],
+            )
             return added
+
+    async def replace_hashes(self, hashes: Mapping[str, Mapping[str, object]]) -> None:
+        """Atomically replace multiple metadata hashes using bulk inserts."""
+
+        normalized = {
+            str(name): {str(field): str(value) for field, value in mapping.items()}
+            for name, mapping in hashes.items()
+        }
+        await asyncio.to_thread(self._replace_hashes, normalized)
+
+    def _replace_hashes(self, hashes: dict[str, dict[str, str]]) -> None:
+        with self._transaction() as connection:
+            for name, mapping in hashes.items():
+                connection.execute("DELETE FROM redis_keys WHERE key = ?", (name,))
+                if not mapping:
+                    continue
+                connection.execute(
+                    "INSERT INTO redis_keys(key, key_type, expires_at) VALUES (?, 'hash', NULL)",
+                    (name,),
+                )
+                connection.executemany(
+                    "INSERT INTO redis_hashes(key, field, value) VALUES (?, ?, ?)",
+                    [(name, field, value) for field, value in mapping.items()],
+                )
 
     async def hdel(self, name: str, *keys: str) -> int:
         return await asyncio.to_thread(self._hdel, name, keys)

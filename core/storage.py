@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from core.config import TRANSFER_PATH
-from core.utils_ import part_path, restore_cache_index, update_cache_entry
+from core.utils_ import clear_cache_directory, part_path, restore_cache_index, update_cache_entry
 
 if TYPE_CHECKING:
     from core.utils.progress import Progress
@@ -103,6 +103,12 @@ class Storage:
         """Restore chunk-cache bookkeeping while preserving reusable cached parts."""
 
         await restore_cache_index(Storage.CACHE_DIR, Storage.CACHE_LIMIT)
+
+    @staticmethod
+    async def clear_cache() -> tuple[int, int]:
+        """Clear only reusable downloaded Discord chunks under TRANSFER_PATH/cached."""
+
+        return await clear_cache_directory(Storage.CACHE_DIR)
 
     @staticmethod
     async def upload(

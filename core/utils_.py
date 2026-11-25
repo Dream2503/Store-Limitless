@@ -6,7 +6,7 @@ import json
 from asyncio import Lock, to_thread
 from collections import OrderedDict
 from pathlib import Path
-from shutil import which
+from shutil import rmtree, which
 from socket import AF_INET, SOCK_DGRAM, socket
 from subprocess import Popen, TimeoutExpired, run as subprocess_run
 from time import monotonic
@@ -123,6 +123,38 @@ async def restore_cache_index(cache_dir: Path, cache_limit: int) -> None:
             CACHE_SIZE += size
 
         await evict(cache_limit)
+
+
+
+async def clear_cache_directory(cache_dir: Path) -> tuple[int, int]:
+    """Remove only disposable downloaded chunks and reset the in-memory LRU index."""
+
+    global CACHE_SIZE
+
+    def clear_directory() -> tuple[int, int]:
+        files = [path for path in cache_dir.rglob("*") if path.is_file()] if cache_dir.is_dir() else []
+        file_count = len(files)
+        total_bytes = 0
+        for path in files:
+            try:
+                total_bytes += path.stat().st_size
+            except OSError:
+                continue
+
+        if cache_dir.exists():
+            rmtree(cache_dir)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        return file_count, total_bytes
+
+    # Serialize against cache-index updates so an old index cannot retain the
+    # paths that were just removed. Active transfer staging and SQLite files
+    # are outside this directory and are never touched.
+    async with lock():
+        file_count, total_bytes = await to_thread(clear_directory)
+        CACHE.clear()
+        CACHE_SIZE = 0
+
+    return file_count, total_bytes
 
 
 def get_local_ip() -> str:

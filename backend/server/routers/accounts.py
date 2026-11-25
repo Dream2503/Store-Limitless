@@ -26,7 +26,7 @@ from backend.database.redis_server import Redis
 from backend.server.jwt_handler import OAuth2_scheme, create_access_token, get_current_user, register_session, revoke_session, verify_token
 from backend.server.security import hash_password, verify_password
 from core.config import TRANSFER_PATH
-from core.storage import Database
+from core.storage import Database, Storage
 from core.utils.discord_ import Discord
 from core.transfer import file_upload
 from core.utils import write_log
@@ -143,6 +143,24 @@ async def get_metadata(user: User = Depends(get_current_user)) -> JSONResponse:
     trashed_files: list[File] = await File.get_all(user.username, trash=True)
     storage_used_bytes: int = sum(max(0, int(file.size or 0)) for file in (*active_files, *trashed_files))
     return JSONResponse({"storage_used_bytes": storage_used_bytes})
+
+
+@router.delete("/cache")
+async def clear_transfer_cache(user: User = Depends(get_current_user)) -> JSONResponse:
+    """Clear reusable downloaded storage chunks without touching SQLite or active transfers."""
+
+    cleared_files, cleared_bytes = await Storage.clear_cache()
+    write_log(
+        "INFO",
+        Database,
+        "CACHE",
+        user.username,
+        f"Cleared {cleared_files} downloaded cache chunks ({cleared_bytes} bytes)",
+    )
+    return JSONResponse({
+        "cleared_files": cleared_files,
+        "cleared_bytes": cleared_bytes,
+    })
 
 
 

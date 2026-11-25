@@ -210,30 +210,16 @@ async def get_file_tree(
                 detail="Account metadata cache is unavailable. Use Refresh from PostgreSQL or sign in again.",
             )
 
-    active_directories: list[Directory] = await Directory.get_all(user.username)
-    trashed_directories: list[Directory] = await Directory.get_all(user.username, trash=True)
-    active_files: list[File] = await File.get_all(user.username)
-    trashed_files: list[File] = await File.get_all(user.username, trash=True)
+    directory_records, file_records = await Redis.get_tree_records(user.username)
+    directory_path_by_id = {
+        int(directory["id"]): str(directory["path"])
+        for directory in directory_records
+        if directory.get("id") is not None
+    }
+    for file in file_records:
+        file["directory"] = directory_path_by_id.get(int(file.get("directory_id") or 0), "")
 
-    all_directories: list[Directory] = [*active_directories, *trashed_directories]
-    all_files: list[File] = [*active_files, *trashed_files]
-    directory_path_by_id: dict[int, str] = {directory.id: str(directory.path) for directory in all_directories if directory.id is not None}
-    directory_records: list[dict[str, object]] = []
-
-    for directory in all_directories:
-        record: dict[str, object] = directory.model_dump(mode="json")
-        record["is_deleted"] = directory.deleted_at is not None
-        directory_records.append(record)
-
-    file_records: list[dict[str, object]] = []
-
-    for file in all_files:
-        record = _file_record(file)
-        record["directory"] = directory_path_by_id.get(file.directory_id, "")
-        record["is_deleted"] = file.deleted_at is not None
-        file_records.append(record)
-
-    storage_used_bytes: int = sum(max(0, int(file.size or 0)) for file in all_files)
+    storage_used_bytes = sum(max(0, int(file.get("size") or 0)) for file in file_records)
     return JSONResponse(
         {
             "directories": directory_records,

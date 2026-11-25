@@ -577,11 +577,14 @@ if [[ "$DEPLOY_MODE" != "backend" ]]; then
     VERCEL_FRONTEND_MARKER="$REPO_ROOT/build/vercel-frontend.sha256"
     VERCEL_FRONTEND_FINGERPRINT="$(
         {
-            find "$FRONTEND_DIR/src" "$FRONTEND_DIR/public" -type f -print0 2>/dev/null \
+            find "$FRONTEND_DIR" \
+                \( -path "$FRONTEND_DIR/node_modules" -o -path "$FRONTEND_DIR/dist" \
+                   -o -path "$FRONTEND_DIR/.git" -o -path "$FRONTEND_DIR/.vercel" \
+                   -o -path "$FRONTEND_DIR/coverage" -o -path "$FRONTEND_DIR/.cache" \) -prune -o \
+                -type f ! -name '.env*' ! -name '*.log' ! -name '*.pyc' ! -name '*.pyo' -print0 \
                 | sort -z | xargs -0 -r sha256sum
-            sha256sum "$FRONTEND_DIR/package.json" "$FRONTEND_DIR/package-lock.json" \
-                "$FRONTEND_DIR/index.html" "$FRONTEND_DIR/vite.config.js" "$FRONTEND_ENV_FILE"
-            printf '%s\\n' "$BACKEND_API_URL"
+            sha256sum "$FRONTEND_ENV_FILE"
+            printf '%s\n' "$BACKEND_API_URL"
         } | sha256sum | awk '{print $1}'
     )"
     if [[ -f "$VERCEL_FRONTEND_MARKER" \
@@ -592,7 +595,7 @@ if [[ "$DEPLOY_MODE" != "backend" ]]; then
         log "Building the Vite frontend because its source or production environment changed"
         (cd "$FRONTEND_DIR" && VITE_API_URL="$BACKEND_API_URL" npm run build -- --outDir "$VERCEL_FRONTEND_DIST")
         [[ -s "$VERCEL_FRONTEND_DIST/index.html" ]] || fail "The Vercel frontend build did not produce index.html."
-        printf '%s\\n' "$VERCEL_FRONTEND_FINGERPRINT" > "$VERCEL_FRONTEND_MARKER"
+        printf '%s\n' "$VERCEL_FRONTEND_FINGERPRINT" > "$VERCEL_FRONTEND_MARKER"
     fi
 fi
 if [[ "$DEPLOY_MODE" != "frontend" ]]; then

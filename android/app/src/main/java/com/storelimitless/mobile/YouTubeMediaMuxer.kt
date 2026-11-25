@@ -221,7 +221,9 @@ object YouTubeMediaMuxer {
             Build.VERSION.SDK_INT >= 26 &&
             (sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0
         ) {
-            codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+            throw IOException(
+                "Android returned a partial encoded frame which cannot be safely muxed as a complete MP4 sample."
+            )
         }
 
         return Sample(size, presentationTimeUs, codecFlags)

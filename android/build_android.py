@@ -9,6 +9,7 @@ Generated Android build files are kept in the repository-level build directory.
 from __future__ import annotations
 
 import ast
+import filecmp
 import hashlib
 import json
 import os
@@ -293,6 +294,10 @@ def prepare_android_frontend_workspace() -> Path:
     for relative_name, source_file in current_sources.items():
         target = destination / relative_name
         target.parent.mkdir(parents=True, exist_ok=True)
+        # Keep the existing destination timestamp when contents are unchanged,
+        # allowing Gradle's incremental input checks to remain up-to-date.
+        if target.is_file() and filecmp.cmp(source_file, target, shallow=False):
+            continue
         shutil.copy2(source_file, target)
 
     manifest.write_text(

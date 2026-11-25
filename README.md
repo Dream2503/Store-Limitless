@@ -1407,7 +1407,7 @@ The Android app checks the existing GitHub release `v0.1.0` when it starts and l
 
 Android still requires user approval in its package installer; the app cannot silently replace itself on an ordinary device. On Android 8.0 and newer, the user must also allow StoreLimitless to install apps from this source the first time.
 
-Every build made through `./build.sh` receives an increasing Android `versionCode`. You can optionally set `ANDROID_VERSION_NAME` to change the displayed version name. Keep the Android signing key stable between builds. The current release configuration uses the build machine's standard debug keystore, so future APKs must be built with that same keystore; do not delete `~/.android/debug.keystore` or move release builds to another machine without first configuring a permanent signing key.
+Android `versionCode` advances when the APK's source/configuration inputs change, and stays the same for a no-op build so Gradle can reuse the previously built APK. You can explicitly set `ANDROID_VERSION_CODE` to override it, or set `ANDROID_VERSION_NAME` to change the displayed version name. Keep the Android signing key stable between builds. The current release configuration uses the build machine's standard debug keystore, so future APKs must be built with that same keystore; do not delete `~/.android/debug.keystore` or move release builds to another machine without first configuring a permanent signing key.
 
 ### HOST configuration and concurrent desktop builds
 

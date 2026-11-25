@@ -72,8 +72,8 @@ FRONTEND_VERCEL_DIR="$FRONTEND_DIR/.vercel"
 BACKEND_VERCEL_DIR="$BACKEND_DIR/.vercel"
 FRONTEND_PROJECT_JSON="$FRONTEND_VERCEL_DIR/project.json"
 BACKEND_PROJECT_JSON="$BACKEND_VERCEL_DIR/project.json"
-FRONTEND_ENV_FILE="$FRONTEND_DIR/.env.production.local"
-BACKEND_ENV_FILE="$BACKEND_DIR/.env.production.local"
+FRONTEND_ENV_FILE="$REPO_ROOT/build/vercel-env/frontend.env"
+BACKEND_ENV_FILE="$REPO_ROOT/build/vercel-env/backend.env"
 FRONTEND_DOMAIN="${VERCEL_FRONTEND_DOMAIN:-storelimitless.vercel.app}"
 BACKEND_DOMAIN="${VERCEL_BACKEND_DOMAIN:-cdn-storelimitless.vercel.app}"
 BACKEND_API_URL="https://${BACKEND_DOMAIN}"
@@ -450,7 +450,8 @@ pull_production_environment() {
     local working_dir="$1"
     local env_file="$2"
     local label="$3"
-    local env_pull_args=(env pull .env.production.local --environment=production --yes)
+    mkdir -p "$(dirname -- "$env_file")"
+    local env_pull_args=(env pull "$env_file" --environment=production --yes)
     if [[ -n "$VERCEL_SCOPE" ]]; then env_pull_args+=(--scope "$VERCEL_SCOPE"); fi
 
     log "Pulling $label production environment variables"

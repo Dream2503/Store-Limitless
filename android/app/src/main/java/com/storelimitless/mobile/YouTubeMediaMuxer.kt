@@ -4,6 +4,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Build
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -34,6 +35,15 @@ object YouTubeMediaMuxer {
     @JvmStatic
     @Throws(IOException::class)
     fun muxAvcAac(videoPath: String, audioPath: String, outputPath: String): String {
+        // Android platform MediaMuxer gained MP4 B-frame support in API 26.
+        // YouTube AVC streams commonly contain B-frames, so do not create a
+        // potentially invalid file on older API 24/25 devices.
+        if (Build.VERSION.SDK_INT < 26) {
+            throw IOException(
+                "Merging separate YouTube streams requires Android 8.0 (API 26) or newer."
+            )
+        }
+
         val videoFile = File(videoPath)
         val audioFile = File(audioPath)
         val outputFile = File(outputPath)
@@ -113,12 +123,12 @@ object YouTubeMediaMuxer {
                         pendingVideo.presentationTimeUs <= pendingAudio.presentationTimeUs)
 
                 if (writeVideo) {
-                    val sample = checkNotNull(videoSample)
+                    val sample = checkNotNull(pendingVideo)
                     writeSample(activeMuxer, outputVideoTrack, videoBuffer, videoInfo, sample)
                     videoExtractor.advance()
                     videoSample = readNextSample(videoExtractor, videoBuffer)
                 } else {
-                    val sample = checkNotNull(audioSample)
+                    val sample = checkNotNull(pendingAudio)
                     writeSample(activeMuxer, outputAudioTrack, audioBuffer, audioInfo, sample)
                     audioExtractor.advance()
                     audioSample = readNextSample(audioExtractor, audioBuffer)

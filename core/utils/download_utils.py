@@ -449,17 +449,29 @@ def youtube_progress_hook(data: Mapping[str, object], *, file: File, progress_st
         progress.download_total = progress.total
         progress.download_transfer = progress.transfer
         progress.download_active = True
-        progress.download_speed, progress.download_eta = rate_tracker.sample(
+        progress.download_speed, _ = rate_tracker.sample(
             progress.download_transfer,
-            progress.download_total,
+            0,
             active=True,
             now=monotonic(),
         )
+        remaining = max(0, progress.download_total - progress.download_transfer)
+        progress.download_eta = (
+            remaining / progress.download_speed
+            if remaining > 0 and progress.download_speed > 0
+            else None
+        )
 
     elif data.get("status") == "finished":
+        finished_bytes = max(
+            progress.transfer,
+            int(data.get("downloaded_bytes", 0) or 0),
+        )
+        if finished_bytes > 0:
+            progress.total = finished_bytes
         progress.transfer = progress.total
-        progress.download_transfer = progress.download_total or progress.total
-        progress.download_total = progress.download_total or progress.total
+        progress.download_total = progress.total
+        progress.download_transfer = progress.total
         progress.download_active = False
         rate_tracker.sample(progress.download_transfer, progress.download_total, active=False, now=monotonic())
         progress.download_speed = 0.0

@@ -957,6 +957,7 @@ function describeJob(job) {
         downloadSpeed: num(job.downloadSpeed), uploadSpeed: num(job.uploadSpeed),
         downloadEta: job.downloadEta == null ? null : num(job.downloadEta),
         uploadEta: job.uploadEta == null ? null : num(job.uploadEta),
+        sourceIsYouTube,
     };
 }
 
@@ -1052,7 +1053,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
         isQueued, isActive, itemCount, title, statusText, statusTone, icon, iconTone, percent, transfer, total,
         downloadedCount, finished, hasTorrentItems, torrentDownloadTransfer, torrentUploadTransfer, torrentDownloadPercent, torrentUploadPercent,
         downloadTransfer, downloadTotal, downloadActive, downloadPercent, storageTransfer, storageTotal, storagePercent,
-        downloadSpeed, uploadSpeed, downloadEta, uploadEta,
+        downloadSpeed, uploadSpeed, downloadEta, uploadEta, sourceIsYouTube,
     } = describeJob(job);
     const isDownloadingStage = /download/i.test(String(job.message || ""));
     const singleSpeed = isDownloadingStage ? downloadSpeed : uploadSpeed;
@@ -1060,7 +1061,14 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
     // Browser file queues upload bytes in two internal stages, but should keep one
     // queue-level progress meter. Separate download/storage bars belong to link imports
     // that actually download a source before (or while) uploading it.
-    const showConcurrentProgress = isActive && ["link", "copy"].includes(job.kind) && downloadActive && !hasTorrentItems;
+    // YouTube changes between video/audio download, merge, and storage upload
+    // stages. It has one active byte-transfer phase at a time, not two concurrent
+    // phases; do not mirror the current stage's byte counter onto both bars.
+    const showConcurrentProgress = isActive
+        && ["link", "copy"].includes(job.kind)
+        && downloadActive
+        && !hasTorrentItems
+        && !sourceIsYouTube;
     const torrents = job.torrentFiles || [];
     const items = Array.isArray(job.items) ? job.items : [];
     const canPause = job.kind === "file"

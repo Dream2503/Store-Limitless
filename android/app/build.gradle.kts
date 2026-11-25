@@ -9,7 +9,7 @@ plugins {
 val repositoryRoot = rootProject.projectDir.parentFile
 val appVersionCode = providers.gradleProperty("storelimitlessVersionCode").orNull?.toIntOrNull() ?: 4
 val appVersionName = providers.gradleProperty("storelimitlessVersionName").orNull ?: "0.3.3"
-val frontendDirectory = repositoryRoot.resolve("frontend")
+val frontendDirectory = repositoryRoot.resolve(".android-build/frontend")
 val generatedPythonDirectory = layout.buildDirectory.dir("generated/chaquopy")
 val generatedMobileAssets = repositoryRoot.resolve(".android-build/generated/mobile-assets")
 
@@ -102,7 +102,12 @@ dependencies {
 // /config.js URLs, so preserving that layout is important.
 tasks.register<Exec>("installFrontendDependencies") {
     workingDir(frontendDirectory)
-    commandLine("npm", "ci")
+    commandLine("npm", "ci", "--no-audit", "--no-fund")
+    inputs.files(
+        frontendDirectory.resolve("package.json"),
+        frontendDirectory.resolve("package-lock.json"),
+    )
+    outputs.dir(frontendDirectory.resolve("node_modules"))
 }
 
 tasks.register<Exec>("buildFrontend") {

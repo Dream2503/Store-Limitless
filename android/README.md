@@ -66,11 +66,11 @@ changes that touch that file.
 - The existing Redis facade uses `SQLiteRedisClient` on Android. The desktop
   Redis server and redis-py client remain unchanged.
 - A dashboard reload or Android pull-to-refresh calls the authenticated
-  `GET /auth/tree?refresh=true` endpoint. The backend reloads the user's
-  account record from PostgreSQL, then rebuilds that user's directory/file
-  metadata hashes through the same Redis facade. On Android those hashes live
-  in SQLite; upload jobs, progress, sessions, and unrelated SQLite state are
-  not cleared.
+  `GET /auth/tree` endpoint and reads the existing SQLite-backed metadata cache.
+  The refresh icon beside the clipboard/theme controls explicitly calls
+  `GET /auth/tree?refresh=true` to rebuild the signed-in account's directory
+  and file hashes from PostgreSQL. A successful login performs the same rebuild.
+  Upload jobs, progress, sessions, and unrelated SQLite state are preserved.
 - The embedded backend uses the bundled frontend files in app-private storage
   and runs both HTTP listeners on loopback only.
 - The native Media3 video surface is fitted to the React player bounds with

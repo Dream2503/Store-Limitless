@@ -63,7 +63,6 @@ Environment overrides:
   GITHUB_RELEASE_TAG=v0.1.0
   GITHUB_REPO=Dream2503/Store-Limitless
   BUILD_JOBS=4 (desktop PyInstaller workers; defaults to all four variants concurrently)
-  ANDROID_CLEAN_BUILD=1 (optional clean Gradle build instead of incremental)
 USAGE
 }
 
@@ -163,8 +162,8 @@ prepare_frontend_dependencies() {
         && [[ "$(cat "$marker")" == "$lock_hash" ]]; then
         log "Reusing frontend dependencies matching package-lock.json"
     else
-        log "Installing frontend dependencies once before parallel build stages"
-        npm ci --prefix "$package_dir" --prefer-offline --no-audit --no-fund
+        log "Updating frontend dependencies in place (reusing node_modules and npm cache)"
+        npm install --prefix "$package_dir" --prefer-offline --no-audit --no-fund
         printf '%s\n' "$lock_hash" > "$marker"
     fi
 

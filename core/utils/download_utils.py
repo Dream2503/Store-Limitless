@@ -1998,15 +1998,18 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     "upload_transfer": uploaded,
                     "upload_total": size,
                 })
-                previous_at = float(item.get("_sample_at") or sample_time)
-                elapsed = max(0.0, sample_time - previous_at)
-                previous_download = max(0, int(item.get("_sample_download") or 0))
-                previous_upload = max(0, int(item.get("_sample_upload") or 0))
+                previous_download_at = float(item.get("_download_sample_at") or item.get("_sample_at") or sample_time)
+                previous_upload_at = float(item.get("_upload_sample_at") or item.get("_sample_at") or sample_time)
+                previous_download = max(0, int(item.get("_download_sample_bytes", item.get("_sample_download", 0)) or 0))
+                previous_upload = max(0, int(item.get("_upload_sample_bytes", item.get("_sample_upload", 0)) or 0))
+                download_elapsed = max(0.0, sample_time - previous_download_at)
+                upload_elapsed = max(0.0, sample_time - previous_upload_at)
 
-                # A completed polling cycle does not imply bytes moved. If we blend a
-                # zero-byte delta on every cycle, the 0.7 smoothing factor drives a
-                # still-valid speed toward zero and produces absurdly large ETAs.
-                # Keep the last measured speed until bytes move again or 4 seconds pass.
+                # Wait for at least half a second of byte movement before updating
+                # rates. This avoids deriving unstable ETAs from one 100 ms torrent
+                # polling interval while preserving short enough feedback for the tray.
+                minimum_sample_interval = 0.5
+                stale_after_seconds = 3.0
                 try:
                     previous_download_speed = float(item.get("download_speed") or 0)
                 except (TypeError, ValueError):
@@ -2023,7 +2026,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
 
                 try:
                     previous_download_moved_at = float(
-                        item.get("_download_moved_at") or item.get("_sample_at") or sample_time
+                        item.get("_download_moved_at") or previous_download_at
                     )
                 except (TypeError, ValueError):
                     previous_download_moved_at = sample_time
@@ -2032,7 +2035,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
 
                 try:
                     previous_upload_moved_at = float(
-                        item.get("_upload_moved_at") or item.get("_sample_at") or sample_time
+                        item.get("_upload_moved_at") or previous_upload_at
                     )
                 except (TypeError, ValueError):
                     previous_upload_moved_at = sample_time
@@ -2042,24 +2045,36 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 if downloaded < previous_download:
                     download_speed = 0.0
                     download_moved_at = sample_time
-                elif elapsed > 0 and downloaded > previous_download and item_status in {"downloading", "downloaded", "waiting_upload", "uploading", "completed"}:
-                    measured_speed = (downloaded - previous_download) / elapsed
-                    download_speed = measured_speed if previous_download_speed <= 0 else previous_download_speed * 0.7 + measured_speed * 0.3
+                    download_sample_at = sample_time
+                    download_sample_bytes = downloaded
+                elif downloaded > previous_download and download_elapsed >= minimum_sample_interval:
+                    measured_speed = (downloaded - previous_download) / download_elapsed
+                    download_speed = measured_speed if previous_download_speed <= 0 else previous_download_speed * 0.4 + measured_speed * 0.6
                     download_moved_at = sample_time
+                    download_sample_at = sample_time
+                    download_sample_bytes = downloaded
                 else:
-                    download_moved_at = previous_download_moved_at
-                    download_speed = 0.0 if sample_time - download_moved_at >= 4 else previous_download_speed
+                    download_moved_at = sample_time if downloaded > previous_download else previous_download_moved_at
+                    download_speed = 0.0 if sample_time - download_moved_at >= stale_after_seconds else previous_download_speed
+                    download_sample_at = previous_download_at
+                    download_sample_bytes = previous_download
 
                 if uploaded < previous_upload:
                     upload_speed = 0.0
                     upload_moved_at = sample_time
-                elif elapsed > 0 and uploaded > previous_upload and item_status in {"uploading", "completed"}:
-                    measured_speed = (uploaded - previous_upload) / elapsed
-                    upload_speed = measured_speed if previous_upload_speed <= 0 else previous_upload_speed * 0.7 + measured_speed * 0.3
+                    upload_sample_at = sample_time
+                    upload_sample_bytes = uploaded
+                elif uploaded > previous_upload and upload_elapsed >= minimum_sample_interval:
+                    measured_speed = (uploaded - previous_upload) / upload_elapsed
+                    upload_speed = measured_speed if previous_upload_speed <= 0 else previous_upload_speed * 0.4 + measured_speed * 0.6
                     upload_moved_at = sample_time
+                    upload_sample_at = sample_time
+                    upload_sample_bytes = uploaded
                 else:
-                    upload_moved_at = previous_upload_moved_at
-                    upload_speed = 0.0 if sample_time - upload_moved_at >= 4 else previous_upload_speed
+                    upload_moved_at = sample_time if uploaded > previous_upload else previous_upload_moved_at
+                    upload_speed = 0.0 if sample_time - upload_moved_at >= stale_after_seconds else previous_upload_speed
+                    upload_sample_at = previous_upload_at
+                    upload_sample_bytes = previous_upload
 
                 download_remaining = max(0, size - downloaded)
                 upload_remaining = max(0, size - uploaded)
@@ -2084,9 +2099,10 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
 
                 item["_download_moved_at"] = download_moved_at
                 item["_upload_moved_at"] = upload_moved_at
-                item["_sample_at"] = sample_time
-                item["_sample_download"] = downloaded
-                item["_sample_upload"] = uploaded
+                item["_download_sample_at"] = download_sample_at
+                item["_download_sample_bytes"] = download_sample_bytes
+                item["_upload_sample_at"] = upload_sample_at
+                item["_upload_sample_bytes"] = upload_sample_bytes
                 aggregate_download += downloaded
                 aggregate_upload += uploaded
 

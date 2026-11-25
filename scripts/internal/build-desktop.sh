@@ -494,8 +494,7 @@ grep -q 'src="/config.js"' "$FRONTEND_DIST/index.html" \
 echo "==> Frontend build ready: $FRONTEND_DIST (runtime API configuration enabled)"
 
 # --------------------------------------------------
-# Linux server: package LOCAL and CLOUD independently using a dedicated
-# PyInstaller work/dist directory for each setting.
+# Prepare the Linux Python/PyInstaller environment once before launching workers.
 # --------------------------------------------------
 
 if [[ "$BUILD_LINUX" == "1" ]]; then
@@ -520,8 +519,7 @@ if [[ "$BUILD_LINUX" == "1" ]]; then
 fi
 
 # --------------------------------------------------
-# Windows server: use Wine's Windows Python/PyInstaller environment and make
-# two independent builds, one for each core.config.HOST setting.
+# Prepare the shared Wine/Windows Python/PyInstaller environment once before launching workers.
 # --------------------------------------------------
 
 if [[ "$BUILD_WINDOWS" == "1" ]]; then
@@ -640,7 +638,7 @@ build_linux_variant() {
     local include_frontend=0
     [[ "$host" == "LOCAL" ]] && include_frontend=1
     echo
-    echo "==> [Linux/$host] Packaging started (worker PID $$)"
+    echo "==> [Linux/$host] Packaging started (worker PID $BASHPID)"
     rm -rf -- "$distpath"
     mkdir -p "$workpath" "$distpath"
     STORELIMITLESS_BUILD_CORE_ROOT="$overlay_root" INCLUDE_FRONTEND="$include_frontend" \
@@ -670,7 +668,7 @@ build_windows_variant() {
     workpath="$(winepath -w "$workpath_unix")"
     distpath="$(winepath -w "$distpath_unix")"
     echo
-    echo "==> [Windows/$host] Packaging started (worker PID $$)"
+    echo "==> [Windows/$host] Packaging started (worker PID $BASHPID)"
     rm -rf -- "$distpath_unix"
     mkdir -p "$workpath_unix" "$distpath_unix"
     STORELIMITLESS_BUILD_CORE_ROOT="$overlay_windows" INCLUDE_FRONTEND="$include_frontend" \

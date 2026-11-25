@@ -843,7 +843,7 @@ build_windows_variant() {
         file "$binary" | grep -qi 'PE32' || die "Windows HOST=$host output is not a Windows executable."
         printf '%s\n' "$fingerprint" > "$fingerprint_marker"
     fi
-    cp "$binary" "$output"
+    copy_if_changed "$binary" "$output"
     echo "==> [Windows/$host] Ready: $output"
     if [[ "$host" == "LOCAL" ]]; then copy_local_to_sdk_bin windows "$binary"; fi
 }

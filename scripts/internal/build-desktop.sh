@@ -726,10 +726,38 @@ if [[ "$BUILD_WINDOWS" == "1" ]]; then
 fi
 
 # --------------------------------------------------
-# Run the four independent PyInstaller variants in a bounded worker pool.
-# Dependencies are prepared once above. Each build has isolated HOST source,
-# PyInstaller work/dist directories, and platform-specific release outputs.
+# Reuse a completed PyInstaller executable when every input and the complete
+# installed Python environment still match. This avoids re-running Analysis
+# and EXE packaging on no-op release builds.
 # --------------------------------------------------
+desktop_variant_fingerprint() {
+    local os="$1"
+    local host="$2"
+    local include_frontend="$3"
+    local -a python_command=()
+    if [[ "$os" == "linux" ]]; then
+        python_command=("$LINUX_PYTHON")
+    else
+        python_command=("$WINE_BIN" "$WINDOWS_PYTHON")
+    fi
+
+    {
+        printf '%s\\n' "$os" "$host" "$include_frontend" "$VERSION" "$(uname -srm)"
+        "${python_command[@]}" --version
+        "${python_command[@]}" -m pip freeze
+        if [[ "$os" == "windows" ]]; then "$WINE_BIN" --version; fi
+        sha256sum "$SPEC" "$REQUIREMENTS"
+        find "$ROOT/core" "$ROOT/backend" -type f \
+            ! -path '*/__pycache__/*' ! -path '*/.pytest_cache/*' \
+            ! -path '*/.mypy_cache/*' ! -path '*/.ruff_cache/*' \
+            ! -name '*.pyc' ! -name '*.pyo' -print0 \
+            | sort -z | xargs -0 -r sha256sum
+        if [[ "$include_frontend" == "1" ]]; then
+            find "$FRONTEND_DIST" -type f -print0 | sort -z | xargs -0 -r sha256sum
+        fi
+    } | sha256sum | awk '{print $1}'
+}
+
 BUILD_JOBS="$(printenv BUILD_JOBS || printf '4')"
 [[ "$BUILD_JOBS" =~ ^[1-4]$ ]] \
     || die "BUILD_JOBS must be an integer from 1 to 4 (received '$BUILD_JOBS')."
@@ -744,13 +772,24 @@ build_linux_variant() {
     local include_frontend=0
     [[ "$host" == "LOCAL" ]] && include_frontend=1
     echo
-    echo "==> [Linux/$host] Packaging started (worker PID $BASHPID)"
+    echo "==> [Linux/$host] Checking cached executable (worker PID $BASHPID)"
     mkdir -p "$workpath" "$distpath"
-    STORELIMITLESS_BUILD_CORE_ROOT="$overlay_root" INCLUDE_FRONTEND="$include_frontend" \
-        "$LINUX_VENV/bin/python" -m PyInstaller \
-        --noconfirm --workpath "$workpath" --distpath "$distpath" "$SPEC"
-    [[ -f "$binary" ]] || die "Linux HOST=$host executable was not generated."
-    file "$binary" | grep -q 'ELF .* executable' || die "Linux HOST=$host output is not an ELF executable."
+    local fingerprint_marker="$ROOT/build/pyinstaller-linux-$host-$VERSION.sha256"
+    local fingerprint
+    fingerprint="$(desktop_variant_fingerprint linux "$host" "$include_frontend")"
+    if [[ -s "$binary" && -f "$fingerprint_marker" \
+        && "$(cat "$fingerprint_marker")" == "$fingerprint" ]]; then
+        file "$binary" | grep -q 'ELF .* executable' || die "Cached Linux HOST=$host executable is invalid."
+        echo "==> [Linux/$host] Reusing unchanged PyInstaller executable"
+    else
+        echo "==> [Linux/$host] Packaging changed inputs"
+        STORELIMITLESS_BUILD_CORE_ROOT="$overlay_root" INCLUDE_FRONTEND="$include_frontend" \
+            "$LINUX_VENV/bin/python" -m PyInstaller \
+            --noconfirm --workpath "$workpath" --distpath "$distpath" "$SPEC"
+        [[ -f "$binary" ]] || die "Linux HOST=$host executable was not generated."
+        file "$binary" | grep -q 'ELF .* executable' || die "Linux HOST=$host output is not an ELF executable."
+        printf '%s\\n' "$fingerprint" > "$fingerprint_marker"
+    fi
     cp "$binary" "$output"
     chmod +x "$output"
     echo "==> [Linux/$host] Ready: $output"
@@ -773,13 +812,24 @@ build_windows_variant() {
     workpath="$(winepath -w "$workpath_unix")"
     distpath="$(winepath -w "$distpath_unix")"
     echo
-    echo "==> [Windows/$host] Packaging started (worker PID $BASHPID)"
+    echo "==> [Windows/$host] Checking cached executable (worker PID $BASHPID)"
     mkdir -p "$workpath_unix" "$distpath_unix"
-    STORELIMITLESS_BUILD_CORE_ROOT="$overlay_windows" INCLUDE_FRONTEND="$include_frontend" \
-        "$WINE_BIN" "$WINDOWS_PYTHON" -m PyInstaller \
-        --noconfirm --workpath "$workpath" --distpath "$distpath" "$WINDOWS_SPEC"
-    [[ -f "$binary" ]] || die "Windows HOST=$host executable was not generated."
-    file "$binary" | grep -qi 'PE32' || die "Windows HOST=$host output is not a Windows executable."
+    local fingerprint_marker="$ROOT/build/pyinstaller-windows-$host-$VERSION.sha256"
+    local fingerprint
+    fingerprint="$(desktop_variant_fingerprint windows "$host" "$include_frontend")"
+    if [[ -s "$binary" && -f "$fingerprint_marker" \
+        && "$(cat "$fingerprint_marker")" == "$fingerprint" ]]; then
+        file "$binary" | grep -qi 'PE32' || die "Cached Windows HOST=$host executable is invalid."
+        echo "==> [Windows/$host] Reusing unchanged PyInstaller executable"
+    else
+        echo "==> [Windows/$host] Packaging changed inputs"
+        STORELIMITLESS_BUILD_CORE_ROOT="$overlay_windows" INCLUDE_FRONTEND="$include_frontend" \
+            "$WINE_BIN" "$WINDOWS_PYTHON" -m PyInstaller \
+            --noconfirm --workpath "$workpath" --distpath "$distpath" "$WINDOWS_SPEC"
+        [[ -f "$binary" ]] || die "Windows HOST=$host executable was not generated."
+        file "$binary" | grep -qi 'PE32' || die "Windows HOST=$host output is not a Windows executable."
+        printf '%s\\n' "$fingerprint" > "$fingerprint_marker"
+    fi
     cp "$binary" "$output"
     echo "==> [Windows/$host] Ready: $output"
     if [[ "$host" == "LOCAL" ]]; then copy_local_to_sdk_bin windows "$binary"; fi

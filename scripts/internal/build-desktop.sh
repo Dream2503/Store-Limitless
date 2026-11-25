@@ -484,7 +484,9 @@ echo "==> Building React frontend"
     cd "$FRONTEND"
     # npm install keeps an existing node_modules tree and reuses npm's cache.
     # Unlike npm ci, it does not delete and recreate all installed packages.
-    npm install --prefer-offline --no-audit --no-fund
+    if [[ "${STORELIMITLESS_FRONTEND_DEPS_READY:-0}" != "1" ]]; then
+        npm install --prefer-offline --no-audit --no-fund
+    fi
     env -u VITE_API_URL npm run build
 )
 
@@ -627,7 +629,7 @@ fi
 # Dependencies are prepared once above. Each build has isolated HOST source,
 # PyInstaller work/dist directories, and platform-specific release outputs.
 # --------------------------------------------------
-BUILD_JOBS="$(printenv BUILD_JOBS || printf '2')"
+BUILD_JOBS="$(printenv BUILD_JOBS || printf '4')"
 [[ "$BUILD_JOBS" =~ ^[1-4]$ ]] \
     || die "BUILD_JOBS must be an integer from 1 to 4 (received '$BUILD_JOBS')."
 

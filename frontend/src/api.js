@@ -201,13 +201,38 @@ export function installApiFetchRecovery() {
             return nativeFetch(input, init);
         }
 
-        const requestUrl = new URL(request.url);
-        const requestOrigin = requestUrl.origin;
+        let requestUrl = new URL(request.url);
+        let requestOrigin = requestUrl.origin;
 
-        // Never intercept registry discovery, Vercel-hosted assets, or requests
-        // made by LOCAL/custom API configurations.
-        if (!activeTunnelOrigin || requestOrigin !== activeTunnelOrigin || request.signal.aborted) {
+        // The tunnel registry is the only client-side request that should reach
+        // the stable Vercel API origin. Everything else targeting that origin,
+        // or any old Quick Tunnel hostname, is sent directly to the latest tunnel.
+        const isTunnelRegistryRequest = requestOrigin === STABLE_API_PROXY_ORIGIN
+            && requestUrl.pathname === "/api/current-upstream";
+        const isStableApiRequest = requestOrigin === STABLE_API_PROXY_ORIGIN;
+        const isQuickTunnelRequest = requestUrl.protocol === "https:"
+            && requestUrl.hostname.toLowerCase().endsWith(".trycloudflare.com");
+
+        if (request.signal.aborted || isTunnelRegistryRequest || (!isStableApiRequest && !isQuickTunnelRequest)) {
             return nativeFetch(request);
+        }
+
+        if (!activeTunnelOrigin) {
+            await initializeApiUrl({force: true});
+        }
+        if (!activeTunnelOrigin) {
+            throw new TypeError("The Cloudflare backend tunnel is unavailable. StoreLimitless could not discover a direct API connection.");
+        }
+
+        // A URL may have been constructed just before a background refresh
+        // switched API_URL. Replace its old origin before sending any bytes.
+        if (requestOrigin !== activeTunnelOrigin) {
+            requestUrl = new URL(
+                `${requestUrl.pathname}${requestUrl.search}${requestUrl.hash}`,
+                activeTunnelOrigin,
+            );
+            request = new Request(requestUrl.href, request);
+            requestOrigin = requestUrl.origin;
         }
 
         const replayRequest = request.clone();

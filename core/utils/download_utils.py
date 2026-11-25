@@ -2105,34 +2105,60 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     download_moved_at = sample_time
                     download_sample_at = sample_time
                     download_sample_bytes = downloaded
-                elif downloaded > previous_download and download_elapsed >= minimum_sample_interval:
-                    measured_speed = (downloaded - previous_download) / download_elapsed
-                    download_speed = measured_speed if previous_download_speed <= 0 else previous_download_speed * 0.4 + measured_speed * 0.6
-                    download_moved_at = sample_time
-                    download_sample_at = sample_time
-                    download_sample_bytes = downloaded
+                elif downloaded > previous_download:
+                    if sample_time - previous_download_moved_at >= stale_after_seconds:
+                        # Rebase after a long pause instead of averaging a new burst
+                        # together with the idle time since the last sampled bytes.
+                        download_speed = 0.0
+                        download_moved_at = sample_time
+                        download_sample_at = sample_time
+                        download_sample_bytes = downloaded
+                    elif download_elapsed >= minimum_sample_interval:
+                        measured_speed = (downloaded - previous_download) / download_elapsed
+                        download_speed = measured_speed if previous_download_speed <= 0 else previous_download_speed * 0.4 + measured_speed * 0.6
+                        download_moved_at = sample_time
+                        download_sample_at = sample_time
+                        download_sample_bytes = downloaded
+                    else:
+                        download_speed = previous_download_speed
+                        download_moved_at = sample_time
+                        download_sample_at = previous_download_at
+                        download_sample_bytes = previous_download
                 else:
-                    download_moved_at = sample_time if downloaded > previous_download else previous_download_moved_at
-                    download_speed = 0.0 if sample_time - download_moved_at >= stale_after_seconds else previous_download_speed
-                    download_sample_at = previous_download_at
-                    download_sample_bytes = previous_download
+                    download_moved_at = previous_download_moved_at
+                    stale = sample_time - download_moved_at >= stale_after_seconds
+                    download_speed = 0.0 if stale else previous_download_speed
+                    download_sample_at = sample_time if stale else previous_download_at
+                    download_sample_bytes = downloaded if stale else previous_download
 
                 if uploaded < previous_upload:
                     upload_speed = 0.0
                     upload_moved_at = sample_time
                     upload_sample_at = sample_time
                     upload_sample_bytes = uploaded
-                elif uploaded > previous_upload and upload_elapsed >= minimum_sample_interval:
-                    measured_speed = (uploaded - previous_upload) / upload_elapsed
-                    upload_speed = measured_speed if previous_upload_speed <= 0 else previous_upload_speed * 0.4 + measured_speed * 0.6
-                    upload_moved_at = sample_time
-                    upload_sample_at = sample_time
-                    upload_sample_bytes = uploaded
+                elif uploaded > previous_upload:
+                    if sample_time - previous_upload_moved_at >= stale_after_seconds:
+                        upload_speed = 0.0
+                        upload_moved_at = sample_time
+                        upload_sample_at = sample_time
+                        upload_sample_bytes = uploaded
+                    elif upload_elapsed >= minimum_sample_interval:
+                        measured_speed = (uploaded - previous_upload) / upload_elapsed
+                        upload_speed = measured_speed if previous_upload_speed <= 0 else previous_upload_speed * 0.4 + measured_speed * 0.6
+                        upload_moved_at = sample_time
+                        upload_sample_at = sample_time
+                        upload_sample_bytes = uploaded
+                    else:
+                        upload_speed = previous_upload_speed
+                        upload_moved_at = sample_time
+                        upload_sample_at = previous_upload_at
+                        upload_sample_bytes = previous_upload
                 else:
-                    upload_moved_at = sample_time if uploaded > previous_upload else previous_upload_moved_at
-                    upload_speed = 0.0 if sample_time - upload_moved_at >= stale_after_seconds else previous_upload_speed
-                    upload_sample_at = previous_upload_at
-                    upload_sample_bytes = previous_upload
+                    upload_moved_at = previous_upload_moved_at
+                    stale = sample_time - upload_moved_at >= stale_after_seconds
+                    upload_speed = 0.0 if stale else previous_upload_speed
+                    upload_sample_at = sample_time if stale else previous_upload_at
+                    upload_sample_bytes = uploaded if stale else previous_upload
 
                 download_remaining = max(0, size - downloaded)
                 upload_remaining = max(0, size - uploaded)

@@ -63,6 +63,7 @@ Environment overrides:
   GITHUB_RELEASE_TAG=v0.1.0
   GITHUB_REPO=Dream2503/Store-Limitless
   BUILD_JOBS=4 (desktop PyInstaller workers; defaults to all four variants concurrently)
+  ANDROID_CLEAN_BUILD=1 (optional clean Gradle build instead of incremental)
 USAGE
 }
 
@@ -157,7 +158,7 @@ prepare_frontend_dependencies() {
     frontend_node_supported || die "Node.js 20.19+ or 22.12+ is required for the shared frontend build. Install a supported Node.js release and retry."
     [[ -f "$lockfile" ]] || die "Missing frontend/package-lock.json."
 
-    lock_hash="$(sha256sum "$lockfile" | awk '{print $1}')"
+    lock_hash="$(sha256sum "$package_dir/package.json" "$lockfile" | sha256sum | awk '{print $1}')"
     if [[ -x "$package_dir/node_modules/.bin/vite" && -f "$marker" ]] \
         && [[ "$(cat "$marker")" == "$lock_hash" ]]; then
         log "Reusing frontend dependencies matching package-lock.json"

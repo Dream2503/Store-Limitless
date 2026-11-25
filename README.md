@@ -86,7 +86,7 @@ The application provides these user-facing capabilities:
   and run sequentially; chunks within the current browser file may transfer concurrently.
 - After the server registers the task, the upload dialog closes automatically. The task and its per-item statuses remain in the dashboard tray after
   completion, failure, or cancellation until the user removes that task.
-- Track upload/import jobs in the **Upload tray**. Drag its header to dock it along any screen edge; its edge and position are saved in the browser. Minimize or maximize it, or open the full-screen `/upload-tray` route and return to the dashboard directory that launched it. Ordinary files and ZIP archives are handed directly to the browser's native download manager.
+- Track upload/import jobs in the **Upload tray**. Drag its header or minimized rectangle freely around the screen; releasing it smoothly animates the tray to the nearest screen edge. Its docked edge and position are saved in the browser. Minimize or maximize it, or open the full-screen `/upload-tray` route and return to the dashboard directory that launched it. Ordinary files and ZIP archives are handed directly to the browser's native download manager.
 - Cancel an active batch from the tray to abort active browser chunk requests, stop the current backend worker where possible, skip queued items, and
   clean up the uncommitted browser-upload temporary state. The backend locks database finalization against cancellation so an interrupted browser file
   is not saved as a partial database record.

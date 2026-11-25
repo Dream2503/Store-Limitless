@@ -582,6 +582,14 @@ The separate `link_upload()` function selects the supported downloader, streams 
 `core.utils.progress.Progress` is a small shared object containing a name, status message, transferred byte count, and total byte count. Redis
 serializes progress so the HTTP status route can return updates to the frontend independently of the background transfer task.
 
+The tray measures source-download/receive and storage-upload throughput from separate cumulative byte counters. The shared growing-file uploader
+samples with a two-second rolling window and stops showing stale rates after three seconds without byte movement; torrent and HTTP-directory items use
+at least half-second samples before revising their smoothed rate. ETAs are calculated only when the relevant remaining byte count is known and a
+positive measured rate exists. During the initial sampling window, when a transfer is paused, or when the source has no reliable total size, the tray
+shows that speed/ETA is still being calculated rather than inventing a rate. For browser uploads from the user's device, incoming bytes include
+confirmed ranges and bytes currently arriving in active chunk requests, so the **Downloaded** bar displays the client-to-server receive speed even
+while the server is waiting for a Discord upload slot. The **Uploaded to storage** bar measures the separate Discord transfer.
+
 `backend/server/routers/upload_state.py` contains the concurrency and session-state logic for browser chunk uploads. It tracks background tasks
 strongly, coordinates range updates with a Redis lock, waits for contiguous input bytes, and cleans up session keys and temporary files when the job
 ends.

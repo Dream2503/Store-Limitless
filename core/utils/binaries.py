@@ -28,7 +28,8 @@ def get_ffmpeg_path() -> Path:
     if IS_ANDROID:
         raise RuntimeError(
             "The Android app does not install desktop FFmpeg/FFprobe packages. "
-            "Android YouTube imports must use a single muxed audio/video format."
+            "YouTube imports use a muxed format or native AVC/AAC muxing through "
+            "Android MediaExtractor and MediaMuxer."
         )
 
     ffmpeg_executable: str | None = shutil.which("ffmpeg")

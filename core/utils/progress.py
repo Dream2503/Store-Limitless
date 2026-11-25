@@ -286,9 +286,12 @@ async def upload_growing_file(
         progress.upload_speed, progress.upload_eta = upload_rate.sample(
             progress.transfer,
             expected_upload,
-            # Keep measuring throughput even when the source did not advertise
-            # a final Content-Length. In that case speed is useful but ETA stays unknown.
-            active=bool(upload_tasks),
+            # Treat the upload phase as active until its byte counter reaches the
+            # expected size. Individual Discord part tasks can briefly drain between
+            # producer writes; those gaps should not reset a still-running rate.
+            # With no advertised total, keep sampling while the stream is active;
+            # the tracker's stale timeout still clears a genuinely idle rate.
+            active=expected_upload <= 0 or progress.transfer < expected_upload,
         )
 
     try:

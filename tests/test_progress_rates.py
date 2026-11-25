@@ -18,20 +18,22 @@ class TransferRateTrackerTests(unittest.TestCase):
         )
 
         self.assertEqual(tracker.sample(0, 1000, now=0.0), (0.0, None))
-        speed, eta = tracker.sample(250, 1000, now=0.25)
+        self.assertEqual(tracker.sample(100, 1000, now=0.1), (0.0, None))
+        speed, eta = tracker.sample(350, 1000, now=0.35)
 
         self.assertAlmostEqual(speed, 1000.0)
-        self.assertAlmostEqual(eta or 0.0, 0.75)
+        self.assertAlmostEqual(eta or 0.0, 0.65)
 
-        speed, eta = tracker.sample(500, 1000, now=0.5)
+        speed, eta = tracker.sample(600, 1000, now=0.6)
         self.assertAlmostEqual(speed, 1000.0)
-        self.assertAlmostEqual(eta or 0.0, 0.5)
+        self.assertAlmostEqual(eta or 0.0, 0.4)
 
     def test_unknown_total_reports_speed_without_eta(self) -> None:
         tracker = TransferRateTracker(min_sample_interval=0.25)
 
         tracker.sample(0, 0, now=0.0)
-        speed, eta = tracker.sample(500, 0, now=0.5)
+        tracker.sample(100, 0, now=0.1)
+        speed, eta = tracker.sample(600, 0, now=0.6)
 
         self.assertAlmostEqual(speed, 1000.0)
         self.assertIsNone(eta)
@@ -78,9 +80,13 @@ class TransferRateTrackerTests(unittest.TestCase):
         self.assertEqual(speed, 0.0)
         self.assertIsNone(eta)
 
-        speed, eta = tracker.sample(500, 1000, now=3.5)
+        speed, eta = tracker.sample(500, 1000, now=3.1)
+        self.assertEqual(speed, 0.0)
+        self.assertIsNone(eta)
+
+        speed, eta = tracker.sample(750, 1000, now=3.6)
         self.assertAlmostEqual(speed, 500.0)
-        self.assertAlmostEqual(eta or 0.0, 1.0)
+        self.assertAlmostEqual(eta or 0.0, 0.5)
 
     def test_completed_transfer_clears_rate_and_eta(self) -> None:
         tracker = TransferRateTracker(min_sample_interval=0.25)

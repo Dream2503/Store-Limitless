@@ -133,6 +133,47 @@ export VERSION
 export GITHUB_RELEASE_TAG
 export GITHUB_REPO
 
+frontend_node_supported() {
+    command -v node >/dev/null 2>&1 || return 1
+    node --version 2>/dev/null | python3 -c '
+import sys
+try:
+    parts = sys.stdin.read().strip().lstrip("v").split(".")
+    major, minor = int(parts[0]), int(parts[1])
+except (ValueError, IndexError):
+    raise SystemExit(1)
+supported = (major == 20 and minor >= 19) or (major == 22 and minor >= 12) or major > 22
+raise SystemExit(0 if supported else 1)
+'
+}
+
+prepare_frontend_dependencies() {
+    local package_dir="$ROOT/frontend"
+    local lockfile="$package_dir/package-lock.json"
+    local marker="$ROOT/build/frontend-dependencies.sha256"
+    local lock_hash
+
+    command -v npm >/dev/null 2>&1 || die "npm is required for frontend builds."
+    frontend_node_supported || die "Node.js 20.19+ or 22.12+ is required for the shared frontend build. Install a supported Node.js release and retry."
+    [[ -f "$lockfile" ]] || die "Missing frontend/package-lock.json."
+
+    lock_hash="$(sha256sum "$lockfile" | awk '{print $1}')"
+    if [[ -x "$package_dir/node_modules/.bin/vite" && -f "$marker" ]] \
+        && [[ "$(cat "$marker")" == "$lock_hash" ]]; then
+        log "Reusing frontend dependencies matching package-lock.json"
+    else
+        log "Installing frontend dependencies once before parallel build stages"
+        npm ci --prefix "$package_dir" --prefer-offline --no-audit --no-fund
+        printf '%s\n' "$lock_hash" > "$marker"
+    fi
+
+    export STORELIMITLESS_FRONTEND_DEPS_READY=1
+}
+
+if [[ "$BUILD_DESKTOP" == "1" || -n "$VERCEL_MODE" ]]; then
+    prepare_frontend_dependencies
+fi
+
 linux_asset() {
     printf '%s' "$ROOT/releases/linux/StoreLimitlessServer.$1._$VERSION"
 }

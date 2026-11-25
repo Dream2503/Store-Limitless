@@ -809,6 +809,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
         current_upload_speed = 0.0
         current_download_eta: float | None = None
         current_upload_eta: float | None = None
+        browser_received_bytes: int | None = None
         ingestion_type = str(metadata.get("ingestion_type") or "")
         current_file_counts: dict[str, int] = {}
         last_updated_at = 0.0
@@ -989,9 +990,10 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                                 total_received += range_end - merged_end
                                 merged_end = range_end
 
+                        browser_received_bytes = min(current_total, total_received)
                         current_download_transfer = max(
                             current_download_transfer,
-                            min(current_total, total_received),
+                            browser_received_bytes,
                         )
 
                 current_download_active = bool(getattr(child_progress, "download_active", False))
@@ -999,6 +1001,79 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                 current_upload_speed = max(0.0, float(getattr(child_progress, "upload_speed", 0) or 0))
                 current_download_eta = getattr(child_progress, "download_eta", None)
                 current_upload_eta = getattr(child_progress, "upload_eta", None)
+
+                # Browser-file ingress is measured from the confirmed plus currently
+                # arriving byte ranges. The storage worker may be waiting for a shared
+                # upload slot, so its own Progress object cannot sample this phase yet.
+                if str(metadata.get("kind") or "") == "file" and browser_received_bytes is not None:
+                    sample_key = f"upload:batch-rate:{batch_id}:{current_job_id}:download"
+                    previous_sample = await Redis.get_json(sample_key)
+                    sample_now = time()
+                    sample_bytes = max(0, int(browser_received_bytes))
+                    if not current_download_active or current_download_total > 0 and sample_bytes >= current_download_total:
+                        rate_state = {
+                            "sample_at": sample_now,
+                            "sample_bytes": sample_bytes,
+                            "observed_bytes": sample_bytes,
+                            "last_moved_at": None,
+                            "speed": 0.0,
+                        }
+                        current_download_speed = 0.0
+                        current_download_eta = None
+                    elif not isinstance(previous_sample, dict) or previous_sample.get("last_moved_at") is None:
+                        rate_state = {
+                            "sample_at": sample_now,
+                            "sample_bytes": sample_bytes,
+                            "observed_bytes": sample_bytes,
+                            "last_moved_at": sample_now,
+                            "speed": 0.0,
+                        }
+                        current_download_speed = 0.0
+                        current_download_eta = None
+                    else:
+                        previous_bytes = max(0, int(previous_sample.get("sample_bytes") or 0))
+                        previous_observed = max(0, int(previous_sample.get("observed_bytes") or 0))
+                        previous_at = float(previous_sample.get("sample_at") or sample_now)
+                        last_moved_at = float(previous_sample.get("last_moved_at") or sample_now)
+                        previous_speed = max(0.0, float(previous_sample.get("speed") or 0))
+                        elapsed = max(0.0, sample_now - previous_at)
+                        if sample_bytes < previous_bytes:
+                            previous_bytes = sample_bytes
+                            previous_at = sample_now
+                            previous_speed = 0.0
+                            last_moved_at = sample_now
+                        elif sample_bytes > previous_observed:
+                            last_moved_at = sample_now
+
+                        if sample_bytes > previous_bytes and elapsed >= 0.35:
+                            measured_speed = (sample_bytes - previous_bytes) / elapsed
+                            current_download_speed = (
+                                measured_speed
+                                if previous_speed <= 0 or sample_now - last_moved_at >= 3.0
+                                else previous_speed * 0.65 + measured_speed * 0.35
+                            )
+                            previous_bytes = sample_bytes
+                            previous_at = sample_now
+                        elif sample_now - last_moved_at >= 3.0:
+                            current_download_speed = 0.0
+                        else:
+                            current_download_speed = previous_speed
+
+                        remaining = max(0, current_download_total - sample_bytes)
+                        estimate = remaining / current_download_speed if remaining and current_download_speed > 0 else None
+                        current_download_eta = (
+                            estimate
+                            if estimate is not None and estimate <= 365 * 24 * 60 * 60
+                            else None
+                        )
+                        rate_state = {
+                            "sample_at": previous_at,
+                            "sample_bytes": previous_bytes,
+                            "observed_bytes": sample_bytes,
+                            "last_moved_at": last_moved_at,
+                            "speed": current_download_speed,
+                        }
+                    await Redis.set_json(sample_key, rate_state, ex=60 * 60)
                 ingestion_type = str(getattr(child_progress, "ingestion_type", "") or ingestion_type)
                 current_file_counts = getattr(child_progress, "file_counts", {}) or {}
                 last_updated_at = max(0.0, float(getattr(child_progress, "last_updated_at", 0) or 0))

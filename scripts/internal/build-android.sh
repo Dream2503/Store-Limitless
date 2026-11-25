@@ -273,8 +273,14 @@ else
 fi
 (( LICENSE_STATUS == 0 )) || die "Android SDK licence acceptance failed (sdkmanager exit ${LICENSE_STATUS})."
 
-log "Installing/verifying Android SDK packages"
-"$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;${ANDROID_PLATFORM}" "build-tools;${ANDROID_BUILD_TOOLS}"
+log "Checking Android SDK packages"
+if [[ ! -d "$SDK_ROOT/platform-tools" \
+    || ! -d "$SDK_ROOT/platforms/${ANDROID_PLATFORM}" \
+    || ! -d "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}" ]]; then
+    "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;${ANDROID_PLATFORM}" "build-tools;${ANDROID_BUILD_TOOLS}"
+else
+    log "Android SDK platform and build-tools are already installed"
+fi
 [[ -d "$SDK_ROOT/platforms/${ANDROID_PLATFORM}" ]] || die "Android SDK platform ${ANDROID_PLATFORM} was not installed."
 [[ -d "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}" ]] || die "Android Build Tools ${ANDROID_BUILD_TOOLS} were not installed."
 

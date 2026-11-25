@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import platform
+from collections import deque
 import shutil
 from os import chmod
 from pathlib import Path
@@ -337,6 +338,7 @@ def start_cloudflare_tunnel(service_url: str, label: str) -> tuple[Popen[str], s
         f"Using Cloudflare edge protocol: {protocol}",
     )
     output: Queue[str] = Queue(maxsize=1)
+    recent_output: deque[str] = deque(maxlen=40)
     process: Popen[str] = Popen(
         [cloudflared, "tunnel", "--no-autoupdate", "--protocol", protocol, "--url", service_url],
         stdout=PIPE,
@@ -352,6 +354,7 @@ def start_cloudflare_tunnel(service_url: str, label: str) -> tuple[Popen[str], s
             return
 
         for line in process.stdout:
+            recent_output.append(line.rstrip())
             normalized_line: str = line.lower()
 
             # Browser seeking, media-player retries, and closed client connections can
@@ -367,7 +370,9 @@ def start_cloudflare_tunnel(service_url: str, label: str) -> tuple[Popen[str], s
                 continue
 
             write_log("INFO", Binaries, "START_CLOUDFLARE_TUNNEL", "server", f"[Cloudflare:{label}] {line.rstrip()}")
-            match: Match[str] | None = search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", line)
+            # The provisioning API itself is api.trycloudflare.com. It is not
+            # the generated public hostname and must never be accepted as one.
+            match: Match[str] | None = search(r"https://(?!api\.)([a-zA-Z0-9-]+\.trycloudflare\.com)", line)
 
             if match is not None:
                 try:
@@ -387,9 +392,22 @@ def start_cloudflare_tunnel(service_url: str, label: str) -> tuple[Popen[str], s
 
         except Empty:
             if process.poll() is not None:
+                # Let the stdout reader consume the final buffered error lines
+                # before building the exception. Without this, the traceback only
+                # reports exit code 1 and hides the real DNS/TLS/edge failure.
+                reader_thread.join(timeout=2)
+                log_tail: str = "\n".join(recent_output).strip()
+                detail: str = (
+                    f"\nLast cloudflared output:\n{log_tail}"
+                    if log_tail
+                    else "\ncloudflared exited without writing diagnostic output."
+                )
                 raise RuntimeError(
                     f"Cloudflare Tunnel for {label} exited before publishing a URL "
-                    f"(exit code {process.returncode})."
+                    f"(exit code {process.returncode}).{detail}\n"
+                    "For Google Colab, check that api.trycloudflare.com resolves and "
+                    "is reachable over HTTPS, and that outbound Cloudflare Tunnel "
+                    "edge traffic on TCP/UDP port 7844 is allowed."
                 )
 
             if monotonic() >= deadline:

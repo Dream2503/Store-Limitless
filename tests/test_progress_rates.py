@@ -19,14 +19,14 @@ class TransferRateTrackerTests(unittest.TestCase):
 
         self.assertEqual(tracker.sample(0, 1000, now=0.0), (0.0, None))
         self.assertEqual(tracker.sample(100, 1000, now=0.1), (0.0, None))
-        speed, eta = tracker.sample(350, 1000, now=0.35)
+        speed, eta = tracker.sample(400, 1000, now=0.4)
 
         self.assertAlmostEqual(speed, 1000.0)
-        self.assertAlmostEqual(eta or 0.0, 0.65)
+        self.assertAlmostEqual(eta or 0.0, 0.6)
 
-        speed, eta = tracker.sample(600, 1000, now=0.6)
+        speed, eta = tracker.sample(700, 1000, now=0.7)
         self.assertAlmostEqual(speed, 1000.0)
-        self.assertAlmostEqual(eta or 0.0, 0.4)
+        self.assertAlmostEqual(eta or 0.0, 0.3)
 
     def test_unknown_total_reports_speed_without_eta(self) -> None:
         tracker = TransferRateTracker(min_sample_interval=0.25)

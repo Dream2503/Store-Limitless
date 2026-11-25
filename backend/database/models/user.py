@@ -20,6 +20,10 @@ from core.utils import write_log
 from .directory import Directory
 
 
+class UserAlreadyExistsError(Exception):
+    """Raised when registration attempts to create an account name already in use."""
+
+
 class User(StoreLimitlessModel):
     """Represent an account and provide validation and persistence operations for it."""
 
@@ -44,13 +48,17 @@ class User(StoreLimitlessModel):
 
         with POOL.connection() as connection:
             try:
-                connection.execute(
+                inserted_user = connection.execute(
                     """
                     INSERT INTO users (username, password, first_name, last_name, created_at)
-                    VALUES (%s, %s, %s, %s, %s);
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (username) DO NOTHING
+                    RETURNING username;
                     """,
                     (self.username, self.password, self.first_name, self.last_name, self.created_at),
-                )
+                ).fetchone()
+                if inserted_user is None:
+                    raise UserAlreadyExistsError(self.username)
                 connection.execute(
                     """
                     INSERT INTO directories (path, modified_at, deleted_at, username)
@@ -60,6 +68,9 @@ class User(StoreLimitlessModel):
                 )
                 connection.commit()
 
+            except UserAlreadyExistsError:
+                connection.rollback()
+                raise
             except Exception as e:
                 connection.rollback()
                 write_log("ERROR", Database, "SET USER", self.username, f"Failed to insert user: {e}")
@@ -73,13 +84,20 @@ class User(StoreLimitlessModel):
 
     @classmethod
     async def get(cls, username: str) -> User | None:
-        """Retrieve a user from Redis when cached, otherwise query PostgreSQL and cache the result. Return None when the username does not exist."""
+        """Return only the cached account record; ordinary authenticated requests never rebuild it from PostgreSQL."""
 
         try:
             return cast("User", await Redis.get(f"user:{username}", "User"))
-
         except KeyError:
-            pass
+            return None
+
+    @classmethod
+    async def get_from_database(cls, username: str) -> User | None:
+        """Read the durable account row without changing cache state.
+
+        Callers must explicitly populate the cache only after a successful login
+        or an authenticated, user-requested metadata refresh.
+        """
 
         with POOL.connection() as connection:
             row: UserDict | None = connection.execute(
@@ -91,12 +109,7 @@ class User(StoreLimitlessModel):
                 (username,),
             ).fetchone()
 
-        if row is None:
-            return None
-
-        user: User = cls(**row)
-        await Redis.set(f"user:{user.username}", user)
-        return user
+        return cls(**row) if row is not None else None
 
     def update(self) -> None:
         """Persist the user’s password and profile-name fields to PostgreSQL. Roll back and log failures."""

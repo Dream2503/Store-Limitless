@@ -54,26 +54,28 @@ class Storage:
 
         path: Path = part_path(Storage.CACHE_DIR, fid, part)
 
-        try:
-            stat_result = await to_thread(path.stat)
+        # Keep an in-progress cache read from racing an explicit cache clear.
+        async with CACHE_IO_LOCK:
+            try:
+                stat_result = await to_thread(path.stat)
 
-        except FileNotFoundError:
-            await Storage.touch_cache(str(path))
-            return None
+            except FileNotFoundError:
+                await Storage.touch_cache(str(path))
+                return None
 
-        if stat_result.st_size <= 0:
-            await Storage.touch_cache(str(path))
-            return None
+            if stat_result.st_size <= 0:
+                await Storage.touch_cache(str(path))
+                return None
 
-        try:
-            data: bytes = await to_thread(path.read_bytes)
+            try:
+                data: bytes = await to_thread(path.read_bytes)
 
-        except FileNotFoundError:
-            await Storage.touch_cache(str(path))
-            return None
+            except FileNotFoundError:
+                await Storage.touch_cache(str(path))
+                return None
 
-        await update_cache_entry(str(path), len(data), Storage.CACHE_LIMIT)
-        return data
+            await update_cache_entry(str(path), len(data), Storage.CACHE_LIMIT)
+            return data
 
     @staticmethod
     async def has_cached_part(fid: str, part: int) -> bool:
@@ -81,11 +83,12 @@ class Storage:
 
         path: Path = part_path(Storage.CACHE_DIR, fid, part)
 
-        if not path.is_file() or path.stat().st_size <= 0:
-            await Storage.touch_cache(str(path))
-            return False
+        async with CACHE_IO_LOCK:
+            if not path.is_file() or path.stat().st_size <= 0:
+                await Storage.touch_cache(str(path))
+                return False
 
-        return await Storage.touch_cache(str(path))
+            return await Storage.touch_cache(str(path))
 
     @staticmethod
     async def touch_cache(path: str) -> bool:

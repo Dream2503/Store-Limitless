@@ -304,6 +304,15 @@ class Redis:
     ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
         """Return API-ready tree records without constructing every Pydantic model or decoding file links."""
 
+        # Android can project the listing fields directly from SQLite JSON1.
+        # This avoids reading/parsing every file's potentially large links array
+        # merely to display names, sizes, timestamps, and chunk counts.
+        sqlite_tree_reader = getattr(cls.redis, "get_cached_tree_records", None)
+        if callable(sqlite_tree_reader):
+            records = await sqlite_tree_reader(username)
+            if records is not None:
+                return records
+
         directory_key = f"user:{username}:directories"
         file_key = f"user:{username}:files"
         names = (directory_key, file_key)

@@ -57,8 +57,21 @@ class TransferRateTracker:
             return 0.0, None
 
         if current > self.last_observed_bytes:
+            # The first bytes of a phase, or the first bytes after a long idle,
+            # establish a fresh baseline. Never divide a new burst by time spent
+            # waiting for the source or paused between chunks.
+            first_movement = self.last_moved_at is None
+            resumed_after_idle = (
+                self.last_moved_at is not None
+                and timestamp - self.last_moved_at >= self.stale_after_seconds
+            )
             self.last_observed_bytes = current
             self.last_moved_at = timestamp
+            if first_movement or resumed_after_idle:
+                self.samples.clear()
+                self.samples.append((timestamp, current))
+                self.speed = 0.0
+                return 0.0, None
 
         if not self.samples:
             self.samples.append((timestamp, current))

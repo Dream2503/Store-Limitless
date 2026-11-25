@@ -1966,6 +1966,8 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             # are computed by the backend and survive Redis status polling and page refreshes.
             aggregate_download: int = 0
             aggregate_upload: int = 0
+            aggregate_download_speed: float = 0.0
+            aggregate_upload_speed: float = 0.0
             sample_time: float = monotonic()
             for item in tray_items:
                 index = int(item["file_index"])
@@ -2059,13 +2061,23 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     upload_moved_at = previous_upload_moved_at
                     upload_speed = 0.0 if sample_time - upload_moved_at >= 4 else previous_upload_speed
 
-                item["download_speed"] = download_speed if math.isfinite(download_speed) and download_speed > 0 else 0.0
-                item["upload_speed"] = upload_speed if math.isfinite(upload_speed) and upload_speed > 0 else 0.0
-
                 download_remaining = max(0, size - downloaded)
                 upload_remaining = max(0, size - uploaded)
+                item["download_speed"] = (
+                    download_speed
+                    if download_remaining > 0 and math.isfinite(download_speed) and download_speed > 0
+                    else 0.0
+                )
+                item["upload_speed"] = (
+                    upload_speed
+                    if upload_remaining > 0 and math.isfinite(upload_speed) and upload_speed > 0
+                    else 0.0
+                )
+
                 download_eta = download_remaining / item["download_speed"] if download_remaining and item["download_speed"] > 0 else None
                 upload_eta = upload_remaining / item["upload_speed"] if upload_remaining and item["upload_speed"] > 0 else None
+                aggregate_download_speed += item["download_speed"]
+                aggregate_upload_speed += item["upload_speed"]
                 max_eta = 365 * 24 * 60 * 60
                 item["download_eta"] = download_eta if download_eta is not None and math.isfinite(download_eta) and download_eta <= max_eta else None
                 item["upload_eta"] = upload_eta if upload_eta is not None and math.isfinite(upload_eta) and upload_eta <= max_eta else None
@@ -2086,9 +2098,23 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             )
             progress.download_transfer = min(total_upload_bytes, aggregate_download)
             progress.download_total = total_upload_bytes
+            progress.download_speed = aggregate_download_speed
+            download_remaining = max(0, total_upload_bytes - progress.download_transfer)
+            progress.download_eta = (
+                download_remaining / aggregate_download_speed
+                if download_remaining > 0 and aggregate_download_speed > 0
+                else None
+            )
             progress.name = torrent_name
             progress.transfer = min(total_upload_bytes, aggregate_upload)
             progress.total = total_upload_bytes
+            progress.upload_speed = aggregate_upload_speed
+            upload_remaining = max(0, total_upload_bytes - progress.transfer)
+            progress.upload_eta = (
+                upload_remaining / aggregate_upload_speed
+                if upload_remaining > 0 and aggregate_upload_speed > 0
+                else None
+            )
             progress.torrent_items = [dict(item) for item in tray_items]
 
             peers = int(getattr(status, "num_peers", 0) or 0)

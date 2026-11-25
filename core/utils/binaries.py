@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 import platform
-from collections import deque
 import shutil
+from collections import deque
 from os import chmod
 from pathlib import Path
 from queue import Empty, Full, Queue

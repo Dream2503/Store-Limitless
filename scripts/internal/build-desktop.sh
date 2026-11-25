@@ -107,6 +107,23 @@ install_missing_packages() {
         return
     fi
 
+    local package_lock_fd=""
+    if command -v flock >/dev/null 2>&1; then
+        mkdir -p "$ROOT/build"
+        exec {package_lock_fd}>"$ROOT/build/system-package-install.lock"
+        flock -x "$package_lock_fd"
+        # Another build stage may have installed these while this worker waited.
+        missing=()
+        for package in "${packages[@]}"; do
+            package_installed "$manager" "$package" || missing+=("$package")
+        done
+        if [[ "${#missing[@]}" -eq 0 ]]; then
+            echo "==> Native build packages were installed by another parallel build stage"
+            exec {package_lock_fd}>&-
+            return
+        fi
+    fi
+
     echo "==> Installing native build packages: ${missing[*]}"
     case "$manager" in
         apt)
@@ -127,6 +144,10 @@ install_missing_packages() {
             run_privileged apk add --no-cache "${missing[@]}"
             ;;
     esac
+
+    if [[ -n "$package_lock_fd" ]]; then
+        exec {package_lock_fd}>&-
+    fi
 }
 
 install_system_prerequisites() {

@@ -561,11 +561,15 @@ if [[ "$DEPLOY_MODE" != "frontend" ]]; then
 fi
 if [[ "$DEPLOY_MODE" != "backend" ]]; then
     remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
-    log "Installing locked frontend dependencies"
-    (cd "$FRONTEND_DIR" && npm ci)
+    if [[ "${STORELIMITLESS_FRONTEND_DEPS_READY:-0}" != "1" ]]; then
+        log "Installing locked frontend dependencies"
+        (cd "$FRONTEND_DIR" && npm ci --prefer-offline --no-audit --no-fund)
+    else
+        log "Reusing the frontend dependencies prepared by ./build.sh"
+    fi
     pull_production_environment "$FRONTEND_DIR" "$FRONTEND_ENV_FILE" "frontend"
     log "Building the Vite frontend locally"
-    (cd "$FRONTEND_DIR" && VITE_API_URL="$BACKEND_API_URL" npm run build)
+    (cd "$FRONTEND_DIR" && VITE_API_URL="$BACKEND_API_URL" npm run build -- --outDir "$REPO_ROOT/build/vercel-frontend-dist")
 fi
 if [[ "$DEPLOY_MODE" != "frontend" ]]; then
     pull_production_environment "$BACKEND_DIR" "$BACKEND_ENV_FILE" "API proxy"

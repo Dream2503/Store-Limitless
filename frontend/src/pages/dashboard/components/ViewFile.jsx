@@ -1002,11 +1002,25 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
 
     const updateTrackState = useCallback(() => {
         if (browserShakaRef.current) return;
+
+        // A Shaka 4032 fallback can destroy Shaka's player-track list before
+        // the independent Matroska source inventory finishes. Once that source
+        // inventory arrives, native HTMLMediaElement trackchange/metadata events
+        // must not replace it with an empty (or incomplete) browser track list.
+        const sourceFailure = browserMatroskaFailureRef.current;
+        if (sourceFailure?.streamUrl === activeSource && Array.isArray(sourceFailure.tracks)) {
+            const inventory = mapDetectedSourceTracks(sourceFailure.tracks);
+            setBrowserTracks(inventory);
+            setTextTracks(inventory.text);
+            setCaptionsOn(inventory.text.some((track) => track.selected));
+            return;
+        }
+
         const tracks = readNativeVideoTracks(videoRef.current);
         setBrowserTracks(tracks);
         setTextTracks(tracks.text);
         setCaptionsOn(tracks.text.some((track) => track.selected));
-    }, []);
+    }, [activeSource]);
 
     const turnCaptionsOff = useCallback(() => {
         if (isNativeMedia3) {

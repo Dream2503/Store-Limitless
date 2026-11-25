@@ -23,7 +23,7 @@ class Discord(Storage, metaclass=ConfigMeta):
     NAME: str = "Discord"
     # Start moderately high; tune further only after measuring real CDN throughput.
     MAX_PARALLEL_DOWNLOADS: int = 4
-    MAX_PARALLEL_UPLOADS: int = 2
+    MAX_PARALLEL_UPLOADS: int = 3
     CDN_CONNECTION_LIMIT: ClassVar[int] = 16
     CDN_CONNECTIONS_PER_HOST: ClassVar[int] = 8
     CDN_DNS_CACHE_TTL: ClassVar[int] = 300

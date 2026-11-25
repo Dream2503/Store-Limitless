@@ -585,7 +585,21 @@ export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChan
             },
         });
 
-        await loadWithTimeout(undefined);
+        try {
+            await loadWithTimeout(undefined);
+        } catch (error) {
+            if (Number(error?.code) !== 4032) throw error;
+
+            // 4032 is CONTENT_UNSUPPORTED_BY_BROWSER. Collect a best-effort
+            // codec inventory for the fallback error message, but do not delay
+            // native <video> fallback while the extra range request is running.
+            const diagnosticError = new Error("The browser does not support the codecs in this Matroska file.");
+            diagnosticError.code = error.code;
+            diagnosticError.severity = error.severity;
+            diagnosticError.data = error.data;
+            diagnosticError.trackDiagnosticsPromise = inspectMatroskaSourceTracks(shaka, streamUrl);
+            throw diagnosticError;
+        }
         publishTracks();
 
         let inventoryGeneration = 0;

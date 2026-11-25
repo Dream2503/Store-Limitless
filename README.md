@@ -1455,7 +1455,7 @@ selected is not rebuilt.
 ### Build caches and release outputs
 
 The unified builder deliberately retains reusable toolchains and caches between runs. The desktop worker preserves its Linux virtual environment,
-Wine prefix, Windows Python installation, and per-platform PyInstaller work directories. The Vercel worker caches a supported Node.js runtime under
+Wine prefix, Windows Python installation, per-OS/per-HOST PyInstaller work directories, and isolated HOST source overlays under `build/host-configs/`. The Vercel worker caches a supported Node.js runtime under
 `build/node-runtime-vercel/` when the system Node.js version is too old or unavailable. The Android worker reuses its Gradle and Android SDK
 installations, Chaquopy build interpreter, and package/download caches.
 

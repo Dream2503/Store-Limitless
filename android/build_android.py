@@ -139,24 +139,35 @@ def load_environment() -> dict[str, str | int]:
 
 
 def resolve_android_version() -> tuple[int, str]:
-    """Return an increasing Android versionCode and the user-facing versionName."""
+    """Reuse the Android versionCode for identical inputs; advance it on source changes."""
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     state_file = BUILD_DIR / "android-version-code.txt"
+    fingerprint_file = BUILD_DIR / "android-version-fingerprint.txt"
     configured_code = os.environ.get("ANDROID_VERSION_CODE", "").strip()
+    source_fingerprint = android_source_fingerprint()
+
+    try:
+        previous_code = int(state_file.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        previous_code = 0
+    try:
+        previous_fingerprint = fingerprint_file.read_text(encoding="ascii").strip()
+    except OSError:
+        previous_fingerprint = ""
 
     if configured_code:
         try:
             version_code = int(configured_code)
         except ValueError as error:
             raise SystemExit("ANDROID_VERSION_CODE must be a positive integer.") from error
+    elif previous_code >= 5 and previous_fingerprint == source_fingerprint:
+        # A no-op build keeps the same Gradle input and can reuse the existing APK.
+        version_code = previous_code
     else:
         # Seconds since 2020-01-01 remain comfortably inside Android's
-        # 2,100,000,000 versionCode limit for decades and increase each build.
+        # 2,100,000,000 versionCode limit for decades. Also stay above the
+        # previous version even when several source changes happen quickly.
         timestamp_code = int(time.time()) - 1_577_836_800
-        try:
-            previous_code = int(state_file.read_text(encoding="ascii").strip())
-        except (OSError, ValueError):
-            previous_code = 0
         version_code = max(timestamp_code, previous_code + 1, 5)
 
     if not 1 <= version_code <= 2_100_000_000:
@@ -169,6 +180,7 @@ def resolve_android_version() -> tuple[int, str]:
         raise SystemExit("ANDROID_VERSION_NAME must be a non-empty single-line string.")
 
     state_file.write_text(f"{version_code}\n", encoding="ascii")
+    fingerprint_file.write_text(source_fingerprint + "\n", encoding="ascii")
     return version_code, version_name
 
 
@@ -197,6 +209,32 @@ def fingerprint_sources(paths: list[Path]) -> str:
         digest.update(len(contents).to_bytes(8, "big"))
         digest.update(contents)
     return digest.hexdigest()
+
+
+def android_source_fingerprint() -> str:
+    """Fingerprint every source/configuration input that determines the Android APK."""
+    return fingerprint_sources([
+        ROOT / "backend",
+        ROOT / "core",
+        ROOT / "android" / "app" / "src" / "main" / "python",
+        ROOT / "android" / "app" / "src" / "main" / "java",
+        ROOT / "android" / "app" / "src" / "main" / "res",
+        ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml",
+        ROOT / "android" / "app" / "src" / "main" / "res" / "raw" / "prod_ca_2021.crt",
+        ROOT / "android" / "app" / "build.gradle.kts",
+        ROOT / "android" / "app" / "proguard-rules.pro",
+        ROOT / "android" / "build.gradle.kts",
+        ROOT / "android" / "settings.gradle.kts",
+        ROOT / "android" / "gradle.properties",
+        ROOT / "android" / "gradle" / "wrapper" / "gradle-wrapper.properties",
+        ROOT / "requirements-mobile.txt",
+        ROOT / "frontend" / "src",
+        ROOT / "frontend" / "public",
+        ROOT / "frontend" / "package.json",
+        ROOT / "frontend" / "package-lock.json",
+        ROOT / "frontend" / "index.html",
+        ROOT / "frontend" / "vite.config.js",
+    ])
 
 
 def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:

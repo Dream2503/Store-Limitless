@@ -391,10 +391,13 @@ print(f"Prepared isolated {host} config: {config}")
 PY
 }
 
-for os in linux windows; do
-    for host in LOCAL CLOUD; do
-        create_host_config_overlay "$os" "$host"
-    done
+for host in LOCAL CLOUD; do
+    if [[ "$BUILD_LINUX" == "1" && ( "$DEFAULT_CLOUD_ONLY" != "1" || "$host" == "CLOUD" ) ]]; then
+        create_host_config_overlay linux "$host"
+    fi
+    if [[ "$BUILD_WINDOWS" == "1" ]]; then
+        create_host_config_overlay windows "$host"
+    fi
 done
 
 linux_artifact_name() {
@@ -692,7 +695,7 @@ RUNNING_BUILDS=0
 # This guarantees RUNNING_BUILDS never exceeds BUILD_JOBS, even when one worker
 # from the previous target pair is still running.
 for host in LOCAL CLOUD; do
-    if [[ "$BUILD_LINUX" == "1" ]]; then
+    if [[ "$BUILD_LINUX" == "1" && ( "$DEFAULT_CLOUD_ONLY" != "1" || "$host" == "CLOUD" ) ]]; then
         while (( RUNNING_BUILDS >= BUILD_JOBS )); do wait_for_one_build; done
         ( build_linux_variant "$host" ) &
         RUNNING_BUILDS=$((RUNNING_BUILDS + 1))

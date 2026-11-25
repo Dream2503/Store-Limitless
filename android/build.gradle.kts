@@ -6,7 +6,7 @@ plugins {
 
 // Keep every Android Gradle output in the repository-level build directory,
 // rather than creating android/build or android/app/build.
-val repositoryBuildDirectory = rootProject.layout.projectDirectory.dir("../build")
+val repositoryBuildDirectory = rootProject.layout.projectDirectory.dir("../.android-build/gradle")
 rootProject.layout.buildDirectory.set(repositoryBuildDirectory)
 
 subprojects {

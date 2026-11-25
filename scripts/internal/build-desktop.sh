@@ -296,7 +296,7 @@ for release in json.load(sys.stdin):
     printf '%s  %s\n' "$expected_sha" "$archive_path" | sha256sum -c - \
         || die "Node.js archive checksum validation failed."
 
-    rm -rf -- "$node_dir"
+    # Extract over the existing cached runtime without deleting its directory.
     mkdir -p "$node_dir"
     tar -xJf "$archive_path" -C "$node_dir" --strip-components=1
     export PATH="$node_dir/bin:$PATH"
@@ -387,16 +387,28 @@ if len(pattern.findall(text)) != 1:
     raise SystemExit(f"Expected exactly one HOST Literal assignment in {path}.")
 PY
 
+CORE_SOURCE_FINGERPRINT="$(
+    find "$ROOT/core" -type f \
+        ! -path '*/__pycache__/*' ! -name '*.pyc' ! -name '*.pyo' -print0 \
+        | sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}'
+)"
+
 create_host_config_overlay() {
     local os="$1"
     local host="$2"
-    local overlay_root="$ROOT/build/host-configs/$os-$host"
-    rm -rf -- "$overlay_root"
+    local overlay_root="$ROOT/build/host-configs/$os-$host-${CORE_SOURCE_FINGERPRINT:0:16}"
+    if [[ -f "$overlay_root/.ready" && -f "$overlay_root/core/config.py" ]]; then
+        echo "==> Reusing cached $os/$host source overlay"
+        return
+    fi
     mkdir -p "$overlay_root"
     python3 - "$ROOT/core" "$overlay_root/core" "$host" <<'PY'
 import pathlib, re, shutil, sys
 source, destination, host = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
-shutil.copytree(source, destination, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
+shutil.copytree(
+    source, destination, dirs_exist_ok=True,
+    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+)
 config = destination / "config.py"
 text = config.read_text(encoding="utf-8")
 pattern = re.compile(
@@ -410,6 +422,7 @@ compile(updated, str(config), "exec")
 config.write_text(updated, encoding="utf-8")
 print(f"Prepared isolated {host} config: {config}")
 PY
+    touch "$overlay_root/.ready"
 }
 
 for host in LOCAL CLOUD; do
@@ -445,9 +458,7 @@ copy_local_to_sdk_bin() {
     sdk_name="StoreLimitlessServer_$VERSION"
     [[ "$os" == "windows" ]] && sdk_name+=".exe"
 
-    # The SDK bundle must contain only the normal-named LOCAL executable for
-    # this OS, not the CLOUD variant or stale versions of the server binary.
-    find "$sdk_dir" -maxdepth 1 -type f -name 'StoreLimitlessServer*' -delete
+    # Update only this versioned LOCAL executable. Preserve older SDK binaries.
     cp "$binary" "$sdk_dir/$sdk_name"
     if [[ "$os" == "linux" ]]; then
         chmod +x "$sdk_dir/$sdk_name"
@@ -471,52 +482,74 @@ echo "========================================"
 mkdir -p "$ROOT/build" "$RELEASE_ROOT" "$SDK_BIN_ROOT"
 
 # --------------------------------------------------
-# Clear only the selected platform outputs. A Windows-only rebuild must not
-# delete previously completed Linux releases (or vice versa).
+# Preserve prior releases and SDK binaries. New artifacts replace only the
+# same versioned filename after a worker has generated and validated it.
 # --------------------------------------------------
 
 echo
-echo "==> Clearing selected platform release outputs and SDK binaries"
-
-if [[ "$BUILD_LINUX" == "1" ]]; then
-    rm -rf -- "$LINUX_RELEASE_DIR" "$SDK_BIN_ROOT/linux"
-fi
-
-if [[ "$BUILD_WINDOWS" == "1" ]]; then
-    rm -rf -- "$WINDOWS_RELEASE_DIR" "$SDK_BIN_ROOT/windows"
-fi
-
+echo "==> Preserving existing platform outputs and SDK binaries"
 mkdir -p \
     "$LINUX_RELEASE_DIR" \
     "$WINDOWS_RELEASE_DIR" \
     "$SDK_BIN_ROOT/linux" \
     "$SDK_BIN_ROOT/windows"
 
-echo "==> Selected platform outputs cleared"
-
 # --------------------------------------------------
 # Build the frontend once. Both HOST variants share the same browser assets;
 # HOST changes server-side startup/hosting behavior in core/config.py.
 # --------------------------------------------------
 
-echo
-echo "==> Building React frontend"
-(
-    cd "$FRONTEND"
-    # npm install keeps an existing node_modules tree and reuses npm's cache.
-    # Unlike npm ci, it does not delete and recreate all installed packages.
-    if [[ "${STORELIMITLESS_FRONTEND_DEPS_READY:-0}" != "1" ]]; then
-        npm install --prefer-offline --no-audit --no-fund
-    fi
-    env -u VITE_API_URL npm run build
-)
+frontend_source_fingerprint() {
+    python3 - "$FRONTEND" <<'PY'
+import hashlib
+import sys
+from pathlib import Path
 
-[[ -f "$FRONTEND_DIST/index.html" ]] \
-    || die "Frontend build failed: frontend/dist/index.html not found."
-[[ -f "$FRONTEND_DIST/config.js" ]] \
-    || die "Frontend build failed: frontend/dist/config.js is missing; check frontend/public/config.js."
-grep -q 'src="/config.js"' "$FRONTEND_DIST/index.html" \
-    || die "Frontend build failed: index.html does not load the runtime API config."
+root = Path(sys.argv[1])
+digest = hashlib.sha256()
+ignored = {"node_modules", "dist", ".git", ".vercel", "coverage", ".cache", "__pycache__"}
+for path in sorted(root.rglob("*")):
+    if not path.is_file():
+        continue
+    relative = path.relative_to(root)
+    if any(part in ignored for part in relative.parts):
+        continue
+    if relative.name.startswith(".env") or relative.suffix in {".log", ".pyc", ".pyo"}:
+        continue
+    digest.update(relative.as_posix().encode("utf-8") + b"\\0")
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+print(digest.hexdigest())
+PY
+}
+
+echo
+echo "==> Checking React frontend build cache"
+FRONTEND_BUILD_MARKER="$ROOT/build/frontend-desktop.sha256"
+FRONTEND_BUILD_FINGERPRINT="$(frontend_source_fingerprint)"
+if [[ -f "$FRONTEND_BUILD_MARKER" \
+    && "$(cat "$FRONTEND_BUILD_MARKER")" == "$FRONTEND_BUILD_FINGERPRINT" \
+    && -f "$FRONTEND_DIST/index.html" \
+    && -f "$FRONTEND_DIST/config.js" ]]; then
+    echo "==> Reusing unchanged frontend/dist output"
+else
+    echo "==> Building React frontend"
+    (
+        cd "$FRONTEND"
+        if [[ "${STORELIMITLESS_FRONTEND_DEPS_READY:-0}" != "1" ]]; then
+            npm install --prefer-offline --no-audit --no-fund
+        fi
+        env -u VITE_API_URL npm run build
+    )
+    [[ -f "$FRONTEND_DIST/index.html" ]] \
+        || die "Frontend build failed: frontend/dist/index.html not found."
+    [[ -f "$FRONTEND_DIST/config.js" ]] \
+        || die "Frontend build failed: frontend/dist/config.js is missing; check frontend/public/config.js."
+    grep -q 'src="/config.js"' "$FRONTEND_DIST/index.html" \
+        || die "Frontend build failed: index.html does not load the runtime API config."
+    printf '%s\\n' "$FRONTEND_BUILD_FINGERPRINT" > "$FRONTEND_BUILD_MARKER"
+fi
 echo "==> Frontend build ready: $FRONTEND_DIST (runtime API configuration enabled)"
 
 # --------------------------------------------------
@@ -528,11 +561,36 @@ if [[ "$BUILD_LINUX" == "1" ]]; then
     echo "==> Preparing Linux build environment"
 
     LINUX_VENV="$ROOT/build/venv-linux"
-    python3 -m venv "$LINUX_VENV"
-    "$LINUX_VENV/bin/python" -m pip install --upgrade pip
-    "$LINUX_VENV/bin/python" -m pip install -r "$REQUIREMENTS"
-    "$LINUX_VENV/bin/python" -c 'from pathlib import Path; from playwright._impl._driver import compute_driver_executable; node, cli = compute_driver_executable(); assert Path(node).is_file() and Path(cli).is_file(), "Playwright Node driver is incomplete"; print("Playwright Python and bundled Node driver are ready.")'
-    "$LINUX_VENV/bin/python" -m pip install pyinstaller
+    if [[ ! -x "$LINUX_VENV/bin/python" ]]; then
+        echo "==> Creating the Linux build virtual environment"
+        python3 -m venv "$LINUX_VENV"
+    else
+        echo "==> Reusing cached Linux build virtual environment"
+    fi
+    LINUX_PYTHON="$LINUX_VENV/bin/python"
+    LINUX_DEPS_MARKER="$ROOT/build/linux-python-dependencies.sha256"
+    LINUX_DEPS_FINGERPRINT="$(
+        { sha256sum "$REQUIREMENTS"; "$LINUX_PYTHON" --version; } | sha256sum | awk '{print $1}'
+    )"
+    export PIP_CACHE_DIR="$ROOT/build/pip-cache-linux"
+    mkdir -p "$PIP_CACHE_DIR"
+    if [[ ! -f "$LINUX_DEPS_MARKER" \
+        || "$(cat "$LINUX_DEPS_MARKER")" != "$LINUX_DEPS_FINGERPRINT" ]] \
+        || ! "$LINUX_PYTHON" -m pip show pyinstaller >/dev/null 2>&1; then
+        echo "==> Installing only missing/changed Linux Python build dependencies"
+        "$LINUX_PYTHON" -m pip install --prefer-binary --cache-dir "$PIP_CACHE_DIR" -r "$REQUIREMENTS"
+        "$LINUX_PYTHON" -m pip install --cache-dir "$PIP_CACHE_DIR" pyinstaller
+        printf '%s\\n' "$LINUX_DEPS_FINGERPRINT" > "$LINUX_DEPS_MARKER"
+    else
+        echo "==> Reusing cached Linux Python dependencies"
+        if ! "$LINUX_PYTHON" -m pip check; then
+            echo "==> Repairing incomplete cached Linux Python dependencies"
+            "$LINUX_PYTHON" -m pip install --prefer-binary --cache-dir "$PIP_CACHE_DIR" -r "$REQUIREMENTS"
+            "$LINUX_PYTHON" -m pip install --cache-dir "$PIP_CACHE_DIR" pyinstaller
+            printf '%s\\n' "$LINUX_DEPS_FINGERPRINT" > "$LINUX_DEPS_MARKER"
+        fi
+    fi
+    "$LINUX_PYTHON" -c 'from pathlib import Path; from playwright._impl._driver import compute_driver_executable; node, cli = compute_driver_executable(); assert Path(node).is_file() and Path(cli).is_file(), "Playwright Node driver is incomplete"; print("Playwright Python and bundled Node driver are ready.")'
 
     # Playwright's Chromium needs host shared libraries in addition to the
     # browser files downloaded on first server startup. Prepare them on
@@ -583,9 +641,13 @@ if [[ "$BUILD_WINDOWS" == "1" ]]; then
     PYTHON_URL="https://www.python.org/ftp/python/${PYTHON_VERSION}/python-${PYTHON_VERSION}-amd64.exe"
 
     if [[ ! -f "$WINDOWS_PYTHON" ]]; then
-        echo "==> Downloading Windows Python $PYTHON_VERSION"
-        wget -q --show-progress "$PYTHON_URL" -O "$PYTHON_INSTALLER" \
-            || die "Windows Python installer download failed."
+        if [[ ! -s "$PYTHON_INSTALLER" ]]; then
+            echo "==> Downloading Windows Python $PYTHON_VERSION"
+            wget -q --show-progress "$PYTHON_URL" -O "$PYTHON_INSTALLER" \
+                || die "Windows Python installer download failed."
+        else
+            echo "==> Reusing cached Windows Python installer: $PYTHON_INSTALLER"
+        fi
         [[ -s "$PYTHON_INSTALLER" ]] || die "Windows Python installer download was empty."
         file "$PYTHON_INSTALLER" | grep -qi 'PE32' \
             || die "Downloaded Python installer is not a Windows executable."
@@ -614,8 +676,12 @@ if [[ "$BUILD_WINDOWS" == "1" ]]; then
     if ! "$WINE_BIN" "$WINDOWS_PYTHON" -m pip --version >/dev/null 2>&1; then
         echo "==> ensurepip did not provide pip; downloading get-pip.py"
         GET_PIP="$ROOT/build/get-pip.py"
-        wget -q --show-progress "https://bootstrap.pypa.io/get-pip.py" -O "$GET_PIP" \
-            || die "Could not download get-pip.py."
+        if [[ ! -s "$GET_PIP" ]]; then
+            wget -q --show-progress "https://bootstrap.pypa.io/get-pip.py" -O "$GET_PIP" \
+                || die "Could not download get-pip.py."
+        else
+            echo "==> Reusing cached get-pip.py"
+        fi
         [[ -s "$GET_PIP" ]] || die "get-pip.py download was empty."
         GET_PIP_WINDOWS="$(winepath -w "$GET_PIP")"
         "$WINE_BIN" "$WINDOWS_PYTHON" "$GET_PIP_WINDOWS" \
@@ -625,19 +691,33 @@ if [[ "$BUILD_WINDOWS" == "1" ]]; then
     "$WINE_BIN" "$WINDOWS_PYTHON" -m pip --version \
         || die "pip is still unavailable in the Windows Python installation."
 
-    echo "==> Installing Windows Python dependencies"
-    "$WINE_BIN" "$WINDOWS_PYTHON" -m pip install --upgrade pip
-    WINDOWS_REQUIREMENTS="$(winepath -w "$REQUIREMENTS")"
-    "$WINE_BIN" "$WINDOWS_PYTHON" -m pip install -r "$WINDOWS_REQUIREMENTS"
-    "$WINE_BIN" "$WINDOWS_PYTHON" -c 'from pathlib import Path; from playwright._impl._driver import compute_driver_executable; node, cli = compute_driver_executable(); assert Path(node).is_file() and Path(cli).is_file(), "Playwright Node driver is incomplete"; print("Playwright Python and bundled Node driver are ready.")'
-    # libtorrent on Windows dynamically loads OpenSSL DLLs that are not part of
-    # the main wheel. Install the companion DLL package before freezing.
-    "$WINE_BIN" "$WINDOWS_PYTHON" -m pip install libtorrent-windows-dll
-    # Catch missing native dependencies before PyInstaller creates a broken EXE.
-    if ! "$WINE_BIN" "$WINDOWS_PYTHON" -c 'import libtorrent; print("libtorrent", libtorrent.version)'; then
-        die "Windows libtorrent could not load its native DLL dependencies."
+    WINDOWS_DEPS_MARKER="$ROOT/build/windows-python-dependencies.sha256"
+    WINDOWS_DEPS_FINGERPRINT="$(
+        { sha256sum "$REQUIREMENTS"; printf '%s\\n' "$PYTHON_VERSION" "libtorrent-windows-dll" "pyinstaller"; } \
+            | sha256sum | awk '{print $1}'
+    )"
+    WINDOWS_DEPS_READY=0
+    if [[ -f "$WINDOWS_DEPS_MARKER" ]] \
+        && [[ "$(cat "$WINDOWS_DEPS_MARKER")" == "$WINDOWS_DEPS_FINGERPRINT" ]] \
+        && "$WINE_BIN" "$WINDOWS_PYTHON" -m pip show pyinstaller >/dev/null 2>&1 \
+        && "$WINE_BIN" "$WINDOWS_PYTHON" -c 'import libtorrent' >/dev/null 2>&1; then
+        WINDOWS_DEPS_READY=1
     fi
-    "$WINE_BIN" "$WINDOWS_PYTHON" -m pip install pyinstaller
+    if [[ "$WINDOWS_DEPS_READY" == "1" ]]; then
+        echo "==> Reusing cached Windows Python dependencies"
+    else
+        echo "==> Installing missing/changed Windows Python dependencies"
+        "$WINE_BIN" "$WINDOWS_PYTHON" -m pip install --upgrade pip
+        WINDOWS_REQUIREMENTS="$(winepath -w "$REQUIREMENTS")"
+        "$WINE_BIN" "$WINDOWS_PYTHON" -m pip install -r "$WINDOWS_REQUIREMENTS"
+        "$WINE_BIN" "$WINDOWS_PYTHON" -m pip install libtorrent-windows-dll
+        if ! "$WINE_BIN" "$WINDOWS_PYTHON" -c 'import libtorrent; print("libtorrent", libtorrent.version)'; then
+            die "Windows libtorrent could not load its native DLL dependencies."
+        fi
+        "$WINE_BIN" "$WINDOWS_PYTHON" -m pip install pyinstaller
+        printf '%s\\n' "$WINDOWS_DEPS_FINGERPRINT" > "$WINDOWS_DEPS_MARKER"
+    fi
+    "$WINE_BIN" "$WINDOWS_PYTHON" -c 'from pathlib import Path; from playwright._impl._driver import compute_driver_executable; node, cli = compute_driver_executable(); assert Path(node).is_file() and Path(cli).is_file(), "Playwright Node driver is incomplete"; print("Playwright Python and bundled Node driver are ready.")'
     echo "==> Windows PyInstaller:"
     "$WINE_BIN" "$WINDOWS_PYTHON" -m PyInstaller --version
 
@@ -665,7 +745,6 @@ build_linux_variant() {
     [[ "$host" == "LOCAL" ]] && include_frontend=1
     echo
     echo "==> [Linux/$host] Packaging started (worker PID $BASHPID)"
-    rm -rf -- "$distpath"
     mkdir -p "$workpath" "$distpath"
     STORELIMITLESS_BUILD_CORE_ROOT="$overlay_root" INCLUDE_FRONTEND="$include_frontend" \
         "$LINUX_VENV/bin/python" -m PyInstaller \
@@ -695,7 +774,6 @@ build_windows_variant() {
     distpath="$(winepath -w "$distpath_unix")"
     echo
     echo "==> [Windows/$host] Packaging started (worker PID $BASHPID)"
-    rm -rf -- "$distpath_unix"
     mkdir -p "$workpath_unix" "$distpath_unix"
     STORELIMITLESS_BUILD_CORE_ROOT="$overlay_windows" INCLUDE_FRONTEND="$include_frontend" \
         "$WINE_BIN" "$WINDOWS_PYTHON" -m PyInstaller \
@@ -756,14 +834,16 @@ echo
 echo "==> SDK LOCAL binaries:"
 find "$SDK_BIN_ROOT" -maxdepth 2 -type f -name 'StoreLimitlessServer*' -print 2>/dev/null | sort || true
 
-# Keep reusable build state for the next run. In particular, build/ contains
-# the Linux virtualenv, downloaded Node/Windows Python installers, Wine prefix,
-# Windows Python environment, and per-platform/per-HOST PyInstaller work caches.
+# Keep all reusable build state between runs. build/ contains the Linux
+# virtualenv and pip cache, downloaded installers, Wine prefix, Windows Python
+# environment, fingerprinted source overlays, and PyInstaller work/dist caches.
+# Release directories and SDK binaries are also retained; only the same
+# versioned artifact is replaced after a successful, validated build.
 # frontend/node_modules and backend dependencies are retained as well.
 echo
 echo "==> Reusable build caches preserved"
-echo "    - build/ (toolchains, virtualenvs, Wine prefix, PyInstaller work caches)"
-echo "    - frontend/node_modules and frontend/dist"
+echo "    - build/ (toolchains, pip caches, virtualenvs, Wine prefix, PyInstaller work/dist caches)"
+echo "    - frontend/node_modules and frontend/dist (reused when source fingerprints match)"
 echo "    - backend/storelimitlessbackend dependencies and build outputs"
 echo "    - Python bytecode caches"
 echo "==> Release executables are in releases/linux/ and releases/windows/"

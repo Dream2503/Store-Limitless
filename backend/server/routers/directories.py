@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from backend.database.models import Directory, File, User
 from backend.database.redis_server import Redis
-from backend.server.jwt_handler import OAuth2_scheme, get_current_user
+from backend.server.jwt_handler import OAuth2_scheme, get_current_user, get_current_username
 from backend.server.security import create_public_directory_share_id, create_public_share_id, create_public_stream_token, create_public_zip_token, create_session_bound_stream_token
 from backend.server.utils import perform_validation
 from core.config import TRANSFER_PATH
@@ -174,7 +174,6 @@ async def get_directory(directory: str, user: User = Depends(get_current_user)) 
 async def get_trash(user: User = Depends(get_current_user)) -> JSONResponse:
     """Return trashed directories and files after purging expired entries."""
 
-    await File.purge_expired(user.username)
     directories = await Directory.get_all(user.username, trash=True)
     files = await File.get_all(user.username, trash=True)
     return JSONResponse([
@@ -185,27 +184,31 @@ async def get_trash(user: User = Depends(get_current_user)) -> JSONResponse:
 
 @router.get("/tree")
 async def get_file_tree(
-        refresh: bool = Query(False, description="Rebuild this user's metadata cache from PostgreSQL before returning the tree"),
-        user: User = Depends(get_current_user),
+        refresh: bool = Query(False, description="Explicitly rebuild this user's metadata cache from PostgreSQL"),
+        username: str = Depends(get_current_username),
 ) -> JSONResponse:
-    """Return the authenticated user's complete file tree and storage total in one request.
+    """Return the authenticated user's complete file tree from Redis/SQLite.
 
-    A forced refresh removes only this user's cached User record. Loading the
-    user again follows the existing PostgreSQL read path; Redis.set(User)
-    then replaces the user's Directory and File cache hashes from PostgreSQL.
-    The same Redis facade is backed by SQLiteRedisClient on Android, so this
-    refresh path works for both website and phone without flushing job/session
-    state from either cache backend.
+    Ordinary tree reads are cache-only. The explicit refresh query is the only
+    dashboard action that reloads the account and replaces its metadata hashes
+    from PostgreSQL. The same Redis facade uses SQLiteRedisClient on Android.
     """
 
     if refresh:
-        await Redis.delete(f"user:{user.username}", "User")
-        refreshed_user = await User.get(user.username)
+        refreshed_user = await User.get_from_database(username)
         if refreshed_user is None:
             raise HTTPException(status_code=404, detail="User not found while refreshing account metadata")
         user = refreshed_user
-
-    await File.purge_expired(user.username)
+        await Redis.set(f"user:{username}", user)
+        # Expired trash is removed only during an explicit metadata refresh or login.
+        await File.purge_expired(username)
+    else:
+        user = await User.get(username)
+        if user is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Account metadata cache is unavailable. Use Refresh from PostgreSQL or sign in again.",
+            )
 
     active_directories: list[Directory] = await Directory.get_all(user.username)
     trashed_directories: list[Directory] = await Directory.get_all(user.username, trash=True)

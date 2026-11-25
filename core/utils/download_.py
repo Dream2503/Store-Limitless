@@ -16,7 +16,7 @@ from uuid import uuid4
 from requests import Response, get
 
 from backend.database.models import File
-from core.config import TRANSFER_PATH
+from core.config import IS_ANDROID, TRANSFER_PATH
 from core.utils.discord_ import Discord
 from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.binaries import get_ffmpeg_path
@@ -58,7 +58,19 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
 
         return
 
-    ffmpeg_path: Path = get_ffmpeg_path()
+    # Android's Chaquopy runtime is not a desktop Linux environment: it has
+    # no apt-get, and the APK does not bundle the FFmpeg/FFprobe CLI tools.
+    # The Android downloader therefore selects a single muxed YouTube format.
+    ffmpeg_path: Path | None
+    if IS_ANDROID:
+        ffmpeg_path = None
+        write_log(
+            "INFO", Discord, "YOUTUBE", file.username,
+            "Android import uses a muxed audio/video format because external FFmpeg is not available in the APK.",
+        )
+    else:
+        ffmpeg_path = get_ffmpeg_path()
+
     temp_dir: Path = TRANSFER_PATH / file.username / "yt-dlp" / uuid4().hex
     temp_dir.mkdir(parents=True, exist_ok=True)
     download_progress: Progress = Progress(file.name, "Downloading Video", 0)

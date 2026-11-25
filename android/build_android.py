@@ -144,7 +144,12 @@ def resolve_android_version() -> tuple[int, str]:
     state_file = BUILD_DIR / "android-version-code.txt"
     fingerprint_file = BUILD_DIR / "android-version-fingerprint.txt"
     configured_code = os.environ.get("ANDROID_VERSION_CODE", "").strip()
-    source_fingerprint = android_source_fingerprint()
+    version_name = os.environ.get("ANDROID_VERSION_NAME", "0.3.3").strip()
+    if not version_name or "\n" in version_name or "\r" in version_name:
+        raise SystemExit("ANDROID_VERSION_NAME must be a non-empty single-line string.")
+    source_fingerprint = hashlib.sha256(
+        (android_source_fingerprint() + "\n" + version_name).encode("utf-8")
+    ).hexdigest()
 
     try:
         previous_code = int(state_file.read_text(encoding="ascii").strip())
@@ -174,10 +179,6 @@ def resolve_android_version() -> tuple[int, str]:
         raise SystemExit(
             f"Android versionCode {version_code} is outside the supported range 1..2100000000."
         )
-
-    version_name = os.environ.get("ANDROID_VERSION_NAME", "0.3.3").strip()
-    if not version_name or "\n" in version_name or "\r" in version_name:
-        raise SystemExit("ANDROID_VERSION_NAME must be a non-empty single-line string.")
 
     state_file.write_text(f"{version_code}\n", encoding="ascii")
     fingerprint_file.write_text(source_fingerprint + "\n", encoding="ascii")

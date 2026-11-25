@@ -3,7 +3,8 @@
  *
  * Cloud deployments initially use the stable Vercel origin only to discover the
  * current Cloudflare Quick Tunnel. All normal API traffic then goes directly to
- * that tunnel. The Vercel URL remains a fallback when the backend is offline.
+ * that tunnel. Vercel is reserved for tunnel discovery/registration; normal API
+ * requests are not sent through its proxy when the backend tunnel is offline.
  *
  * LOCAL runs serve the frontend on port 5173 and the API on port 8000. Derive
  * the API host from the browser URL so LAN clients use their reachable server

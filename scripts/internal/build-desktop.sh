@@ -56,6 +56,7 @@ fi
 
 SPEC="$ROOT/storelimitless-backend.spec"
 REQUIREMENTS="$ROOT/requirements.txt"
+BUILD_SCRIPT="$ROOT/scripts/internal/build-desktop.sh"
 CONFIG="$ROOT/core/config.py"
 FRONTEND="$ROOT/frontend"
 FRONTEND_DIST="$FRONTEND/dist"
@@ -398,12 +399,39 @@ create_host_config_overlay() {
     local host="$2"
     local overlay_root="$ROOT/build/host-configs/$os-$host-${CORE_SOURCE_FINGERPRINT:0:16}"
     if [[ -f "$overlay_root/.ready" && -f "$overlay_root/core/config.py" ]]; then
-        echo "==> Reusing cached $os/$host source overlay"
-        return
+        if python3 - "$overlay_root/core/config.py" "$host" <<'PY'
+import ast
+import pathlib
+import sys
+
+path, expected = pathlib.Path(sys.argv[1]), sys.argv[2]
+try:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+except (OSError, SyntaxError):
+    raise SystemExit(1)
+
+values = [
+    node.value.value
+    for node in ast.walk(tree)
+    if isinstance(node, ast.AnnAssign)
+    and isinstance(node.target, ast.Name)
+    and node.target.id == "HOST"
+    and isinstance(node.value, ast.Constant)
+    and isinstance(node.value.value, str)
+]
+raise SystemExit(0 if values == [expected] else 1)
+PY
+        then
+            echo "==> Reusing verified $os/$host source overlay"
+            return
+        fi
+
+        echo "WARNING: Cached $os/$host overlay has the wrong or unreadable HOST value; rebuilding it."
+        rm -f "$overlay_root/.ready"
     fi
     mkdir -p "$overlay_root"
     python3 - "$ROOT/core" "$overlay_root/core" "$host" <<'PY'
-import pathlib, re, shutil, sys
+import ast, pathlib, re, shutil, sys
 source, destination, host = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 shutil.copytree(
     source, destination, dirs_exist_ok=True,
@@ -419,6 +447,17 @@ updated, count = pattern.subn(lambda match: f'{match.group(1)}"{host}"{match.gro
 if count != 1:
     raise SystemExit(f"Could not set HOST={host} in isolated config {config}; found {count} assignments.")
 compile(updated, str(config), "exec")
+values = [
+    node.value.value
+    for node in ast.walk(ast.parse(updated))
+    if isinstance(node, ast.AnnAssign)
+    and isinstance(node.target, ast.Name)
+    and node.target.id == "HOST"
+    and isinstance(node.value, ast.Constant)
+    and isinstance(node.value.value, str)
+]
+if values != [host]:
+    raise SystemExit(f"Host overlay validation failed: expected HOST={host}, found {values!r}.")
 config.write_text(updated, encoding="utf-8")
 print(f"Prepared isolated {host} config: {config}")
 PY
@@ -748,18 +787,41 @@ desktop_variant_fingerprint() {
     local host="$2"
     local include_frontend="$3"
     local -a python_command=()
+    local overlay_root="$ROOT/build/host-configs/$os-$host-${CORE_SOURCE_FINGERPRINT:0:16}"
+    local overlay_config="$overlay_root/core/config.py"
     if [[ "$os" == "linux" ]]; then
         python_command=("$LINUX_PYTHON")
     else
         python_command=("$WINE_BIN" "$WINDOWS_PYTHON")
     fi
 
+    [[ -f "$overlay_config" ]] || die "Missing isolated $os/$host configuration: $overlay_config"
+    python3 - "$overlay_config" "$host" <<'PY'
+import ast
+import pathlib
+import sys
+
+path, expected = pathlib.Path(sys.argv[1]), sys.argv[2]
+tree = ast.parse(path.read_text(encoding="utf-8"))
+values = [
+    node.value.value
+    for node in ast.walk(tree)
+    if isinstance(node, ast.AnnAssign)
+    and isinstance(node.target, ast.Name)
+    and node.target.id == "HOST"
+    and isinstance(node.value, ast.Constant)
+    and isinstance(node.value.value, str)
+]
+if values != [expected]:
+    raise SystemExit(f"Refusing to package HOST={expected}: {path} declares {values!r}.")
+PY
+
     {
         printf '%s\n' "$os" "$host" "$include_frontend" "$VERSION" "$(uname -srm)"
         "${python_command[@]}" --version
         "${python_command[@]}" -m pip freeze
         if [[ "$os" == "windows" ]]; then "$WINE_BIN" --version; fi
-        sha256sum "$SPEC" "$REQUIREMENTS"
+        sha256sum "$SPEC" "$REQUIREMENTS" "$BUILD_SCRIPT" "$overlay_config"
         find "$ROOT/core" "$ROOT/backend" -type f \
             ! -path '*/__pycache__/*' ! -path '*/.pytest_cache/*' \
             ! -path '*/.mypy_cache/*' ! -path '*/.ruff_cache/*' \
@@ -796,7 +858,7 @@ build_linux_variant() {
         echo "==> [Linux/$host] Reusing unchanged PyInstaller executable"
     else
         echo "==> [Linux/$host] Packaging changed inputs"
-        STORELIMITLESS_BUILD_CORE_ROOT="$overlay_root" INCLUDE_FRONTEND="$include_frontend" \
+        STORELIMITLESS_BUILD_HOST="$host" STORELIMITLESS_BUILD_CORE_ROOT="$overlay_root" INCLUDE_FRONTEND="$include_frontend" \
             "$LINUX_VENV/bin/python" -m PyInstaller \
             --noconfirm --workpath "$workpath" --distpath "$distpath" "$SPEC"
         [[ -f "$binary" ]] || die "Linux HOST=$host executable was not generated."
@@ -836,7 +898,7 @@ build_windows_variant() {
         echo "==> [Windows/$host] Reusing unchanged PyInstaller executable"
     else
         echo "==> [Windows/$host] Packaging changed inputs"
-        STORELIMITLESS_BUILD_CORE_ROOT="$overlay_windows" INCLUDE_FRONTEND="$include_frontend" \
+        STORELIMITLESS_BUILD_HOST="$host" STORELIMITLESS_BUILD_CORE_ROOT="$overlay_windows" INCLUDE_FRONTEND="$include_frontend" \
             "$WINE_BIN" "$WINDOWS_PYTHON" -m PyInstaller \
             --noconfirm --workpath "$workpath" --distpath "$distpath" "$WINDOWS_SPEC"
         [[ -f "$binary" ]] || die "Windows HOST=$host executable was not generated."

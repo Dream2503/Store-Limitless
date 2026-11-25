@@ -390,6 +390,7 @@ async def upload_growing_file(
         if track_download and download_from_path and progress.download_total <= 0:
             progress.download_total = size
             progress.download_transfer = size
+        update_transfer_metrics()
         yield progress
         file.size = size
         # Keep each Discord message reference beside the CDN URL returned by

@@ -222,6 +222,14 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             }
 
             const error = new Error(errorMessage);
+            const responseServer = xhr.getResponseHeader("server") || "";
+            const responseType = xhr.getResponseHeader("content-type") || "";
+            error.tunnelUnavailable = [520, 521, 522, 523, 524, 530].includes(xhr.status)
+                || (
+                    [502, 503, 504].includes(xhr.status)
+                    && /cloudflare/i.test(responseServer)
+                    && !/application\/json/i.test(responseType)
+                );
             // The backend rejects chunks that arrive after the pause flag is set.
             // This is a resumable interruption, not a permanent 4xx failure.
             error.paused = xhr.status === 409 && /upload is paused/i.test(errorMessage);
@@ -231,7 +239,9 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
 
         xhr.onerror = () => {
             done();
-            reject(new Error("Network error while sending the file."));
+            const error = new Error("Network error while sending the file.");
+            error.tunnelUnavailable = true;
+            reject(error);
         };
 
         xhr.onabort = () => {
@@ -304,6 +314,18 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                             if (error.paused) cancelToken.paused = true;
                             await waitWhilePaused(cancelToken);
                             continue;
+                        }
+
+                        if (error.tunnelUnavailable) {
+                            // The cached Quick Tunnel may have changed after a
+                            // backend restart. Discovery is shared across concurrent
+                            // chunk failures; each worker then retries its same range.
+                            try {
+                                uploadApiUrl = await getDirectUploadApiUrl({force: true});
+                            } catch {
+                                // Keep the previous URL and let the bounded retry
+                                // policy below report a useful transfer error.
+                            }
                         }
 
                         if (error.fatal || attempt >= MAX_CHUNK_ATTEMPTS) {

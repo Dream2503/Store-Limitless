@@ -35,8 +35,9 @@ const isStoreLimitlessShareUrl = (value) => {
     }
 };
 
-// Use larger ranged PUTs to reduce per-request overhead on high-latency tunnels.
-const CHUNK_SIZE = 8 * 1024 * 1024;
+// Keep browser-to-Colab requests small so receive progress advances smoothly.
+// This is separate from the Discord storage part size configured by the backend.
+const CHUNK_SIZE = 1 * 1024 * 1024;
 // Keep a bounded set of concurrent requests while the browser multiplexes them.
 const PARALLEL_CHUNKS = 8;
 const MAX_CHUNK_ATTEMPTS = 3;

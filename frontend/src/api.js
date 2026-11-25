@@ -39,6 +39,7 @@ function getOrigin(value) {
 const usesDynamicTunnel = getOrigin(FALLBACK_API_URL) === STABLE_API_PROXY_ORIGIN;
 let lastDiscoveryAttemptAt = 0;
 let discoveryPromise = null;
+let activeTunnelOrigin = "";
 
 /**
  * Validate a registered Quick Tunnel URL before using it as the API origin.
@@ -121,6 +122,7 @@ export async function initializeApiUrl({force = false} = {}) {
             }
 
             API_URL = validateTunnelUrl(payload?.api_url);
+            activeTunnelOrigin = API_URL;
             return API_URL;
         } catch (error) {
             const message = error?.name === "AbortError"
@@ -144,6 +146,104 @@ export async function initializeApiUrl({force = false} = {}) {
  * Resolve the API origin for browser-file chunks and clipboard payloads.
  * @returns {Promise<string>}
  */
-export async function getDirectUploadApiUrl() {
-    return initializeApiUrl();
+export async function getDirectUploadApiUrl(options = {}) {
+    return initializeApiUrl(options);
+}
+
+/** Cloudflare gateway responses that usually mean the Quick Tunnel is unavailable. */
+const TUNNEL_FAILURE_STATUSES = new Set([520, 521, 522, 523, 524, 530]);
+
+function isTunnelUnavailableResponse(response) {
+    if (TUNNEL_FAILURE_STATUSES.has(response.status)) return true;
+    if (![502, 503, 504].includes(response.status)) return false;
+
+    // FastAPI application errors are normally JSON. Treat gateway/server HTML
+    // responses as tunnel failures, but do not rediscover on ordinary API 503s.
+    const contentType = response.headers.get("content-type") || "";
+    const server = response.headers.get("server") || "";
+    return !/application\/json/i.test(contentType) && /cloudflare/i.test(server);
+}
+
+/**
+ * Refresh the tunnel only when the failed request still targets the active
+ * origin. If another request already discovered a replacement, reuse it.
+ * initializeApiUrl shares its in-flight promise across concurrent failures.
+ *
+ * @param {string} failedOrigin
+ * @returns {Promise<string>}
+ */
+async function recoverTunnel(failedOrigin) {
+    if (!usesDynamicTunnel || !activeTunnelOrigin) return API_URL;
+    if (activeTunnelOrigin !== failedOrigin) return activeTunnelOrigin;
+    return initializeApiUrl({force: true});
+}
+
+/**
+ * Install one transparent fetch recovery layer before React mounts.
+ *
+ * Requests addressed to the active Quick Tunnel are replayed at most once when
+ * the browser reports a network failure or Cloudflare returns a tunnel-gateway
+ * error. Request.clone() preserves replayable JSON, FormData, Blob and other
+ * request bodies. Abort/cancel signals are never retried.
+ */
+export function installApiFetchRecovery() {
+    if (!usesDynamicTunnel || window.__storeLimitlessFetchRecoveryInstalled) return;
+    window.__storeLimitlessFetchRecoveryInstalled = true;
+
+    const nativeFetch = window.fetch.bind(window);
+
+    window.fetch = async (input, init) => {
+        let request;
+        try {
+            request = new Request(input, init);
+        } catch {
+            return nativeFetch(input, init);
+        }
+
+        const requestUrl = new URL(request.url);
+        const requestOrigin = requestUrl.origin;
+
+        // Never intercept registry discovery, Vercel-hosted assets, or requests
+        // made by LOCAL/custom API configurations.
+        if (!activeTunnelOrigin || requestOrigin !== activeTunnelOrigin || request.signal.aborted) {
+            return nativeFetch(request);
+        }
+
+        const replayRequest = request.clone();
+        let firstResponse;
+
+        try {
+            firstResponse = await nativeFetch(request);
+        } catch (error) {
+            if (request.signal.aborted || !(error instanceof TypeError)) throw error;
+
+            const replacementOrigin = await recoverTunnel(requestOrigin);
+            if (!replacementOrigin) throw error;
+
+            const retryUrl = new URL(
+                `${requestUrl.pathname}${requestUrl.search}${requestUrl.hash}`,
+                replacementOrigin,
+            );
+            return nativeFetch(new Request(retryUrl.href, replayRequest));
+        }
+
+        if (!isTunnelUnavailableResponse(firstResponse)) return firstResponse;
+
+        // Release the failed gateway response before opening the replacement
+        // connection. The cloned request retains the original body for one retry.
+        try {
+            await firstResponse.body?.cancel();
+        } catch {
+            // A response body may already have been closed by the browser.
+        }
+
+        const replacementOrigin = await recoverTunnel(requestOrigin);
+        if (!replacementOrigin) return firstResponse;
+
+        const retryUrl = new URL(
+            `${requestUrl.pathname}${requestUrl.search}${requestUrl.hash}`,
+            replacementOrigin,
+        );
+        return nativeFetch(new Request(retryUrl.href, replayRequest));
+    };
 }

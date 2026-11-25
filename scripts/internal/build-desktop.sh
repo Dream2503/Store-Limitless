@@ -548,7 +548,7 @@ else
         || die "Frontend build failed: frontend/dist/config.js is missing; check frontend/public/config.js."
     grep -q 'src="/config.js"' "$FRONTEND_DIST/index.html" \
         || die "Frontend build failed: index.html does not load the runtime API config."
-    printf '%s\\n' "$FRONTEND_BUILD_FINGERPRINT" > "$FRONTEND_BUILD_MARKER"
+    printf '%s\n' "$FRONTEND_BUILD_FINGERPRINT" > "$FRONTEND_BUILD_MARKER"
 fi
 echo "==> Frontend build ready: $FRONTEND_DIST (runtime API configuration enabled)"
 
@@ -572,22 +572,22 @@ if [[ "$BUILD_LINUX" == "1" ]]; then
     LINUX_DEPS_FINGERPRINT="$(
         { sha256sum "$REQUIREMENTS"; "$LINUX_PYTHON" --version; } | sha256sum | awk '{print $1}'
     )"
-    export PIP_CACHE_DIR="$ROOT/build/pip-cache-linux"
+    LINUX_PIP_CACHE_DIR="$ROOT/build/pip-cache-linux"
     mkdir -p "$PIP_CACHE_DIR"
     if [[ ! -f "$LINUX_DEPS_MARKER" \
         || "$(cat "$LINUX_DEPS_MARKER")" != "$LINUX_DEPS_FINGERPRINT" ]] \
         || ! "$LINUX_PYTHON" -m pip show pyinstaller >/dev/null 2>&1; then
         echo "==> Installing only missing/changed Linux Python build dependencies"
-        "$LINUX_PYTHON" -m pip install --prefer-binary --cache-dir "$PIP_CACHE_DIR" -r "$REQUIREMENTS"
-        "$LINUX_PYTHON" -m pip install --cache-dir "$PIP_CACHE_DIR" pyinstaller
-        printf '%s\\n' "$LINUX_DEPS_FINGERPRINT" > "$LINUX_DEPS_MARKER"
+        "$LINUX_PYTHON" -m pip install --prefer-binary --cache-dir "$LINUX_PIP_CACHE_DIR" -r "$REQUIREMENTS"
+        "$LINUX_PYTHON" -m pip install --cache-dir "$LINUX_PIP_CACHE_DIR" pyinstaller
+        printf '%s\n' "$LINUX_DEPS_FINGERPRINT" > "$LINUX_DEPS_MARKER"
     else
         echo "==> Reusing cached Linux Python dependencies"
         if ! "$LINUX_PYTHON" -m pip check; then
             echo "==> Repairing incomplete cached Linux Python dependencies"
-            "$LINUX_PYTHON" -m pip install --prefer-binary --cache-dir "$PIP_CACHE_DIR" -r "$REQUIREMENTS"
-            "$LINUX_PYTHON" -m pip install --cache-dir "$PIP_CACHE_DIR" pyinstaller
-            printf '%s\\n' "$LINUX_DEPS_FINGERPRINT" > "$LINUX_DEPS_MARKER"
+            "$LINUX_PYTHON" -m pip install --prefer-binary --cache-dir "$LINUX_PIP_CACHE_DIR" -r "$REQUIREMENTS"
+            "$LINUX_PYTHON" -m pip install --cache-dir "$LINUX_PIP_CACHE_DIR" pyinstaller
+            printf '%s\n' "$LINUX_DEPS_FINGERPRINT" > "$LINUX_DEPS_MARKER"
         fi
     fi
     "$LINUX_PYTHON" -c 'from pathlib import Path; from playwright._impl._driver import compute_driver_executable; node, cli = compute_driver_executable(); assert Path(node).is_file() and Path(cli).is_file(), "Playwright Node driver is incomplete"; print("Playwright Python and bundled Node driver are ready.")'
@@ -693,7 +693,7 @@ if [[ "$BUILD_WINDOWS" == "1" ]]; then
 
     WINDOWS_DEPS_MARKER="$ROOT/build/windows-python-dependencies.sha256"
     WINDOWS_DEPS_FINGERPRINT="$(
-        { sha256sum "$REQUIREMENTS"; printf '%s\\n' "$PYTHON_VERSION" "libtorrent-windows-dll" "pyinstaller"; } \
+        { sha256sum "$REQUIREMENTS"; printf '%s\n' "$PYTHON_VERSION" "libtorrent-windows-dll" "pyinstaller"; } \
             | sha256sum | awk '{print $1}'
     )"
     WINDOWS_DEPS_READY=0
@@ -715,7 +715,7 @@ if [[ "$BUILD_WINDOWS" == "1" ]]; then
             die "Windows libtorrent could not load its native DLL dependencies."
         fi
         "$WINE_BIN" "$WINDOWS_PYTHON" -m pip install pyinstaller
-        printf '%s\\n' "$WINDOWS_DEPS_FINGERPRINT" > "$WINDOWS_DEPS_MARKER"
+        printf '%s\n' "$WINDOWS_DEPS_FINGERPRINT" > "$WINDOWS_DEPS_MARKER"
     fi
     "$WINE_BIN" "$WINDOWS_PYTHON" -c 'from pathlib import Path; from playwright._impl._driver import compute_driver_executable; node, cli = compute_driver_executable(); assert Path(node).is_file() and Path(cli).is_file(), "Playwright Node driver is incomplete"; print("Playwright Python and bundled Node driver are ready.")'
     echo "==> Windows PyInstaller:"

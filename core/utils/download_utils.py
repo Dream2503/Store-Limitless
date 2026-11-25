@@ -32,6 +32,7 @@ except ImportError:
 from requests import Response, get
 from requests.exceptions import RequestException
 from yt_dlp import YoutubeDL
+from yt_dlp.utils import DownloadError
 
 from backend.database.models import Directory, File
 from core.config import TRANSFER_PATH
@@ -489,26 +490,59 @@ def youtube_postprocessor_hook(data: Mapping[str, object], *, progress_state: Pr
         progress_state.merge.transfer = progress_state.merge.total
 
 
-def download_youtube_file(link: str, temp_dir: Path, ffmpeg_path: Path, file: File, progress_state: ProcessedDownloadProgress) -> None:
-    """Run yt-dlp synchronously; the caller runs this helper in a worker thread."""
+def download_youtube_file(link: str, temp_dir: Path, ffmpeg_path: Path | None, file: File, progress_state: ProcessedDownloadProgress) -> None:
+    """Run yt-dlp synchronously; the caller runs this helper in a worker thread.
+
+    Desktop uses separate video/audio streams and FFmpeg to merge them. Android's
+    embedded runtime has no FFmpeg CLI, so it must choose one already-muxed format.
+    """
 
     options: JsonObject = {
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
         "noplaylist": True,
-        "format": "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/best",
         "outtmpl": str(temp_dir / "%(title)s.%(ext)s"),
-        "merge_output_format": "mkv",
-        "ffmpeg_location": str(ffmpeg_path.parent),
         "socket_timeout": 60,
         "retries": 10,
         "progress_hooks": [partial(youtube_progress_hook, file=file, progress_state=progress_state)],
-        "postprocessor_hooks": [partial(youtube_postprocessor_hook, progress_state=progress_state)],
     }
 
+    if ffmpeg_path is None:
+        # Prefer the most broadly playable progressive MP4 (AVC + AAC), then
+        # any MP4 containing both tracks, then another single-file A/V format.
+        # Every branch selects one format ID, so yt-dlp never invokes its
+        # FFmpeg merger or ffprobe-dependent postprocessors on Android.
+        options.update({
+            "format": (
+                "best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/"
+                "best[ext=mp4][vcodec!=none][acodec!=none]/"
+                "best[vcodec!=none][acodec!=none]"
+            ),
+            "fixup": "never",
+        })
+    else:
+        options.update({
+            "format": "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/best",
+            "merge_output_format": "mkv",
+            "ffmpeg_location": str(ffmpeg_path.parent),
+            "postprocessor_hooks": [
+                partial(youtube_postprocessor_hook, progress_state=progress_state)
+            ],
+        })
+
     with YoutubeDL(options) as ydl:
-        ydl.download([link])
+        try:
+            ydl.download([link])
+        except DownloadError as error:
+            if ffmpeg_path is None and "requested format is not available" in str(error).lower():
+                raise RuntimeError(
+                    "This YouTube video does not provide a single-file audio/video format. "
+                    "The Android app currently cannot merge separate YouTube streams because "
+                    "its embedded runtime does not include the FFmpeg command-line tools. "
+                    "Try another video or use the desktop version for this source."
+                ) from error
+            raise
 
 
 def safe_torrent_component(component: str) -> str:

@@ -172,7 +172,7 @@ async def get_directory(directory: str, user: User = Depends(get_current_user)) 
 
 @router.get("/trash")
 async def get_trash(user: User = Depends(get_current_user)) -> JSONResponse:
-    """Return trashed directories and files after purging expired entries."""
+    """Return cached trashed directories and files without performing a database purge."""
 
     directories = await Directory.get_all(user.username, trash=True)
     files = await File.get_all(user.username, trash=True)

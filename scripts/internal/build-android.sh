@@ -66,9 +66,29 @@ install_apt_packages() {
     if [[ "$NEEDS_PRIVILEGE" -eq 1 && "${#SUDO[@]}" -eq 0 ]]; then
         die "Missing system packages need administrator privileges: ${missing[*]}. Install them manually or rerun with sudo access."
     fi
+    local package_lock_fd=""
+    if command -v flock >/dev/null 2>&1; then
+        mkdir -p "$ROOT/build"
+        exec {package_lock_fd}>"$ROOT/build/system-package-install.lock"
+        flock -x "$package_lock_fd"
+        # The desktop worker may have installed these while Android waited.
+        missing=()
+        for package in "$@"; do
+            apt_package_installed "$package" || missing+=("$package")
+        done
+        if [[ "${#missing[@]}" == "0" ]]; then
+            log "System dependencies were installed by another parallel build stage"
+            exec {package_lock_fd}>&-
+            return
+        fi
+    fi
+
     log "Installing missing system packages: ${missing[*]}"
     "${SUDO[@]}" "$APT_GET" update
     "${SUDO[@]}" "$APT_GET" install -y --no-install-recommends "${missing[@]}"
+    if [[ -n "$package_lock_fd" ]]; then
+        exec {package_lock_fd}>&-
+    fi
 }
 install_apt_packages ca-certificates curl wget unzip zip xz-utils tar python3 python3-venv python3-pip file
 

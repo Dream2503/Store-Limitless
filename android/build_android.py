@@ -457,7 +457,11 @@ def main() -> int:
             )
 
     APK_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(apk, APK_OUTPUT)
+    if not APK_OUTPUT.is_file() or not filecmp.cmp(apk, APK_OUTPUT, shallow=False):
+        shutil.copy2(apk, APK_OUTPUT)
+        print(f"Updated APK artifact: {APK_OUTPUT}")
+    else:
+        print("Reusing the unchanged releases/android/StoreLimitless.apk artifact.")
     print()
     print("Build complete.")
     print(f"APK: {APK_OUTPUT}")

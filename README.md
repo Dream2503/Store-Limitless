@@ -449,10 +449,7 @@ transfer layer.
    with the parent batch. Pending file/session data also uses a time-to-live.
 4. Before each file transfer, the browser discovers the latest registered Cloudflare Quick Tunnel URL through the uncached
    `GET /api/current-upstream` endpoint on the stable API proxy. Local and custom API configurations keep using their configured API URL.
-5. The frontend divides each local file into **8 MiB chunks**, sends up to **8 chunks concurrently**, and allows up to **3 total attempts** for each
-   chunk before failing the item. The chunk `PUT /public/upload/{job_id}/chunk` requests go directly to the newly discovered random Quick Tunnel, with
-   `offset` and `total` query parameters. The dashboard makes one `GET /auth/upload-batches` request every 500 ms while a queue is active;
-   that response includes every queue item, current child status, received bytes, storage bytes, speeds, and ETAs. The browser upload worker consumes
+5. The frontend divides each local file into **1 MiB browser-to-Colab chunks**, sends up to **8 chunks concurrently** (up to about 8 MiB in flight), and allows up to **3 total attempts** for each chunk before failing the item. Smaller browser chunks make the incoming transfer progress more granular; they do not change the separate **10 MiB Discord storage parts** used by the backend. The chunk `PUT /public/upload/{job_id}/chunk` requests go directly to the newly discovered random Quick Tunnel, with `offset` and `total` query parameters. The dashboard makes one `GET /auth/upload-batches` request every **100 ms while active** and every **5 seconds while idle**; that response includes every queue item, current child status, received bytes, storage bytes, speeds, and ETAs. The browser upload worker consumes
    the same in-page snapshot rather than issuing separate per-file status requests or frequent progress PATCHes. Batch creation, queue transitions,
    pause/cancel controls, and account metadata continue through the stable API proxy. In `CLOUD` mode, `cloudflared` defaults to protocol `http2` because it delivered substantially better throughput in the Colab deployment test. Set
    `STORELIMITLESS_CLOUDFLARE_PROTOCOL=auto` or `quic` to override it for a different network; the startup log reports the selected protocol.
@@ -464,7 +461,7 @@ transfer layer.
    only after the complete transfer succeeds and the worker acquires the same finalization lock used by cancellation.
 9. The frontend waits for the active item to reach a terminal state through the same batch snapshot; it does not issue a separate
    `GET /auth/upload-jobs/{job_id}/status` poll.
-10. The dashboard polls `GET /auth/upload-batches` every 500 ms while a queue is active. The backend includes the current child status and byte
+10. The dashboard polls `GET /auth/upload-batches` every 100 ms while a queue is active and every 5 seconds while idle. The backend includes the current child status and byte
     counters in that response, including bytes arriving inside unfinished chunk requests. This single snapshot drives the upload tray and wakes the
     browser worker when an item completes. The affected directory is refreshed after the whole batch reaches a terminal state.
 
@@ -929,7 +926,7 @@ coordination/job state.
 ### Upload progress and job behavior
 
 The upload tray is account-synchronized rather than being backed by a browser-local job list. `useUploadJobs.js` polls `GET /auth/upload-batches`
-every 500 ms while active, with a single-flight guard and a minimum polling interval. Redis stores each batch, every queued item, per-item state, and its child-job IDs under the authenticated username, so the same
+every 100 ms while active and every 5 seconds while idle, with a single-flight guard and a minimum polling interval. Redis stores each batch, every queued item, per-item state, and its child-job IDs under the authenticated username, so the same
 account sees the same task tray across browsers/devices using the same backend and Redis instance. The browser's `localStorage` holds the
 authentication
 token, but it is not the source of truth for upload tasks.

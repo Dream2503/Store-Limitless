@@ -1020,16 +1020,27 @@ async def download_http_directory(
                     sample_at_next = sample_at
                     sample_bytes_next = counter
                 elif counter > previous_bytes:
-                    last_moved_at = sample_at
-                    if elapsed >= 0.5:
-                        measured_speed = (counter - previous_bytes) / elapsed
-                        speed = measured_speed if previous_speed <= 0 else previous_speed * 0.4 + measured_speed * 0.6
+                    if sample_at - last_moved_at >= 3:
+                        # Ignore the idle gap and start a fresh rate window after a pause.
+                        speed = 0.0
+                        last_moved_at = sample_at
                         sample_at_next = sample_at
                         sample_bytes_next = counter
                     else:
-                        speed = previous_speed
+                        last_moved_at = sample_at
+                        if elapsed >= 0.5:
+                            measured_speed = (counter - previous_bytes) / elapsed
+                            speed = measured_speed if previous_speed <= 0 else previous_speed * 0.4 + measured_speed * 0.6
+                            sample_at_next = sample_at
+                            sample_bytes_next = counter
+                        else:
+                            speed = previous_speed
                 else:
-                    speed = 0.0 if sample_at - last_moved_at >= 3 else previous_speed
+                    stale = sample_at - last_moved_at >= 3
+                    speed = 0.0 if stale else previous_speed
+                    if stale:
+                        sample_at_next = sample_at
+                        sample_bytes_next = counter
 
                 if phase_total > 0 and counter >= phase_total:
                     speed = 0.0

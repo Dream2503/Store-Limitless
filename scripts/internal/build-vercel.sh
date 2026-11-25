@@ -126,7 +126,10 @@ write_api_vercelignore() {
 /build/
 /releases/
 /data/
+/android/
+/core/utils/env.py
 /Store-Limitless-api/
+**/.env*
 .vercel-context-backup.*
 .vercelignore.backup.*
 **/node_modules/

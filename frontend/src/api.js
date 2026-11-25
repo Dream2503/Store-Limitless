@@ -80,8 +80,8 @@ function validateTunnelUrl(value) {
  * status, chunk transfers, public streams, and other API calls bypass Vercel.
  *
  * A failed refresh preserves the last working origin. On a first-load failure,
- * API_URL remains the stable Vercel fallback so the existing offline/error
- * handling remains available and the next scheduled refresh can retry.
+ * API_URL retains the stable origin only as a discovery seed; the request layer
+ * blocks normal API traffic until a direct tunnel has been discovered.
  *
  * @param {{force?: boolean}} [options]
  * @returns {Promise<string>}
@@ -147,7 +147,11 @@ export async function initializeApiUrl({force = false} = {}) {
  * @returns {Promise<string>}
  */
 export async function getDirectUploadApiUrl(options = {}) {
-    return initializeApiUrl(options);
+    const resolvedUrl = await initializeApiUrl(options);
+    if (usesDynamicTunnel && !activeTunnelOrigin) {
+        throw new Error("The Cloudflare backend tunnel is unavailable. Cannot start a direct upload.");
+    }
+    return resolvedUrl;
 }
 
 /** Cloudflare gateway responses that usually mean the Quick Tunnel is unavailable. */

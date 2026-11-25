@@ -284,6 +284,51 @@ for release in json.load(sys.stdin):
     echo "==> Node $(node --version) and npm $(npm --version) are ready"
 }
 
+install_playwright_linux_dependencies() {
+    local python_executable="$1"
+    local -a installer=("$python_executable" -m playwright install-deps chromium)
+
+    echo "==> Preparing Playwright Chromium system dependencies"
+
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+        "${installer[@]}"
+        return
+    fi
+
+    # Playwright's install-deps command installs OS packages and therefore
+    # needs administrator access. Authenticate once in the real terminal,
+    # then run non-interactively. A missing/expired sudo session must not
+    # abort an otherwise valid PyInstaller build: the packaged app already
+    # checks and can provision missing libraries on first launch.
+    if command -v pkexec >/dev/null 2>&1 && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+        if pkexec "${installer[@]}"; then
+            return
+        fi
+        echo "WARNING: Desktop authorization was unavailable. Skipping build-time Playwright OS dependency installation."
+        echo "         The packaged app will verify Chromium libraries and request authorization on first launch if needed."
+        return
+    fi
+
+    if command -v sudo >/dev/null 2>&1; then
+        if [[ -t 0 ]]; then
+            if ! sudo -v; then
+                echo "WARNING: Administrator authentication was not completed. Skipping build-time Playwright OS dependency installation."
+                echo "         The packaged app will verify Chromium libraries and request authorization on first launch if needed."
+                return
+            fi
+        elif ! sudo -n true >/dev/null 2>&1; then
+            echo "WARNING: No non-interactive administrator authorization is available. Skipping build-time Playwright OS dependency installation."
+            echo "         The packaged app will verify Chromium libraries and request authorization on first launch if needed."
+            return
+        fi
+
+        sudo -n "${installer[@]}"
+        return
+    fi
+
+    echo "WARNING: Neither root access nor an administrator authorization helper is available."
+    echo "         Skipping build-time Playwright OS dependency installation; the packaged app will check again on first launch."
+}
 ensure_build_prerequisites() {
     mkdir -p "$ROOT/build"
     install_system_prerequisites
@@ -480,8 +525,7 @@ if [[ "$BUILD_LINUX" == "1" ]]; then
     # Debian/Ubuntu build hosts so the generated Linux executable can launch
     # its managed browser without a separate manual dependency step.
     if command -v apt-get >/dev/null 2>&1; then
-        echo "==> Installing/verifying Playwright Chromium system dependencies"
-        "$LINUX_VENV/bin/python" -m playwright install-deps chromium
+        install_playwright_linux_dependencies "$LINUX_VENV/bin/python"
     fi
 
     for host in LOCAL CLOUD; do

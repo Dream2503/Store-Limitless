@@ -119,9 +119,14 @@ export default function useDashboardData(currentFolder, navigate) {
     }, []);
 
     /** Fetch the complete tree and account storage total in one API request. */
-    const fetchFiles = useCallback(() => {
+    const fetchFiles = useCallback((refreshFromPostgres = false) => {
         // Share an in-flight request when React StrictMode re-runs the mount effect.
-        if (fullFetchPromiseRef.current) return fullFetchPromiseRef.current;
+        // An explicit database refresh must run after an already-started cache read.
+        const pendingFetch = fullFetchPromiseRef.current;
+        if (pendingFetch) {
+            if (!refreshFromPostgres || pendingFetch.refreshFromPostgres) return pendingFetch;
+            return pendingFetch.catch(() => {}).then(() => fetchFiles(true));
+        }
 
         const requestVersion = ++treeVersionRef.current;
         const request = (async () => {
@@ -140,10 +145,24 @@ export default function useDashboardData(currentFolder, navigate) {
             setLoadingFiles(true);
             setPageError("");
 
+            if (refreshFromPostgres) {
+                // The explicit toolbar action is the only dashboard operation
+                // that invalidates this browser's account-scoped tree snapshot.
+                clearDashboardTreeCache(token);
+                setFiles([]);
+                setFolderRecords([]);
+                setStorageUsed(null);
+                setTreeLoaded(false);
+                setLoadedFolder(null);
+            }
+
             try {
-                // The backend returns active and trashed files/folders together,
-                // along with storage usage. This replaces a request per directory.
-                const treeData = await getJSON(`${API_URL}/auth/tree?refresh=true`, token);
+                // Ordinary loads read the backend's Redis/SQLite metadata cache.
+                // Only the explicit toolbar action requests a PostgreSQL rebuild.
+                const treeUrl = refreshFromPostgres
+                    ? `${API_URL}/auth/tree?refresh=true`
+                    : `${API_URL}/auth/tree`;
+                const treeData = await getJSON(treeUrl, token);
                 if (getToken() !== token) return;
                 const directoryData = treeData?.directories ?? treeData?.folders;
                 const fileData = treeData?.files;
@@ -211,6 +230,7 @@ export default function useDashboardData(currentFolder, navigate) {
             }
         })();
 
+        request.refreshFromPostgres = refreshFromPostgres;
         fullFetchPromiseRef.current = request;
         const clearRequest = () => {
             if (fullFetchPromiseRef.current === request) fullFetchPromiseRef.current = null;

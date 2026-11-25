@@ -26,6 +26,7 @@ export default function DashboardWorkspace(props) {
         dropTargetKey,
         pageError,
         fetchFiles,
+        onForceRefresh,
         searchError,
         isSearching,
         loadingFiles,
@@ -86,9 +87,9 @@ export default function DashboardWorkspace(props) {
                         title="Cross-device clipboard">
                     <span className="material-symbols-outlined text-[19px]" aria-hidden="true">content_paste</span>
                 </button>
-                <button type="button" onClick={() => void fetchFiles(true)} disabled={loadingFiles}
+                <button type="button" onClick={() => void onForceRefresh()} disabled={loadingFiles}
                         className="clipboard-nav-button disabled:cursor-not-allowed disabled:opacity-50"
-                        aria-label="Refresh directory cache from PostgreSQL" title="Refresh from PostgreSQL">
+                        aria-label="Refresh from PostgreSQL and sync clipboard" title="Refresh PostgreSQL data and clipboard">
                     <span className="material-symbols-outlined text-[19px]" aria-hidden="true">refresh</span>
                 </button>
                 <ThemeToggle/>

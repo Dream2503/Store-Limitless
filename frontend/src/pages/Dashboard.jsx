@@ -15,6 +15,7 @@ import BulkActionConfirmModal from "./dashboard/components/BulkActionConfirmModa
 import useDashboardData, {clearDashboardTreeCache} from "./dashboard/hooks/useDashboardData.js";
 import useGlobalFileSearch from "./dashboard/hooks/useGlobalFileSearch.js";
 import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
+import {syncClipboardCache} from "./dashboard/clipboardCache.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
 import {decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, makeSelectionViewKey} from "./dashboard/utils.js";
 
@@ -137,6 +138,26 @@ export default function DashboardPage({active = true} = {}) {
     const {
         files, setFiles, folders, setFolders, storageUsed, loadingFiles, loadedFolder, pageError, setPageError, fetchFiles, refreshDirectory,
     } = useDashboardData(currentFolder, navigate);
+
+    const handleForceRefresh = useCallback(async () => {
+        const token = getToken();
+        const clipboardSync = token
+            ? syncClipboardCache(token)
+            : Promise.resolve([]);
+        const results = await Promise.allSettled([
+            fetchFiles(true),
+            clipboardSync,
+        ]);
+        if (results[1].status === "rejected") {
+            console.warn("The PostgreSQL tree refreshed, but clipboard sync failed:", results[1].reason);
+        }
+    }, [fetchFiles]);
+
+    const handleClearTransferCache = useCallback(() => {
+        const bridge = window.AndroidTransfers;
+        if (typeof bridge?.clearTransferCache !== "function") return;
+        bridge.clearTransferCache(getToken() || "");
+    }, []);
 
     // The dashboard stays mounted behind file previews to preserve the upload tray,
     // but its visual workspace is hidden while a preview is open. Refresh the tree
@@ -2511,6 +2532,7 @@ export default function DashboardPage({active = true} = {}) {
                 activeTab={activeTab}
                 onTabSelect={handleTabChange}
                 onLogout={handleLogout}
+                onClearCache={handleClearTransferCache}
                 onUploadClick={() => setShowUploadModal(true)}
                 onCreateFolderClick={() => setShowFolderModal(true)}
                 onStorageClick={() => setShowStorageAnalyzer(true)}
@@ -2528,6 +2550,7 @@ export default function DashboardPage({active = true} = {}) {
                         setSidebarOpen(false);
                     }}
                     onLogout={handleLogout}
+                    onClearCache={handleClearTransferCache}
                     onUploadClick={() => {
                         setShowUploadModal(true);
                         setSidebarOpen(false);
@@ -2573,6 +2596,7 @@ export default function DashboardPage({active = true} = {}) {
             dropTargetKey={dropTargetKey}
             pageError={pageError}
             fetchFiles={fetchFiles}
+            onForceRefresh={handleForceRefresh}
             searchError={searchError}
             isSearching={isSearching}
             loadingFiles={loadingFiles}

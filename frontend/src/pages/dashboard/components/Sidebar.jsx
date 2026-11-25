@@ -1,7 +1,7 @@
 import {NAV_ITEMS} from "../constants.js";
 import {formatFileSize} from "../utils.js";
 
-export default function Sidebar({activeTab, onTabSelect, onLogout, onUploadClick, onCreateFolderClick, onStorageClick, storageUsed}) {
+export default function Sidebar({activeTab, onTabSelect, onLogout, onClearCache, onUploadClick, onCreateFolderClick, onStorageClick, storageUsed}) {
     return (<nav className="flex h-[100dvh] max-h-[100dvh] w-60 min-h-0 flex-col border-r border-[#2e2e2e] bg-[#171717]">
         {/* Brand */}
         <div className="flex h-14 items-center gap-2.5 border-b border-[#2e2e2e] px-4">
@@ -74,13 +74,14 @@ export default function Sidebar({activeTab, onTabSelect, onLogout, onUploadClick
             </button>
 
             <div className="flex flex-col gap-0.5 border-t border-[#2e2e2e] pt-3">
-                {typeof window !== "undefined" && window.AndroidTransfers && <button
+                {typeof window !== "undefined" && typeof window.AndroidTransfers?.clearTransferCache === "function" && <button
                     type="button"
-                    onClick={() => window.AndroidTransfers.openSettings()}
+                    onClick={onClearCache}
                     className="flex h-8 items-center gap-2.5 rounded-md px-2.5 text-sm text-[#898989] transition-colors hover:bg-white/5 hover:text-[#fafafa]"
+                    title="Clear reusable downloaded chunks; keep SQLite and active transfers"
                 >
-                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">settings</span>
-                    Local server settings
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">delete_sweep</span>
+                    Clear cache
                 </button>}
                 <button
                     type="button"

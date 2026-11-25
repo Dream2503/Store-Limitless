@@ -36,6 +36,8 @@ import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -757,6 +759,62 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun requestTransferCacheClear(accessToken: String) {
+        Thread({
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL("http://127.0.0.1:8000/auth/cache").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "DELETE"
+                    connectTimeout = 10_000
+                    readTimeout = 30_000
+                    setRequestProperty("Authorization", "Bearer $accessToken")
+                    setRequestProperty("Accept", "application/json")
+                }
+
+                val status = connection.responseCode
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val payload = runCatching { JSONObject(body) }.getOrElse { JSONObject() }
+                if (status !in 200..299) {
+                    throw IllegalStateException(
+                        payload.optString("detail").ifBlank { "The local server returned HTTP $status." }
+                    )
+                }
+
+                val count = payload.optInt("cleared_files", 0)
+                val bytes = payload.optLong("cleared_bytes", 0L)
+                runOnUiThread {
+                    showMessage(
+                        if (count == 0) {
+                            "Transfer cache is already empty. SQLite and active transfers were left untouched."
+                        } else {
+                            "Cleared $count cached chunks (\${formatCacheSize(bytes)}). SQLite and active transfers were kept."
+                        }
+                    )
+                }
+            } catch (error: Exception) {
+                Log.e(TAG, "Could not clear the downloaded transfer cache.", error)
+                runOnUiThread {
+                    showMessage("Could not clear transfer cache: \${error.message ?: "local server unavailable"}")
+                }
+            } finally {
+                connection?.disconnect()
+            }
+        }, "storelimitless-clear-cache").start()
+    }
+
+    private fun formatCacheSize(bytes: Long): String {
+        if (bytes < 1024L) return "$bytes B"
+        val units = arrayOf("KB", "MB", "GB", "TB")
+        var value = bytes.toDouble()
+        var unit = -1
+        do {
+            value /= 1024.0
+            unit += 1
+        } while (value >= 1024.0 && unit < units.lastIndex)
+        return String.format(Locale.getDefault(), "%.1f %s", value, units[unit])
+    }
+
     @Deprecated("Deprecated in Android API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -1042,9 +1100,24 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun openSettings() {
+        fun clearTransferCache(accessToken: String) {
+            if (accessToken.isBlank()) {
+                runOnUiThread { showMessage("Sign in before clearing the transfer cache.") }
+                return
+            }
+
             runOnUiThread {
-                showMessage("Edit core/utils/env.py on your build computer and rebuild the Android APK to change server credentials.")
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Clear transfer cache?")
+                    .setMessage(
+                        "This removes reusable downloaded storage chunks from transfer/cached. " +
+                            "SQLite, backups, active transfer files, upload/download sessions, and stored files are kept."
+                    )
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Clear cache") { _, _ ->
+                        requestTransferCacheClear(accessToken)
+                    }
+                    .show()
             }
         }
     }

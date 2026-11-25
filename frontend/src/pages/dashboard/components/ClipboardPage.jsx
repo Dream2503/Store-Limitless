@@ -3,6 +3,7 @@ import {useNavigate} from "react-router-dom";
 import {API_URL, getDirectUploadApiUrl} from "../../../api.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {endAuthSession, getToken} from "../utils.js";
+import {readClipboardCache, syncClipboardCache, writeClipboardCache} from "../clipboardCache.js";
 import {PDFDocumentViewer} from "./FileContentPreview.jsx";
 
 const CLIPBOARD_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
@@ -203,27 +204,18 @@ export default function ClipboardPage() {
         setError("");
 
         try {
-            // Clipboard entries can contain up to 10 MiB file payloads. Read
-            // them directly from the current backend tunnel as well, so large
-            // JSON responses do not traverse the stable Vercel API proxy.
-            const clipboardApiUrl = await getDirectUploadApiUrl();
-            const response = await fetch(clipboardApiUrl + "/auth/clipboard", {
-                method: "GET",
-                headers: {Authorization: "Bearer " + token, Accept: "application/json"},
-                cache: "no-store",
-            });
-            const payload = await response.json().catch(() => null);
-
-            if (response.status === 401) {
-                endAuthSession(token);
-                navigate("/login", {replace: true});
-                return;
-            }
-            if (!response.ok) {
-                throw new Error(payload?.detail || payload?.message || "Could not load clipboard (HTTP " + response.status + ").");
+            // Paint the last account snapshot immediately, including on Android
+            // WebView cold starts, while the authoritative backend copy syncs.
+            const cachedItems = await readClipboardCache(token);
+            if (getToken() !== token) return;
+            if (Array.isArray(cachedItems)) {
+                setItems(cachedItems);
+                setLoading(false);
             }
 
-            setItems(Array.isArray(payload?.items) ? payload.items : []);
+            const freshItems = await syncClipboardCache(token);
+            if (getToken() !== token) return;
+            setItems(freshItems);
         } catch (loadError) {
             setError(loadError instanceof Error ? loadError.message : "Could not load your clipboard.");
         } finally {
@@ -391,7 +383,9 @@ export default function ClipboardPage() {
                 throw new Error(payload?.detail || payload?.message || "Could not save clipboard entry (HTTP " + response.status + ").");
             }
 
-            setItems((current) => [payload, ...current]);
+            const nextItems = [payload, ...items];
+            setItems(nextItems);
+            await writeClipboardCache(token, nextItems);
             setComposerOpen(false);
             setDraft("");
             setFileDraft(null);
@@ -403,7 +397,7 @@ export default function ClipboardPage() {
         } finally {
             setSaving(false);
         }
-    }, [draft, fileDraft, navigate]);
+    }, [draft, fileDraft, navigate, items]);
 
     const downloadClip = useCallback((item) => {
         try {
@@ -474,14 +468,16 @@ export default function ClipboardPage() {
                 throw new Error(payload?.detail || payload?.message || "Could not delete clipboard entry (HTTP " + response.status + ").");
             }
 
-            setItems((current) => current.filter((entry) => entry.id !== item.id));
+            const nextItems = items.filter((entry) => entry.id !== item.id);
+            setItems(nextItems);
+            await writeClipboardCache(token, nextItems);
             setNotice("Clipboard entry deleted.");
         } catch (deleteError) {
             setError(deleteError instanceof Error ? deleteError.message : "Could not delete this clipboard entry.");
         } finally {
             setDeletingId(null);
         }
-    }, [navigate]);
+    }, [items, navigate]);
 
     return <div className="clipboard-page min-h-screen" onPaste={handlePagePaste}>
         <input

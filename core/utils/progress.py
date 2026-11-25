@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from asyncio import FIRST_COMPLETED, Task, create_task, gather, sleep, to_thread, wait
+from collections import deque
 from io import BytesIO
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING
 from collections.abc import AsyncGenerator, Awaitable, Callable
 
@@ -13,6 +15,92 @@ from core.utils import write_log, read_chunk
 if TYPE_CHECKING:
     from core.storage import Storage
     from backend.database.models.file import File
+
+
+class TransferRateTracker:
+    """Measure a cumulative byte counter over a rolling time window."""
+
+    def __init__(
+            self,
+            window_seconds: float = 2.0,
+            min_sample_interval: float = 0.35,
+            stale_after_seconds: float = 3.0,
+    ) -> None:
+        self.window_seconds = max(0.5, float(window_seconds))
+        self.min_sample_interval = max(0.1, float(min_sample_interval))
+        self.stale_after_seconds = max(self.window_seconds, float(stale_after_seconds))
+        self.samples: deque[tuple[float, int]] = deque()
+        self.last_observed_bytes: int | None = None
+        self.last_moved_at: float | None = None
+        self.speed = 0.0
+
+    def sample(
+            self,
+            transferred: int,
+            total: int,
+            *,
+            active: bool = True,
+            now: float | None = None,
+    ) -> tuple[float, float | None]:
+        """Return rolling bytes/second and an ETA when the remaining size is known."""
+
+        timestamp = monotonic() if now is None else float(now)
+        current = max(0, int(transferred or 0))
+        expected = max(0, int(total or 0))
+
+        if not active or expected > 0 and current >= expected:
+            self.reset(current, timestamp)
+            return 0.0, None
+
+        if self.last_observed_bytes is None or current < self.last_observed_bytes:
+            self.reset(current, timestamp)
+            return 0.0, None
+
+        if current > self.last_observed_bytes:
+            self.last_observed_bytes = current
+            self.last_moved_at = timestamp
+
+        if not self.samples:
+            self.samples.append((timestamp, current))
+        elif (
+                current > self.samples[-1][1]
+                and timestamp - self.samples[-1][0] >= self.min_sample_interval
+        ):
+            self.samples.append((timestamp, current))
+
+        cutoff = timestamp - self.window_seconds
+        while len(self.samples) > 2 and self.samples[1][0] < cutoff:
+            self.samples.popleft()
+
+        if self.last_moved_at is None or timestamp - self.last_moved_at >= self.stale_after_seconds:
+            self.speed = 0.0
+            self.samples.clear()
+            self.samples.append((timestamp, current))
+        elif len(self.samples) >= 2:
+            first_at, first_bytes = self.samples[0]
+            last_at, last_bytes = self.samples[-1]
+            elapsed = last_at - first_at
+            if elapsed >= self.min_sample_interval and last_bytes >= first_bytes:
+                self.speed = max(0.0, (last_bytes - first_bytes) / elapsed)
+
+        remaining = max(0, expected - current) if expected > 0 else 0
+        eta = None
+        if remaining > 0 and self.speed > 0:
+            estimate = remaining / self.speed
+            eta = estimate if estimate <= 365 * 24 * 60 * 60 else None
+
+        return self.speed, eta
+
+    def reset(self, transferred: int = 0, now: float | None = None) -> None:
+        """Start a new measurement epoch after pause, completion, or counter reset."""
+
+        timestamp = monotonic() if now is None else float(now)
+        current = max(0, int(transferred or 0))
+        self.samples.clear()
+        self.samples.append((timestamp, current))
+        self.last_observed_bytes = current
+        self.last_moved_at = None
+        self.speed = 0.0
 
 
 class Progress:
@@ -85,6 +173,8 @@ async def upload_growing_file(
 
     upload_tasks: set[Task[tuple[int, str, str | None]]] = set()
     results: dict[int, tuple[str, str | None]] = {}
+    download_rate = TransferRateTracker()
+    upload_rate = TransferRateTracker()
     part: int = start_part
 
     if track_download:
@@ -180,6 +270,25 @@ async def upload_growing_file(
 
         progress.total = total_size or current_size
 
+    def update_transfer_metrics() -> None:
+        """Measure source receive and storage send rates from independent counters."""
+
+        expected_download = max(0, int(progress.download_total or 0))
+        expected_upload = max(
+            0,
+            int(total_size or (download_total if track_download else progress.total) or 0),
+        )
+        progress.download_speed, progress.download_eta = download_rate.sample(
+            progress.download_transfer,
+            expected_download,
+            active=bool(track_download and progress.download_active),
+        )
+        progress.upload_speed, progress.upload_eta = upload_rate.sample(
+            progress.transfer,
+            expected_upload,
+            active=bool(upload_tasks) and expected_upload > 0,
+        )
+
     try:
         while producer is not None and not producer.done():
             await honor_pause()
@@ -205,6 +314,7 @@ async def upload_growing_file(
             await collect_done()
             update_progress(size)
             update_download_progress()
+            update_transfer_metrics()
             yield progress
             await sleep(0.1)
 
@@ -243,6 +353,7 @@ async def upload_growing_file(
                 await collect_done()
                 update_progress(size)
                 update_download_progress()
+                update_transfer_metrics()
                 yield progress
                 await sleep(0.1)
 
@@ -257,6 +368,7 @@ async def upload_growing_file(
                 await collect_done()
                 update_progress(size)
                 update_download_progress()
+                update_transfer_metrics()
                 yield progress
                 await sleep(0.1)
 
@@ -268,6 +380,7 @@ async def upload_growing_file(
             await collect_done()
             update_progress(size)
             update_download_progress()
+            update_transfer_metrics()
             yield progress
             await sleep(0.1)
 

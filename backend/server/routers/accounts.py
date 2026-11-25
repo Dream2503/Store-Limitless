@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from backend.database.connection import POOL
 from backend.database.models import Directory, File, User
 from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
+from backend.database.models.user import UserAlreadyExistsError
 from backend.database.redis_server import Redis
 from backend.server.jwt_handler import OAuth2_scheme, create_access_token, get_current_user, register_session, revoke_session, verify_token
 from backend.server.security import hash_password, verify_password
@@ -51,7 +52,11 @@ async def register(user: User) -> JSONResponse:
         raise HTTPException(status_code=400, detail="Username already registered")
 
     user.password = hash_password(user.password)
-    await user.save()
+    try:
+        await user.save()
+    except UserAlreadyExistsError as error:
+        write_log("WARNING", Database, "AUTH", user.username, "Registration rejected: username already exists")
+        raise HTTPException(status_code=400, detail="Username already registered") from error
 
     # New accounts receive their hidden clipboard file during registration.
     # The first-open fallback below remains temporarily for accounts created
@@ -83,14 +88,16 @@ async def login(credentials: LoginRequest) -> tuple[dict[str, str], dict[str, st
     username = credentials.username
     password = credentials.password
 
-    await Redis.delete(f"user:{username}", "User")
-    await Redis.delete(f"user:{username}:directories", "Directory")
-    await Redis.delete(f"user:{username}:files", "File")
-    user: User | None = await User.get(username)
+    user: User | None = await User.get_from_database(username)
 
     if not user or not verify_password(password, user.password):
         write_log("WARNING", Database, "AUTH", username, "Login rejected: invalid username or password")
         raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    # A successful login is an explicit cache-rebuild event. Redis.set(User)
+    # reloads the account's complete directory/file metadata from PostgreSQL.
+    await Redis.set(f"user:{user.username}", user)
+    await File.purge_expired(user.username)
 
     access_token = create_access_token(data={"sub": user.username})
     await register_session(access_token, user.username)

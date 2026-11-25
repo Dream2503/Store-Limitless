@@ -98,11 +98,11 @@ dependencies {
 }
 
 // Compile the existing React app and put the production output at the root of
-// the WebView asset domain. The frontend uses root-relative /assets and
-// /config.js URLs, so preserving that layout is important.
+// the WebView asset domain. npm install preserves the workspace's dependency
+// cache; Gradle skips this task entirely when its lockfile/output are current.
 tasks.register<Exec>("installFrontendDependencies") {
     workingDir(frontendDirectory)
-    commandLine("npm", "ci", "--no-audit", "--no-fund")
+    commandLine("npm", "install", "--prefer-offline", "--no-audit", "--no-fund")
     inputs.files(
         frontendDirectory.resolve("package.json"),
         frontendDirectory.resolve("package-lock.json"),

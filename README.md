@@ -374,7 +374,7 @@ authenticated user's `Directory` and `File` records.
 ### 3. Discord storage and part size
 
 The application uses one storage implementation: `core.utils.discord_.Discord`. Files are uploaded to Discord in **10 MiB** (`10 * 1024 * 1024`)
-parts. `Discord.MAX_PARALLEL_UPLOADS` controls simultaneous part uploads (currently three per active file), and `Discord.MAX_PARALLEL_DOWNLOADS` controls parallel reads. The
+parts. `Discord.MAX_PARALLEL_UPLOADS` controls simultaneous part uploads (currently four per active file), and `Discord.MAX_PARALLEL_DOWNLOADS` controls parallel reads. The
 `links` JSONB array stores one two-element pair for every part: the Discord message reference and a nullable CDN URL. Existing Discord message
 references are retained by the database migration, and CDN URLs can be refreshed from the message when they expire.
 

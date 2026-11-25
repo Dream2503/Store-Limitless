@@ -23,7 +23,7 @@ object YouTubeMediaMuxer {
     private data class Sample(
         val size: Int,
         val presentationTimeUs: Long,
-        val flags: Int,
+        val codecFlags: Int,
     )
 
     /**
@@ -206,7 +206,25 @@ object YouTubeMediaMuxer {
             return null
         }
 
-        return Sample(size, presentationTimeUs, extractor.sampleFlags)
+        val sampleFlags = extractor.sampleFlags
+        if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED) != 0) {
+            throw IOException("Encrypted YouTube samples cannot be copied into an MP4 without decryption.")
+        }
+
+        // MediaExtractor and MediaCodec use different flag sets. Translate only
+        // the sample properties which have matching BufferInfo representations.
+        var codecFlags = 0
+        if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+            codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+        }
+        if (
+            Build.VERSION.SDK_INT >= 26 &&
+            (sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0
+        ) {
+            codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+        }
+
+        return Sample(size, presentationTimeUs, codecFlags)
     }
 
     private fun writeSample(
@@ -218,7 +236,7 @@ object YouTubeMediaMuxer {
     ) {
         buffer.position(0)
         buffer.limit(sample.size)
-        bufferInfo.set(0, sample.size, sample.presentationTimeUs, sample.flags)
+        bufferInfo.set(0, sample.size, sample.presentationTimeUs, sample.codecFlags)
         muxer.writeSampleData(outputTrack, buffer, bufferInfo)
     }
 }

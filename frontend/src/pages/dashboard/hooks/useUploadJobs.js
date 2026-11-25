@@ -2,8 +2,8 @@ import {useEffect, useRef, useState} from "react";
 import {API_URL} from "../constants.js";
 import {endAuthSession, getToken} from "../utils.js";
 
-const ACTIVE_POLL_INTERVAL_MS = 500;
-const IDLE_POLL_INTERVAL_MS = 10000;
+const ACTIVE_POLL_INTERVAL_MS = 100;
+const IDLE_POLL_INTERVAL_MS = 5000;
 
 /** Polls account-scoped batch tasks and retains terminal results until the user dismisses them. */
 export default function useUploadJobs(refreshDirectory, enabled = true) {

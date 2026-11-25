@@ -141,15 +141,15 @@ export default function DashboardPage({active = true} = {}) {
 
     const handleForceRefresh = useCallback(async () => {
         const token = getToken();
-        const clipboardSync = token
-            ? syncClipboardCache(token)
-            : Promise.resolve([]);
-        const results = await Promise.allSettled([
-            fetchFiles(true),
-            clipboardSync,
-        ]);
-        if (results[1].status === "rejected") {
-            console.warn("The PostgreSQL tree refreshed, but clipboard sync failed:", results[1].reason);
+        await fetchFiles(true);
+        if (!token) return;
+
+        try {
+            // Wait until the server has rebuilt its account cache first. The
+            // clipboard endpoint uses the authenticated cached User record.
+            await syncClipboardCache(token);
+        } catch (error) {
+            console.warn("The PostgreSQL tree refreshed, but clipboard sync failed:", error);
         }
     }, [fetchFiles]);
 

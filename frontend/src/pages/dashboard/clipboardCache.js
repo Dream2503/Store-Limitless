@@ -12,7 +12,8 @@ let databasePromise = null;
 function getAccountKey(token) {
     try {
         const encoded = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-        const payload = JSON.parse(atob(encoded));
+        const padded = encoded.padEnd(Math.ceil(encoded.length / 4) * 4, "=");
+        const payload = JSON.parse(atob(padded));
         if (typeof payload.sub === "string" && payload.sub) return `user:${payload.sub}`;
     } catch {
         // Fall back to a session-specific key for non-JWT test or custom tokens.

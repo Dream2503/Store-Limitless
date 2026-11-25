@@ -788,14 +788,14 @@ class MainActivity : Activity() {
                         if (count == 0) {
                             "Transfer cache is already empty. SQLite and active transfers were left untouched."
                         } else {
-                            "Cleared $count cached chunks (\${formatCacheSize(bytes)}). SQLite and active transfers were kept."
+                            "Cleared $count cached chunks (${formatCacheSize(bytes)}). SQLite and active transfers were kept."
                         }
                     )
                 }
             } catch (error: Exception) {
                 Log.e(TAG, "Could not clear the downloaded transfer cache.", error)
                 runOnUiThread {
-                    showMessage("Could not clear transfer cache: \${error.message ?: "local server unavailable"}")
+                    showMessage("Could not clear transfer cache: ${error.message ?: "local server unavailable"}")
                 }
             } finally {
                 connection?.disconnect()

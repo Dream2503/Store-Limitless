@@ -177,8 +177,9 @@ function ProgressBar({percent, muted = false, className = "", fillClassName = DO
 }
 
 function formatRate(bytesPerSecond) {
-    // Bad telemetry must never leak negative values into the file-size formatter.
-    return `${formatFileSize(num(bytesPerSecond))}/s`;
+    // Unknown/stale telemetry is shown as unknown, never as a fabricated 0 B/s rate.
+    const rate = nullableMetric(bytesPerSecond);
+    return rate === null || rate <= 0 ? "Calculating speed" : `${formatFileSize(rate)}/s`;
 }
 
 function formatEta(seconds) {
@@ -349,6 +350,14 @@ function TorrentLinkPanel({torrent, items, parentStatus, index}) {
     }, 0);
     const downloadPercent = totalBytes > 0 ? Math.min(100, downloadedBytes * 100 / totalBytes) : 0;
     const uploadPercent = totalBytes > 0 ? Math.min(100, uploadedBytes * 100 / totalBytes) : 0;
+    const downloadSpeed = torrentItems.reduce((sum, item) => sum + num(item.download_speed), 0);
+    const uploadSpeed = torrentItems.reduce((sum, item) => sum + num(item.upload_speed), 0);
+    const downloadEta = totalBytes > downloadedBytes && downloadSpeed > 0
+        ? (totalBytes - downloadedBytes) / downloadSpeed
+        : null;
+    const uploadEta = totalBytes > uploadedBytes && uploadSpeed > 0
+        ? (totalBytes - uploadedBytes) / uploadSpeed
+        : null;
 
     let status;
     if (hasError) status = "Some files failed";
@@ -381,12 +390,16 @@ function TorrentLinkPanel({torrent, items, parentStatus, index}) {
                     <span>Downloaded</span><span className="font-mono tabular-nums">{formatFileSize(downloadedBytes)} / {formatFileSize(totalBytes)} · {downloadPercent.toFixed(0)}%</span>
                 </div>
                 <ProgressBar percent={downloadPercent} fillClassName={DOWNLOAD_FILL}/>
+                {totalBytes > 0 && <TransferDetails transfer={downloadedBytes} total={totalBytes}
+                    status="downloading" inline speed={downloadSpeed} eta={downloadEta}/>}
             </div>
             <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2 text-[10px] text-[#9ab5a5]">
                     <span>Uploaded</span><span className="font-mono tabular-nums">{formatFileSize(uploadedBytes)} / {formatFileSize(totalBytes)} · {uploadPercent.toFixed(0)}%</span>
                 </div>
                 <ProgressBar percent={uploadPercent} fillClassName={UPLOAD_FILL}/>
+                {totalBytes > 0 && <TransferDetails transfer={uploadedBytes} total={totalBytes}
+                    status="uploading" inline speed={uploadSpeed} eta={uploadEta}/>}
             </div>
         </div>}
         <div className="space-y-0.5 p-1.5">
@@ -1085,9 +1098,8 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                         </div>
                         <ProgressBar percent={downloadPercent} muted={isQueued} fillClassName={DOWNLOAD_FILL}/>
                         {downloadTotal > 0
-                            ? <p className="font-mono text-[11px] tabular-nums text-[#789083]">
-                                Downloaded {formatFileSize(downloadTransfer)} / {formatFileSize(downloadTotal)}
-                              </p>
+                            ? <TransferDetails transfer={downloadTransfer} total={downloadTotal} status="downloading" inline
+                                               speed={downloadSpeed} eta={downloadEta}/>
                             : <p className="text-[11px] text-[#789083]">Waiting for file size</p>}
                     </div>
                     <div className="min-w-0 space-y-1">
@@ -1101,12 +1113,8 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                             fillClassName={UPLOAD_FILL}
                         />
                         {storageTotal > 0
-                            ? storageTransfer > 0 && storageTransfer < storageTotal
-                                ? <TransferDetails transfer={storageTransfer} total={storageTotal} status="uploading" inline
-                                                   speed={uploadSpeed} eta={uploadEta}/>
-                                : <p className="font-mono text-[11px] tabular-nums text-[#789083]">
-                                    Uploaded {formatFileSize(storageTransfer)} / {formatFileSize(storageTotal)}
-                                  </p>
+                            ? <TransferDetails transfer={storageTransfer} total={storageTotal} status="uploading" inline
+                                               speed={uploadSpeed} eta={uploadEta}/>
                             : <p className="text-[11px] text-[#789083]">Waiting for storage upload</p>}
                     </div>
                 </div> : isActive && hasTorrentItems ? <div className="mt-2.5 min-w-0 space-y-2.5">

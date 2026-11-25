@@ -688,18 +688,21 @@ wait_for_one_build() {
 BUILD_FAILED=0
 RUNNING_BUILDS=0
 
-# Interleave OS targets. The default of two workers runs one Linux and one
-# Windows build together, while the limit prevents four heavy jobs by default.
+# Interleave OS targets and enforce the worker limit before every launch.
+# This guarantees RUNNING_BUILDS never exceeds BUILD_JOBS, even when one worker
+# from the previous target pair is still running.
 for host in LOCAL CLOUD; do
     if [[ "$BUILD_LINUX" == "1" ]]; then
+        while (( RUNNING_BUILDS >= BUILD_JOBS )); do wait_for_one_build; done
         ( build_linux_variant "$host" ) &
         RUNNING_BUILDS=$((RUNNING_BUILDS + 1))
     fi
+
     if [[ "$BUILD_WINDOWS" == "1" ]]; then
+        while (( RUNNING_BUILDS >= BUILD_JOBS )); do wait_for_one_build; done
         ( build_windows_variant "$host" ) &
         RUNNING_BUILDS=$((RUNNING_BUILDS + 1))
     fi
-    while (( RUNNING_BUILDS >= BUILD_JOBS )); do wait_for_one_build; done
 done
 while (( RUNNING_BUILDS > 0 )); do wait_for_one_build; done
 [[ "$BUILD_FAILED" == "0" ]] \

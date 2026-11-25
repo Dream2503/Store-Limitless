@@ -165,8 +165,7 @@ function isTunnelUnavailableResponse(response) {
     // FastAPI application errors are normally JSON. Treat gateway/server HTML
     // responses as tunnel failures, but do not rediscover on ordinary API 503s.
     const contentType = response.headers.get("content-type") || "";
-    const server = response.headers.get("server") || "";
-    return !/application\/json/i.test(contentType) && /cloudflare/i.test(server);
+    return !/application\/json/i.test(contentType);
 }
 
 /**

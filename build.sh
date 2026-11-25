@@ -172,7 +172,6 @@ prepare_frontend_dependencies() {
     local marker="$ROOT/build/frontend-dependencies.sha256"
     local lock_hash
 
-    command -v npm >/dev/null 2>&1 || true
     ensure_frontend_node_runtime
     [[ -f "$lockfile" ]] || die "Missing frontend/package-lock.json."
 

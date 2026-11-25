@@ -147,14 +147,33 @@ raise SystemExit(0 if supported else 1)
 '
 }
 
+ensure_frontend_node_runtime() {
+    if frontend_node_supported; then
+        return 0
+    fi
+
+    local candidate
+    local previous_path="$PATH"
+    for candidate in "$ROOT/build/node-runtime" "$ROOT/build/node-runtime-vercel"; do
+        [[ -x "$candidate/bin/node" && -x "$candidate/bin/npm" ]] || continue
+        export PATH="$candidate/bin:$previous_path"
+        if frontend_node_supported; then
+            log "Reusing cached Node $(node --version) and npm $(npm --version) from $candidate"
+            return 0
+        fi
+    done
+    export PATH="$previous_path"
+    die "Node.js 20.19+ or 22.12+ is required. No compatible system or cached Node.js runtime was found."
+}
+
 prepare_frontend_dependencies() {
     local package_dir="$ROOT/frontend"
     local lockfile="$package_dir/package-lock.json"
     local marker="$ROOT/build/frontend-dependencies.sha256"
     local lock_hash
 
-    command -v npm >/dev/null 2>&1 || die "npm is required for frontend builds."
-    frontend_node_supported || die "Node.js 20.19+ or 22.12+ is required for the shared frontend build. Install a supported Node.js release and retry."
+    command -v npm >/dev/null 2>&1 || true
+    ensure_frontend_node_runtime
     [[ -f "$lockfile" ]] || die "Missing frontend/package-lock.json."
 
     lock_hash="$(sha256sum "$package_dir/package.json" "$lockfile" | sha256sum | awk '{print $1}')"

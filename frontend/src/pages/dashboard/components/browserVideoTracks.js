@@ -406,7 +406,10 @@ function mapSourceTracks(sourceTracks, playerTracks) {
 
             if (match) used.add(match.candidateIndex);
             const playerTrack = match?.track || null;
+            const bitmapSubtitle = kind === "text"
+                && /^(S_HDMV\\/PGS|S_VOBSUB)$/i.test(String(source.codecId || ""));
             const supported = Boolean(playerTrack)
+                && !bitmapSubtitle
                 && (kind === "text" || source.mseSupported)
                 && !source.unsupportedEncoding;
             const language = languageLabel(source.language);
@@ -426,17 +429,33 @@ function mapSourceTracks(sourceTracks, playerTracks) {
                     ? ""
                     : source.unsupportedEncoding
                         ? "This Matroska track uses an encoding feature that Shaka cannot process in this browser."
-                        : !source.codecs
-                            ? "The browser's Matroska playback path has no supported codec mapping for " + (source.codecId || "this audio format") + "."
-                            : !source.mseSupported
-                                ? "This browser does not support " + (source.codecs || source.codecId || "this codec") + " through MediaSource for the Matroska playback path."
-                                : "MediaSource reports this codec as supported, but Shaka did not expose this source track for browser playback.",
+                        : bitmapSubtitle
+                            ? "This browser's current playback path cannot render embedded bitmap subtitles such as PGS or VobSub."
+                            : kind === "text"
+                                ? "The browser playback engine did not expose this embedded subtitle track for selection."
+                                : !source.codecs
+                                    ? "The browser's Matroska playback path has no supported codec mapping for " + (source.codecId || "this audio format") + "."
+                                    : !source.mseSupported
+                                        ? "This browser does not support " + (source.codecs || source.codecId || "this codec") + " through MediaSource for the Matroska playback path."
+                                        : "MediaSource reports this codec as supported, but Shaka did not expose this source track for browser playback.",
                 sourceTrack: source,
             };
         });
     }
 
     return result;
+}
+
+/**
+ * Build a visible inventory when the Matroska source was parsed but Shaka
+ * could not finish loading its MediaSource presentation. The source tracks
+ * remain listed, but none can be selected through the failed Shaka instance.
+ */
+export function mapDetectedSourceTracks(sourceTracks) {
+    return mapSourceTracks(
+        Array.isArray(sourceTracks) ? sourceTracks : [],
+        {audio: [], video: [], text: []},
+    );
 }
 
 export function readNativeVideoTracks(video) {

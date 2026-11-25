@@ -252,15 +252,17 @@ def prepare_android_frontend_workspace() -> Path:
         ".cache", "__pycache__",
     }
     current_sources: dict[str, Path] = {}
-    for source_file in source.rglob("*"):
-        if not source_file.is_file():
-            continue
-        relative = source_file.relative_to(source)
-        if any(part in ignored_parts for part in relative.parts):
-            continue
-        if relative.name.startswith(".env") or relative.suffix in {".log", ".pyc", ".pyo"}:
-            continue
-        current_sources[relative.as_posix()] = source_file
+    # Prune ignored directories before walking them so node_modules and dist
+    # are not recursively scanned just to be discarded from the mirror.
+    for current_root, directories, filenames in os.walk(source):
+        directories[:] = sorted(name for name in directories if name not in ignored_parts)
+        current_directory = Path(current_root)
+        for filename in filenames:
+            source_file = current_directory / filename
+            relative = source_file.relative_to(source)
+            if relative.name.startswith(".env") or relative.suffix in {".log", ".pyc", ".pyo"}:
+                continue
+            current_sources[relative.as_posix()] = source_file
 
     # This manifest owns only mirrored source files. Generated dist output,
     # node_modules, Gradle caches, and any unrelated user files are never
@@ -294,7 +296,7 @@ def prepare_android_frontend_workspace() -> Path:
         shutil.copy2(source_file, target)
 
     manifest.write_text(
-        json.dumps(sorted(current_names), ensure_ascii=False) + "\\n",
+        json.dumps(sorted(current_names), ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
     return destination

@@ -573,7 +573,7 @@ if [[ "$BUILD_LINUX" == "1" ]]; then
         { sha256sum "$REQUIREMENTS"; "$LINUX_PYTHON" --version; } | sha256sum | awk '{print $1}'
     )"
     LINUX_PIP_CACHE_DIR="$ROOT/build/pip-cache-linux"
-    mkdir -p "$PIP_CACHE_DIR"
+    mkdir -p "$LINUX_PIP_CACHE_DIR"
     if [[ ! -f "$LINUX_DEPS_MARKER" \
         || "$(cat "$LINUX_DEPS_MARKER")" != "$LINUX_DEPS_FINGERPRINT" ]] \
         || ! "$LINUX_PYTHON" -m pip show pyinstaller >/dev/null 2>&1; then

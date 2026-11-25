@@ -152,6 +152,7 @@ export async function getDirectUploadApiUrl(options = {}) {
 
 /** Cloudflare gateway responses that usually mean the Quick Tunnel is unavailable. */
 const TUNNEL_FAILURE_STATUSES = new Set([520, 521, 522, 523, 524, 530]);
+const SAFE_REPLAY_METHODS = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
 
 function isTunnelUnavailableResponse(response) {
     if (TUNNEL_FAILURE_STATUSES.has(response.status)) return true;
@@ -218,6 +219,9 @@ export function installApiFetchRecovery() {
             if (request.signal.aborted || !(error instanceof TypeError)) throw error;
 
             const replacementOrigin = await recoverTunnel(requestOrigin);
+            const tunnelChanged = replacementOrigin && replacementOrigin !== requestOrigin;
+            const methodCanBeReplayed = SAFE_REPLAY_METHODS.has(request.method.toUpperCase());
+            if (!tunnelChanged && !methodCanBeReplayed) throw error;
             if (!replacementOrigin) throw error;
 
             const retryUrl = new URL(
@@ -229,6 +233,11 @@ export function installApiFetchRecovery() {
 
         if (!isTunnelUnavailableResponse(firstResponse)) return firstResponse;
 
+        const replacementOrigin = await recoverTunnel(requestOrigin);
+        const tunnelChanged = replacementOrigin && replacementOrigin !== requestOrigin;
+        const methodCanBeReplayed = SAFE_REPLAY_METHODS.has(request.method.toUpperCase());
+        if (!replacementOrigin || (!tunnelChanged && !methodCanBeReplayed)) return firstResponse;
+
         // Release the failed gateway response before opening the replacement
         // connection. The cloned request retains the original body for one retry.
         try {
@@ -236,9 +245,6 @@ export function installApiFetchRecovery() {
         } catch {
             // A response body may already have been closed by the browser.
         }
-
-        const replacementOrigin = await recoverTunnel(requestOrigin);
-        if (!replacementOrigin) return firstResponse;
 
         const retryUrl = new URL(
             `${requestUrl.pathname}${requestUrl.search}${requestUrl.hash}`,

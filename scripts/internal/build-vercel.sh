@@ -124,6 +124,9 @@ write_api_vercelignore() {
 # Keep backend/storelimitlessbackend intact so Vercel can resolve its Root Directory.
 /.git/
 /build/
+# Local Gradle/Chaquopy caches contain environment symlinks and are not
+# source files; Vercel must not traverse or archive this workspace.
+/.android-build/
 /releases/
 /data/
 /android/

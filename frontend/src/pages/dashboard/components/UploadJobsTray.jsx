@@ -75,7 +75,7 @@ const LINK_STAGES = {
     "finalizing upload": "Finalizing upload",
 };
 const STAGES_WITH_PERCENT = new Set(["Downloading video", "Downloading audio", "Uploading"]);
-const TORRENT_STATUS_POLL_MS = 250;
+const TORRENT_STATUS_POLL_MS = 100;
 
 function formatLinkStage(message) {
     const stage = String(message ?? "").trim().toLowerCase();
@@ -1282,7 +1282,7 @@ export default function UploadJobsTray({
         }
     };
     const clearTasks = clearAllUploadJobs;
-    // Batches that have already prompted automatically, so the 1-second polling refresh
+    // Batches that have already prompted automatically, so the frequent polling refresh
     // can't reopen a picker the user deliberately closed.
     const promptedRef = useRef(new Set());
 

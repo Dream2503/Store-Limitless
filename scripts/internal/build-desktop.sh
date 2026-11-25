@@ -712,6 +712,7 @@ if [[ "$BUILD_WINDOWS" == "1" ]]; then
     if [[ -f "$WINDOWS_DEPS_MARKER" ]] \
         && [[ "$(cat "$WINDOWS_DEPS_MARKER")" == "$WINDOWS_DEPS_FINGERPRINT" ]] \
         && "$WINE_BIN" "$WINDOWS_PYTHON" -m pip show pyinstaller >/dev/null 2>&1 \
+        && "$WINE_BIN" "$WINDOWS_PYTHON" -m pip check >/dev/null 2>&1 \
         && "$WINE_BIN" "$WINDOWS_PYTHON" -c 'import libtorrent' >/dev/null 2>&1; then
         WINDOWS_DEPS_READY=1
     fi

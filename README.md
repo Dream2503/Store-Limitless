@@ -1456,7 +1456,7 @@ not rebuilt.
 
 The unified builder preserves reusable toolchains and build outputs between runs. The desktop worker retains its Linux virtual environment and pip
 cache, Wine prefix, Windows Python installation and pip cache, per-OS/per-HOST PyInstaller work/dist directories, fingerprinted HOST overlays,
-and generated release/SDK binaries. The desktop frontend dependencies and `frontend/dist/` are reused when source fingerprints match. Vercel
+and generated release/SDK binaries. A desktop executable is reused when its source, frontend (for LOCAL), toolchain, and installed Python package fingerprints match. The desktop frontend dependencies and `frontend/dist/` are reused when source fingerprints match. Vercel
 retains its Node.js runtime and local Vite output under `build/vercel-frontend-dist/`, keyed by frontend sources and the pulled production
 environment. Android uses a separate source/dependency workspace under `.android-build/frontend/`; its `node_modules` and `dist` are retained,
 and Gradle outputs/cache remain under `.android-build/gradle/`. The Android worker also reuses Gradle, Android SDK, Chaquopy's build interpreter,

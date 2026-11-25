@@ -78,7 +78,8 @@ const STAGES_WITH_PERCENT = new Set(["Downloading video", "Downloading audio", "
 const TORRENT_STATUS_POLL_MS = 100;
 const TRAY_DOCK_STORAGE_KEY = "storelimitless:upload-tray-dock";
 const TRAY_EDGE_GAP_PX = 16;
-const TRAY_EDGE_SWITCH_HYSTERESIS_PX = 12;
+const TRAY_DRAG_THRESHOLD_PX = 4;
+const TRAY_DOCK_ANIMATION_MS = 240;
 
 const clampTrayCoordinate = (value, minimum, maximum) => (
     Math.max(minimum, Math.min(maximum, value))
@@ -1276,9 +1277,12 @@ export default function UploadJobsTray({
     const trayMaximized = fullscreen || maximized;
     const trayRef = useRef(null);
     const trayDragRef = useRef(null);
+    const suppressMinimizedClickRef = useRef(false);
     const [dockPosition, setDockPosition] = useState(readSavedTrayDock);
     const dockPositionRef = useRef(dockPosition);
     dockPositionRef.current = dockPosition;
+    const [floatingPosition, setFloatingPosition] = useState(null);
+    const [trayDragging, setTrayDragging] = useState(false);
     const returnTo = typeof location.state?.returnTo === "string" && /^\/home(?:\/|$)/.test(location.state.returnTo)
         ? location.state.returnTo
         : "/home";
@@ -1317,8 +1321,12 @@ export default function UploadJobsTray({
     const promptedRef = useRef(new Set());
 
     function handleTrayPointerDown(event) {
-        if (fullscreen || trayMaximized || event.button !== 0 || trayDragRef.current) return;
-        if (event.target instanceof Element && event.target.closest("button, a, input, select, textarea, [role='button']")) return;
+        if (fullscreen || trayMaximized || trayDragRef.current) return;
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+        const interactiveTarget = event.target instanceof Element
+            ? event.target.closest("button, a, input, select, textarea, [role='button']")
+            : null;
+        if (interactiveTarget && interactiveTarget !== event.currentTarget) return;
 
         const tray = trayRef.current;
         if (!tray) return;
@@ -1326,9 +1334,13 @@ export default function UploadJobsTray({
         const rect = tray.getBoundingClientRect();
         trayDragRef.current = {
             pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
             grabX: event.clientX - rect.left,
             grabY: event.clientY - rect.top,
-            edge: dockPositionRef.current?.edge || "bottom",
+            left: rect.left,
+            top: rect.top,
+            active: false,
         };
 
         try {
@@ -1336,7 +1348,6 @@ export default function UploadJobsTray({
         } catch {
             // Pointer capture is unavailable in a few embedded WebView versions.
         }
-        event.preventDefault();
     }
 
     function handleTrayPointerMove(event) {
@@ -1344,41 +1355,27 @@ export default function UploadJobsTray({
         const tray = trayRef.current;
         if (!drag || drag.pointerId !== event.pointerId || !tray || fullscreen || trayMaximized) return;
 
-        const rect = tray.getBoundingClientRect();
-        const viewportWidth = window.innerWidth;
-        const viewportHeight = window.innerHeight;
-        const min = TRAY_EDGE_GAP_PX;
-        const maxLeft = Math.max(min, viewportWidth - rect.width - min);
-        const maxTop = Math.max(min, viewportHeight - rect.height - min);
-        const candidateLeft = clampTrayCoordinate(event.clientX - drag.grabX, min, maxLeft);
-        const candidateTop = clampTrayCoordinate(event.clientY - drag.grabY, min, maxTop);
+        if (!drag.active) {
+            const deltaX = event.clientX - drag.startX;
+            const deltaY = event.clientY - drag.startY;
+            if (Math.hypot(deltaX, deltaY) < TRAY_DRAG_THRESHOLD_PX) return;
 
-        // Measure the free space between the candidate tray rectangle and each
-        // viewport edge. The tray is always snapped flush to the nearest edge,
-        // never rendered at the free-floating candidate coordinates.
-        const edgeGaps = {
-            top: candidateTop - min,
-            right: viewportWidth - min - candidateLeft - rect.width,
-            bottom: viewportHeight - min - candidateTop - rect.height,
-            left: candidateLeft - min,
-        };
-        let nearestEdge = Object.keys(edgeGaps).reduce((nearest, edge) => (
-            edgeGaps[edge] < edgeGaps[nearest] ? edge : nearest
-        ), "top");
-
-        // A small hysteresis prevents the tray from flickering between two
-        // adjacent edges when the pointer is near a screen corner.
-        if (edgeGaps[drag.edge] <= edgeGaps[nearestEdge] + TRAY_EDGE_SWITCH_HYSTERESIS_PX) {
-            nearestEdge = drag.edge;
+            drag.active = true;
+            // Detach from its dock exactly where it was grabbed. The tray then
+            // follows the pointer freely; docking is deliberately deferred to release.
+            setFloatingPosition({left: drag.left, top: drag.top});
+            setTrayDragging(true);
         }
 
-        drag.edge = nearestEdge;
-        const offset = nearestEdge === "top" || nearestEdge === "bottom"
-            ? candidateLeft
-            : candidateTop;
-        const nextPosition = {edge: nearestEdge, offset};
-        dockPositionRef.current = nextPosition;
-        setDockPosition(nextPosition);
+        const rect = tray.getBoundingClientRect();
+        const maxLeft = Math.max(TRAY_EDGE_GAP_PX, window.innerWidth - rect.width - TRAY_EDGE_GAP_PX);
+        const maxTop = Math.max(TRAY_EDGE_GAP_PX, window.innerHeight - rect.height - TRAY_EDGE_GAP_PX);
+        const left = clampTrayCoordinate(event.clientX - drag.grabX, TRAY_EDGE_GAP_PX, maxLeft);
+        const top = clampTrayCoordinate(event.clientY - drag.grabY, TRAY_EDGE_GAP_PX, maxTop);
+
+        drag.left = left;
+        drag.top = top;
+        setFloatingPosition({left, top});
         event.preventDefault();
     }
 
@@ -1387,13 +1384,57 @@ export default function UploadJobsTray({
         if (!drag || event && drag.pointerId !== event.pointerId) return;
 
         trayDragRef.current = null;
-        const finalPosition = dockPositionRef.current;
-        if (finalPosition) {
-            try {
-                window.localStorage.setItem(TRAY_DOCK_STORAGE_KEY, JSON.stringify(finalPosition));
-            } catch {
-                // The tray remains movable for this session when storage is unavailable.
+        if (drag.active) {
+            const tray = trayRef.current;
+            const rect = tray?.getBoundingClientRect();
+            if (rect) {
+                const viewportWidth = window.innerWidth;
+                const viewportHeight = window.innerHeight;
+                const gaps = {
+                    top: rect.top,
+                    right: viewportWidth - rect.right,
+                    bottom: viewportHeight - rect.bottom,
+                    left: rect.left,
+                };
+                const edge = Object.keys(gaps).reduce((nearest, candidate) => (
+                    gaps[candidate] < gaps[nearest] ? candidate : nearest
+                ), "top");
+                const maxLeft = Math.max(TRAY_EDGE_GAP_PX, viewportWidth - rect.width - TRAY_EDGE_GAP_PX);
+                const maxTop = Math.max(TRAY_EDGE_GAP_PX, viewportHeight - rect.height - TRAY_EDGE_GAP_PX);
+                const horizontalEdge = edge === "top" || edge === "bottom";
+                const offset = horizontalEdge
+                    ? clampTrayCoordinate(rect.left, TRAY_EDGE_GAP_PX, maxLeft)
+                    : clampTrayCoordinate(rect.top, TRAY_EDGE_GAP_PX, maxTop);
+                const target = {
+                    left: edge === "left" ? TRAY_EDGE_GAP_PX
+                        : edge === "right" ? maxLeft : offset,
+                    top: edge === "top" ? TRAY_EDGE_GAP_PX
+                        : edge === "bottom" ? maxTop : offset,
+                };
+                const nextDock = {edge, offset};
+
+                dockPositionRef.current = nextDock;
+                setDockPosition(nextDock);
+                // Keep the tray in pixel coordinates for the settling animation.
+                // Once the transition finishes, dock-derived coordinates match,
+                // so switching back cannot cause a visual jump.
+                setFloatingPosition(target);
+                setTrayDragging(false);
+                try {
+                    window.localStorage.setItem(TRAY_DOCK_STORAGE_KEY, JSON.stringify(nextDock));
+                } catch {
+                    // The tray remains movable for this session when storage is unavailable.
+                }
+
+                if (minimized) {
+                    suppressMinimizedClickRef.current = true;
+                    window.setTimeout(() => {
+                        suppressMinimizedClickRef.current = false;
+                    }, 0);
+                }
             }
+        } else {
+            setTrayDragging(false);
         }
 
         if (event) {
@@ -1408,9 +1449,18 @@ export default function UploadJobsTray({
     }
 
     useEffect(() => {
+        if (trayDragging || !floatingPosition) return undefined;
+        const timeoutId = window.setTimeout(() => {
+            setFloatingPosition(null);
+        }, TRAY_DOCK_ANIMATION_MS + 40);
+        return () => window.clearTimeout(timeoutId);
+    }, [floatingPosition, trayDragging]);
+
+    useEffect(() => {
         if (fullscreen || maximized) return;
 
         const clampSavedPosition = () => {
+            if (trayDragRef.current?.active) return;
             const tray = trayRef.current;
             const current = dockPositionRef.current;
             if (!tray || !current) return;
@@ -1517,23 +1567,39 @@ export default function UploadJobsTray({
     const displayJobs = uploadJobs.slice().reverse().flatMap((job) => expandBrowserFileQueue(job));
     const activeCount = displayJobs.filter((job) => ["queued", "uploading", "paused"].includes(job.status)).length;
     const totalCount = displayJobs.length;
-    const trayDockStyle = !fullscreen && !trayMaximized && dockPosition
+    const trayPositionStyle = !fullscreen && !trayMaximized
         ? (() => {
             const rect = trayRef.current?.getBoundingClientRect();
             const width = rect?.width || Math.min(512, Math.max(0, window.innerWidth - 32));
             const height = rect?.height || 0;
-            const horizontal = dockPosition.edge === "top" || dockPosition.edge === "bottom";
-            const maximum = horizontal
-                ? Math.max(TRAY_EDGE_GAP_PX, window.innerWidth - width - TRAY_EDGE_GAP_PX)
-                : Math.max(TRAY_EDGE_GAP_PX, window.innerHeight - height - TRAY_EDGE_GAP_PX);
-            const offset = clampTrayCoordinate(dockPosition.offset, TRAY_EDGE_GAP_PX, maximum);
+            const maxLeft = Math.max(TRAY_EDGE_GAP_PX, window.innerWidth - width - TRAY_EDGE_GAP_PX);
+            const maxTop = Math.max(TRAY_EDGE_GAP_PX, window.innerHeight - height - TRAY_EDGE_GAP_PX);
+            let position = floatingPosition;
+
+            if (!position && dockPosition) {
+                const horizontalEdge = dockPosition.edge === "top" || dockPosition.edge === "bottom";
+                const offset = horizontalEdge
+                    ? clampTrayCoordinate(dockPosition.offset, TRAY_EDGE_GAP_PX, maxLeft)
+                    : clampTrayCoordinate(dockPosition.offset, TRAY_EDGE_GAP_PX, maxTop);
+                position = {
+                    left: dockPosition.edge === "left" ? TRAY_EDGE_GAP_PX
+                        : dockPosition.edge === "right" ? maxLeft : offset,
+                    top: dockPosition.edge === "top" ? TRAY_EDGE_GAP_PX
+                        : dockPosition.edge === "bottom" ? maxTop : offset,
+                };
+            }
+
+            if (!position) return undefined;
             return {
-                top: dockPosition.edge === "top" ? `${TRAY_EDGE_GAP_PX}px`
-                    : dockPosition.edge === "left" || dockPosition.edge === "right" ? `${offset}px` : "auto",
-                right: dockPosition.edge === "right" ? `${TRAY_EDGE_GAP_PX}px` : "auto",
-                bottom: dockPosition.edge === "bottom" ? `${TRAY_EDGE_GAP_PX}px` : "auto",
-                left: dockPosition.edge === "left" ? `${TRAY_EDGE_GAP_PX}px`
-                    : dockPosition.edge === "top" || dockPosition.edge === "bottom" ? `${offset}px` : "auto",
+                position: "fixed",
+                left: `${clampTrayCoordinate(position.left, TRAY_EDGE_GAP_PX, maxLeft)}px`,
+                top: `${clampTrayCoordinate(position.top, TRAY_EDGE_GAP_PX, maxTop)}px`,
+                right: "auto",
+                bottom: "auto",
+                transition: trayDragging
+                    ? "none"
+                    : "left 240ms cubic-bezier(0.2, 0.8, 0.2, 1), top 240ms cubic-bezier(0.2, 0.8, 0.2, 1)",
+                willChange: trayDragging ? "left, top" : "auto",
             };
         })()
         : undefined;
@@ -1561,15 +1627,27 @@ export default function UploadJobsTray({
 
         {trayMaximized && !fullscreen && <div className="fixed inset-0 z-[250] bg-black/60 backdrop-blur-sm" aria-hidden="true" style={{visibility: "visible", pointerEvents: "auto"}}/>}
         <aside ref={trayRef} aria-label="Upload tray"
-               style={{visibility: "visible", pointerEvents: "auto", ...trayDockStyle}}
+               style={{visibility: "visible", pointerEvents: "auto", ...trayPositionStyle}}
                className={`min-w-0 overflow-hidden bg-[#111713] ${fullscreen
                    ? "flex h-[100dvh] w-full flex-col"
                    : trayMaximized
                        ? "fixed inset-3 z-[260] flex flex-col rounded-xl border border-[#303b34] shadow-2xl shadow-black/60"
                        : "fixed bottom-4 right-4 left-auto z-[120] w-[min(32rem,calc(100vw-2rem))] rounded-xl border border-[#303b34] shadow-2xl shadow-black/40"}`}>
             {minimized && !fullscreen ? (
-                <button type="button" onClick={() => setMinimized(false)}
-                        className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[#18221b]"
+                <button
+                        type="button"
+                        onClick={() => {
+                            if (suppressMinimizedClickRef.current) {
+                                suppressMinimizedClickRef.current = false;
+                                return;
+                            }
+                            setMinimized(false);
+                        }}
+                        onPointerDown={handleTrayPointerDown}
+                        onPointerMove={handleTrayPointerMove}
+                        onPointerUp={finishTrayDrag}
+                        onPointerCancel={finishTrayDrag}
+                        className="flex w-full touch-none cursor-grab items-center gap-3 px-4 py-3 text-left select-none transition-colors hover:bg-[#18221b] active:cursor-grabbing"
                         aria-label="Expand upload tray">
                     <Icon name="checklist" className="text-[19px] text-[#3ecf8e]"/>
                     <span className="text-sm font-medium">Upload tray</span>

@@ -62,7 +62,7 @@ Environment overrides:
   VERSION=0.1.0
   GITHUB_RELEASE_TAG=v0.1.0
   GITHUB_REPO=Dream2503/Store-Limitless
-  BUILD_JOBS=2 (desktop PyInstaller workers; allowed values: 1-4)
+  BUILD_JOBS=4 (desktop PyInstaller workers; defaults to all four variants concurrently)
 USAGE
 }
 
@@ -309,10 +309,44 @@ if [[ "$MODE" == "frontend" ]]; then
     validate_existing_desktop_release_assets
 fi
 
+
+# Run independent release stages together. Desktop packaging, Vercel's remote
+# source deployment, and Android now use isolated build workspaces/caches.
+WORKER_PIDS=()
+WORKER_NAMES=()
+
+start_worker() {
+    local name="$1"
+    shift
+    log "Starting $name concurrently"
+    "$@" &
+    WORKER_PIDS+=("$!")
+    WORKER_NAMES+=("$name")
+}
+
+wait_for_workers() {
+    local failed=0
+    local index
+    local status
+
+    for index in "${!WORKER_PIDS[@]}"; do
+        if wait "${WORKER_PIDS[$index]}"; then
+            log "${WORKER_NAMES[$index]} finished successfully"
+        else
+            status=$?
+            log "${WORKER_NAMES[$index]} failed with exit code $status"
+            failed=1
+        fi
+    done
+
+    WORKER_PIDS=()
+    WORKER_NAMES=()
+    return "$failed"
+}
+
 if [[ "$BUILD_DESKTOP" == "1" ]]; then
-    log "Building Linux and Windows LOCAL/CLOUD executables (four files)"
-    bash "$DESKTOP_BUILDER" 1 1
-    validate_desktop_outputs
+    log "Scheduling all four Linux/Windows LOCAL/CLOUD builds"
+    start_worker "Desktop Linux/Windows builds" bash "$DESKTOP_BUILDER" 1 1
 else
     if [[ "$MODE" == "frontend" ]]; then
         log "Frontend-only mode: leaving Linux and Windows artifacts untouched"
@@ -322,14 +356,23 @@ else
 fi
 
 if [[ -n "$VERCEL_MODE" ]]; then
-    log "Deploying Vercel frontend project"
-    bash "$VERCEL_BUILDER" "$VERCEL_MODE" "$ROOT"
+    log "Scheduling Vercel frontend deployment"
+    start_worker "Vercel frontend deployment" bash "$VERCEL_BUILDER" "$VERCEL_MODE" "$ROOT"
 else
-    log "Backend mode: leaving both Vercel projects unchanged"
+    log "Backend/Android mode: leaving both Vercel projects unchanged"
 fi
 
-log "Building the Android release APK"
-bash "$ANDROID_BUILDER"
+log "Scheduling Android release APK build"
+start_worker "Android APK build" bash "$ANDROID_BUILDER"
+
+if ! wait_for_workers; then
+    die "One or more build stages failed. Check build.log, build-desktop.log, and the Android/Gradle output above. GitHub release publishing was skipped."
+fi
+
+validate_desktop_outputs_if_requested=0
+if [[ "$BUILD_DESKTOP" == "1" ]]; then
+    validate_desktop_outputs
+fi
 validate_android_output
 
 ensure_github_release

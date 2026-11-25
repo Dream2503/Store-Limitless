@@ -991,10 +991,11 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                                 merged_end = range_end
 
                         browser_received_bytes = min(current_total, total_received)
-                        current_download_transfer = max(
-                            current_download_transfer,
-                            browser_received_bytes,
-                        )
+                        # The merged confirmed/active ranges are the authoritative
+                        # client-to-server byte count. Do not max this with the generic
+                        # worker counter, which can describe staged file size rather
+                        # than bytes the browser has actually delivered.
+                        current_download_transfer = browser_received_bytes
 
                 current_download_active = bool(getattr(child_progress, "download_active", False))
                 current_download_speed = max(0.0, float(getattr(child_progress, "download_speed", 0) or 0))

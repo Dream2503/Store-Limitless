@@ -490,11 +490,101 @@ def youtube_postprocessor_hook(data: Mapping[str, object], *, progress_state: Pr
         progress_state.merge.transfer = progress_state.merge.total
 
 
+def _download_and_mux_android_youtube_streams(
+        link: str,
+        temp_dir: Path,
+        options: JsonObject,
+        file: File,
+        progress_state: ProcessedDownloadProgress,
+) -> None:
+    """Download separate AVC/AAC streams and mux them with Android's native media APIs."""
+
+    pair_options: JsonObject = dict(options)
+    pair_options.update({
+        # A comma selects two independent downloads. Unlike '+', it does not
+        # ask yt-dlp to invoke FFmpeg's merger.
+        "format": (
+            "bestvideo[ext=mp4][vcodec^=avc1],"
+            "bestaudio[ext=m4a][acodec^=mp4a]"
+        ),
+        "outtmpl": str(temp_dir / "%(title)s.%(format_id)s.%(ext)s"),
+        "fixup": "never",
+    })
+
+    try:
+        with YoutubeDL(pair_options) as ydl:
+            ydl.download([link])
+    except DownloadError as error:
+        if "requested format is not available" in str(error).lower():
+            raise RuntimeError(
+                "This YouTube video does not expose separate AVC/MP4 video and "
+                "AAC/M4A audio streams which Android can combine. Try another "
+                "video or import this source using the desktop version."
+            ) from error
+        raise
+
+    downloaded_files: list[Path] = [
+        path for path in temp_dir.iterdir()
+        if path.is_file() and not path.name.endswith((".part", ".ytdl"))
+    ]
+    video_files: list[Path] = [
+        path for path in downloaded_files if path.suffix.lower() == ".mp4"
+    ]
+    audio_files: list[Path] = [
+        path for path in downloaded_files if path.suffix.lower() == ".m4a"
+    ]
+
+    if len(video_files) != 1 or len(audio_files) != 1:
+        raise RuntimeError(
+            "Android downloaded the separate YouTube streams, but could not "
+            "identify exactly one AVC video file and one AAC audio file."
+        )
+
+    video_path: Path = video_files[0]
+    audio_path: Path = audio_files[0]
+    output_name: str = safe_filename(Path(file.name).stem or "youtube-video")
+    output_path: Path = temp_dir / f"{output_name}.mp4"
+    merge_size: int = video_path.stat().st_size + audio_path.stat().st_size
+
+    progress_state.current = progress_state.merge
+    progress_state.merge.message = "Merging Audio and Video"
+    progress_state.merge.total = merge_size
+    progress_state.merge.transfer = 0
+    progress_state.merge.download_active = False
+    progress_state.merge.download_speed = 0.0
+    progress_state.merge.download_eta = None
+
+    try:
+        # Chaquopy exposes the Android class through java.jclass. The Kotlin
+        # helper copies encoded samples with MediaExtractor/MediaMuxer: no
+        # FFmpeg binary, codec re-encoding, or extra pip dependency is needed.
+        from java import jclass
+
+        native_muxer = jclass("com.storelimitless.mobile.YouTubeMediaMuxer")
+        native_muxer.muxAvcAac(
+            str(video_path),
+            str(audio_path),
+            str(output_path),
+        )
+    except Exception as error:
+        raise RuntimeError(
+            "Android could not combine the separate YouTube AVC/AAC streams: "
+            f"{error}"
+        ) from error
+
+    if not output_path.is_file() or output_path.stat().st_size <= 0:
+        raise RuntimeError("Android YouTube merging completed without producing a valid MP4 file.")
+
+    video_path.unlink(missing_ok=True)
+    audio_path.unlink(missing_ok=True)
+    progress_state.merge.transfer = progress_state.merge.total
+
+
 def download_youtube_file(link: str, temp_dir: Path, ffmpeg_path: Path | None, file: File, progress_state: ProcessedDownloadProgress) -> None:
     """Run yt-dlp synchronously; the caller runs this helper in a worker thread.
 
-    Desktop uses separate video/audio streams and FFmpeg to merge them. Android's
-    embedded runtime has no FFmpeg CLI, so it must choose one already-muxed format.
+    Desktop uses separate video/audio streams and FFmpeg. Android first prefers a
+    progressive single-file format, then natively muxes separate AVC/AAC streams.
     """
 
     options: JsonObject = {
@@ -509,10 +599,9 @@ def download_youtube_file(link: str, temp_dir: Path, ffmpeg_path: Path | None, f
     }
 
     if ffmpeg_path is None:
-        # Prefer the most broadly playable progressive MP4 (AVC + AAC), then
-        # any MP4 containing both tracks, then another single-file A/V format.
-        # Every branch selects one format ID, so yt-dlp never invokes its
-        # FFmpeg merger or ffprobe-dependent postprocessors on Android.
+        # Prefer a progressive MP4 (AVC + AAC), then any other single-file
+        # audio/video format. Only if none exists do we download an AVC/AAC pair
+        # and pass it to Android's native MediaExtractor/MediaMuxer implementation.
         options.update({
             "format": (
                 "best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/"
@@ -536,12 +625,14 @@ def download_youtube_file(link: str, temp_dir: Path, ffmpeg_path: Path | None, f
             ydl.download([link])
         except DownloadError as error:
             if ffmpeg_path is None and "requested format is not available" in str(error).lower():
-                raise RuntimeError(
-                    "This YouTube video does not provide a single-file audio/video format. "
-                    "The Android app currently cannot merge separate YouTube streams because "
-                    "its embedded runtime does not include the FFmpeg command-line tools. "
-                    "Try another video or use the desktop version for this source."
-                ) from error
+                _download_and_mux_android_youtube_streams(
+                    link,
+                    temp_dir,
+                    options,
+                    file,
+                    progress_state,
+                )
+                return
             raise
 
 

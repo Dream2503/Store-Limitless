@@ -448,6 +448,15 @@ windows_artifact_name() {
     fi
 }
 
+copy_if_changed() {
+    local source="$1"
+    local destination="$2"
+    if [[ -f "$destination" ]] && cmp -s "$source" "$destination"; then
+        return 0
+    fi
+    cp "$source" "$destination"
+}
+
 copy_local_to_sdk_bin() {
     local os="$1"
     local binary="$2"
@@ -459,7 +468,7 @@ copy_local_to_sdk_bin() {
     [[ "$os" == "windows" ]] && sdk_name+=".exe"
 
     # Update only this versioned LOCAL executable. Preserve older SDK binaries.
-    cp "$binary" "$sdk_dir/$sdk_name"
+    copy_if_changed "$binary" "$sdk_dir/$sdk_name"
     if [[ "$os" == "linux" ]]; then
         chmod +x "$sdk_dir/$sdk_name"
     fi
@@ -790,7 +799,7 @@ build_linux_variant() {
         file "$binary" | grep -q 'ELF .* executable' || die "Linux HOST=$host output is not an ELF executable."
         printf '%s\n' "$fingerprint" > "$fingerprint_marker"
     fi
-    cp "$binary" "$output"
+    copy_if_changed "$binary" "$output"
     chmod +x "$output"
     echo "==> [Linux/$host] Ready: $output"
     if [[ "$host" == "LOCAL" ]]; then copy_local_to_sdk_bin linux "$binary"; fi

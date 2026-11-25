@@ -204,6 +204,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const browserShakaRef = useRef(null);
     const browserShakaDestroyRef = useRef(null);
     const browserShakaReloadRef = useRef(null);
+    const browserMatroskaFailureRef = useRef(null);
     const bufferWatchdogRef = useRef(null);
     const bufferWatchdogTimeRef = useRef(0);
     const [trackMenuType, setTrackMenuType] = useState("");
@@ -339,7 +340,31 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 setBuffering(false);
             } catch (error) {
                 if (cancelled) return;
-                console.error("StoreLimitless browser MKV playback failed:", error);
+                if (Number(error?.code) === 4032) {
+                    const failure = {streamUrl, tracks: null};
+                    browserMatroskaFailureRef.current = failure;
+                    const diagnosticsPromise = error?.trackDiagnosticsPromise;
+                    if (diagnosticsPromise && typeof diagnosticsPromise.then === "function") {
+                        void diagnosticsPromise.then((tracks) => {
+                            if (cancelled || browserMatroskaFailureRef.current !== failure) return;
+                            failure.tracks = Array.isArray(tracks) ? tracks : [];
+                            console.warn("StoreLimitless MKV browser codec compatibility:", failure.tracks.map((track) => ({
+                                kind: track.kind,
+                                codec: track.codecs || track.codecId || "unknown",
+                                supportedByMediaSource: Boolean(track.mseSupported),
+                                unsupportedEncoding: Boolean(track.unsupportedEncoding),
+                            })));
+                        }).catch((diagnosticError) => {
+                            console.warn("StoreLimitless could not inspect MKV codecs after Shaka error 4032:", diagnosticError);
+                        });
+                    }
+                    console.warn("Shaka cannot play this MKV with the current browser MediaSource codecs; switching to native HTML video fallback.", {
+                        code: 4032,
+                        userAgent: navigator.userAgent,
+                    });
+                } else {
+                    console.error("StoreLimitless browser MKV playback failed:", error);
+                }
                 clearBufferWatchdog();
                 setBuffering(false);
                 browserShakaRef.current = null;
@@ -366,6 +391,23 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             });
         };
     }, [active, clearBufferWatchdog, streamUrl, useBrowserShaka]);
+
+    // When Shaka rejects a Matroska codec (4032), let the browser's native
+    // demuxer try the original range-stream URL instead of leaving the video
+    // element detached with no source.
+    useEffect(() => {
+        if (!active || isNativeMedia3 || !matroskaSource || browserShakaFailedFor !== streamUrl) return undefined;
+        const video = videoRef.current;
+        if (!video) return undefined;
+        video.load();
+        return undefined;
+    }, [active, browserShakaFailedFor, isNativeMedia3, matroskaSource, streamUrl]);
+
+    useEffect(() => {
+        if (browserMatroskaFailureRef.current?.streamUrl !== streamUrl) {
+            browserMatroskaFailureRef.current = null;
+        }
+    }, [streamUrl]);
 
     // The Android Media3 engine supplies video frames and the timeline. React
     // remains responsible for the visible player controls and track menus.
@@ -671,12 +713,10 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             // Web Audio now owns volume scaling. Keep the media element at unity.
             video.volume = 1;
             video.muted = false;
-            void context.resume().catch((error) => {
-                console.warn("StoreLimitless could not resume the browser audio context:", error);
-            });
             console.info("StoreLimitless browser audio graph initialized", {
                 detectedSourceChannels: sourceChannels || "unknown",
                 routingCanUpgradeAfterInventory: true,
+                resumeDeferredUntilUserGesture: true,
             });
             return true;
         } catch (error) {
@@ -815,15 +855,24 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         if (feedback) showSeekFeedback(seconds);
     }, [currentTime, duration, isNativeMedia3, nativeBridge, showSeekFeedback]);
 
-    const applyBrowserVolume = useCallback((nextVolume, nextMuted) => {
+    const applyBrowserVolume = useCallback((
+        nextVolume,
+        nextMuted,
+        {allowCreate = false, allowResume = false} = {},
+    ) => {
         const video = videoRef.current;
         if (!video) return false;
 
         if (nextVolume > 1 || audioGainRef.current) {
-            if (!audioGainRef.current && !ensureBrowserAudioGraph(browserAudioChannelCount)) {
-                video.volume = 1;
-                video.muted = nextMuted;
-                return false;
+            if (!audioGainRef.current) {
+                if (!allowCreate || !ensureBrowserAudioGraph(browserAudioChannelCount)) {
+                    // Metadata events are not user gestures. Keep native media
+                    // audio available at its legal 0–100% range until the user
+                    // starts playback or explicitly changes volume.
+                    video.volume = Math.min(1, nextVolume);
+                    video.muted = nextMuted;
+                    return false;
+                }
             }
 
             const context = audioContextRef.current;
@@ -833,9 +882,9 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             video.volume = 1;
             video.muted = false;
             gain.gain.setTargetAtTime(nextMuted ? 0 : nextVolume, context.currentTime, 0.015);
-            if (context.state === "suspended") {
+            if (allowResume && context.state === "suspended") {
                 void context.resume().catch((error) => {
-                    console.warn("StoreLimitless could not resume browser audio amplification:", error);
+                    console.warn("StoreLimitless could not resume browser audio after a user gesture:", error);
                 });
             }
             return true;
@@ -853,7 +902,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         const nextMuted = next === 0;
         if (isNativeMedia3) nativeBridge.setNativeVideoVolume?.(next, nextMuted);
         else {
-            const applied = applyBrowserVolume(next, nextMuted);
+            const applied = applyBrowserVolume(next, nextMuted, {allowCreate: true, allowResume: true});
             if (feedback && next > 1 && !applied) {
                 showCenterFeedback("volume", "Audio boost unavailable");
                 setMuted(nextMuted);
@@ -1033,7 +1082,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         setPlaybackError("");
         setDuration(Number.isFinite(video.duration) ? video.duration : 0);
         setCurrentTime(video.currentTime || 0);
-        applyBrowserVolume(volume, muted);
+        applyBrowserVolume(volume, muted, {allowCreate: false, allowResume: false});
         video.playbackRate = playbackRate;
         updateBuffered();
         updateTrackState();
@@ -1054,7 +1103,25 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             3: "This device could not decode the video stream. Its hardware codecs may not support this file.",
             4: "This Android WebView does not support this video's container or codec.",
         };
-        const message = messages[code] || "The video could not be played on this device.";
+        let message = messages[code] || "The video could not be played on this device.";
+        const matroskaFailure = browserMatroskaFailureRef.current;
+        if (
+            !isNativeMedia3
+            && matroskaSource
+            && code === 4
+            && matroskaFailure?.streamUrl === activeSource
+        ) {
+            const unsupportedTracks = (matroskaFailure.tracks || [])
+                .filter((track) => ["audio", "video"].includes(track.kind))
+                .filter((track) => !track.mseSupported || !track.codecs || track.unsupportedEncoding)
+                .map((track) => {
+                    const label = track.name ? track.name + " " : "";
+                    return label + (track.codecs || track.codecId || "unknown codec");
+                });
+            message = unsupportedTracks.length
+                ? "This browser's native fallback also cannot decode this MKV. Tracks not supported by MediaSource: " + unsupportedTracks.slice(0, 4).join(", ") + ". Try a browser/device with matching codec support or play the original stream in VLC."
+                : "This browser's native fallback also cannot decode this MKV. Shaka reported that none of its Matroska codecs were supported (error 4032). Try a browser/device with matching codec support or play the original stream in VLC.";
+        }
         const diagnostic = {
             code,
             message: video.error?.message || "",
@@ -1091,12 +1158,6 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                     setPlaybackError("The MKV stream could not restart: " + (error?.message || error?.code || "unknown playback error"));
                     console.error("StoreLimitless could not reload the MKV stream:", error);
                 });
-            return;
-        }
-        if (matroskaSource && browserShakaFailedFor === streamUrl) {
-            setPlaybackError("");
-            setBuffering(true);
-            setBrowserShakaFailedFor("");
             return;
         }
         const video = videoRef.current;

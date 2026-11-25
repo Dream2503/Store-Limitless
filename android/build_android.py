@@ -26,7 +26,8 @@ ENV_FILE = ROOT / "core" / "utils" / "env.py"
 # Private generated metadata must survive Gradle's clean task.
 BUILD_DIR = ROOT / ".android-build"
 # Android Gradle Plugin writes APK outputs to the repository-level Gradle build dir.
-GRADLE_BUILD_DIR = ROOT / "build"
+GRADLE_BUILD_DIR = BUILD_DIR / "gradle"
+ANDROID_FRONTEND_WORKSPACE = BUILD_DIR / "frontend"
 GENERATED_ASSETS = BUILD_DIR / "generated" / "mobile-assets"
 GENERATED_RUNTIME_ASSETS = GENERATED_ASSETS / "runtime"
 GENERATED_CONFIG = GENERATED_RUNTIME_ASSETS / "mobile-env.json"
@@ -236,6 +237,30 @@ def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:
     return info
 
 
+def prepare_android_frontend_workspace() -> Path:
+    """Refresh an isolated frontend source tree while retaining its node_modules cache."""
+
+    source = ROOT / "frontend"
+    destination = ANDROID_FRONTEND_WORKSPACE
+    if not (source / "package.json").is_file() or not (source / "package-lock.json").is_file():
+        raise SystemExit("The frontend source or lockfile is missing.")
+
+    destination.mkdir(parents=True, exist_ok=True)
+    for item in destination.iterdir():
+        if item.name == "node_modules":
+            continue
+        if item.is_dir() and not item.is_symlink():
+            shutil.rmtree(item)
+        else:
+            item.unlink(missing_ok=True)
+
+    ignored = shutil.ignore_patterns(
+        "node_modules", "dist", ".git", ".vercel", ".env*",
+        "coverage", ".cache", "*.log", "__pycache__",
+    )
+    shutil.copytree(source, destination, dirs_exist_ok=True, ignore=ignored)
+    return destination
+
 def main() -> int:
     if sys.version_info < (3, 10):
         raise SystemExit("Python 3.10 or newer is required.")
@@ -279,17 +304,23 @@ def main() -> int:
     print(f"==> Android version: {version_name} (versionCode {version_code})")
     print(f"==> Backend fingerprint: {build_info['backendFingerprint']}")
     print(f"==> Frontend fingerprint: {build_info['frontendFingerprint']}")
-    print("==> Performing a clean Gradle build of the installable Android release APK")
+    frontend_workspace = prepare_android_frontend_workspace()
+    print(f"==> Android frontend workspace: {frontend_workspace}")
+    clean_requested = os.environ.get("ANDROID_CLEAN_BUILD", "").strip().lower() in {"1", "true", "yes"}
+    gradle_tasks = ["clean"] if clean_requested else []
+    gradle_tasks.append("assembleRelease")
+    build_kind = "clean" if clean_requested else "incremental"
+    print(f"==> Performing an {build_kind} Gradle build of the installable Android release APK")
 
     subprocess.run(
         [
             gradle,
-            "--no-daemon",
             "--stacktrace",
+            "--parallel",
+            "--build-cache",
             f"-PstorelimitlessVersionCode={version_code}",
             f"-PstorelimitlessVersionName={version_name}",
-            "clean",
-            "assembleRelease",
+            *gradle_tasks,
         ],
         cwd=ANDROID_DIR,
         check=True,

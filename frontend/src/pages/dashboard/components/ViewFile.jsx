@@ -2,7 +2,7 @@ import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
 import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
 import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
-import {API_URL} from "../../../api.js";
+import {API_URL, STABLE_API_PROXY_ORIGIN} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {attachBrowserMatroskaPlayer, isMatroskaVideo, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
@@ -2278,9 +2278,9 @@ export default function ViewFile({active = true} = {}) {
             if (fileId && !publicToken) {
                 // Never copy a private/session-bound URL. Use the permanent short public ID.
                 const shareId = await createPublicShareId();
-                streamUrl = `${API_URL}/public/stream/${encodeURIComponent(shareId)}`;
+                streamUrl = `${STABLE_API_PROXY_ORIGIN}/public/stream/${encodeURIComponent(shareId)}`;
             } else if (publicToken && location.pathname.startsWith("/s/")) {
-                streamUrl = `${API_URL}/public/stream/${encodeURIComponent(routeId)}`;
+                streamUrl = `${STABLE_API_PROXY_ORIGIN}/public/stream/${encodeURIComponent(routeId)}`;
             }
 
             const copied = await copyTextToClipboard(streamUrl);

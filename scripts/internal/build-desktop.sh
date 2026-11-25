@@ -523,7 +523,9 @@ for path in sorted(root.rglob("*")):
     relative = path.relative_to(root)
     if any(part in ignored for part in relative.parts):
         continue
-    if relative.name.startswith(".env") or relative.suffix in {".log", ".pyc", ".pyo"}:
+    # Hash local Vite env files too (only their digest enters the marker),
+    # because they can change the generated frontend bundle.
+    if relative.suffix in {".log", ".pyc", ".pyo"}:
         continue
     digest.update(relative.as_posix().encode("utf-8") + b"\\0")
     with path.open("rb") as stream:
@@ -540,7 +542,8 @@ FRONTEND_BUILD_FINGERPRINT="$(frontend_source_fingerprint)"
 if [[ -f "$FRONTEND_BUILD_MARKER" \
     && "$(cat "$FRONTEND_BUILD_MARKER")" == "$FRONTEND_BUILD_FINGERPRINT" \
     && -f "$FRONTEND_DIST/index.html" \
-    && -f "$FRONTEND_DIST/config.js" ]]; then
+    && -f "$FRONTEND_DIST/config.js" \
+    && grep -q 'src="/config.js"' "$FRONTEND_DIST/index.html" ]]; then
     echo "==> Reusing unchanged frontend/dist output"
 else
     echo "==> Building React frontend"

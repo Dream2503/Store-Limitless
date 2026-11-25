@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import ast
 import os
 from pathlib import Path
 from typing import Any
@@ -9,8 +10,33 @@ from PyInstaller.utils.hooks import collect_all, copy_metadata
 ROOT: Path = Path(SPECPATH).resolve()
 FRONTEND_DIST: Path = ROOT / "frontend" / "dist"
 BUILD_CORE_ROOT: Path = Path(os.environ.get("STORELIMITLESS_BUILD_CORE_ROOT", str(ROOT))).resolve()
-if not (BUILD_CORE_ROOT / "core" / "config.py").is_file():
-    raise FileNotFoundError(f"Isolated core package is missing: {BUILD_CORE_ROOT / 'core' / 'config.py'}")
+CONFIG_SOURCE = BUILD_CORE_ROOT / "core" / "config.py"
+if not CONFIG_SOURCE.is_file():
+    raise FileNotFoundError(f"Isolated core package is missing: {CONFIG_SOURCE}")
+
+EXPECTED_HOST = os.environ.get("STORELIMITLESS_BUILD_HOST", "").strip().upper()
+if EXPECTED_HOST not in {"LOCAL", "CLOUD"}:
+    raise RuntimeError("STORELIMITLESS_BUILD_HOST must be set to LOCAL or CLOUD by the desktop builder.")
+
+config_tree = ast.parse(CONFIG_SOURCE.read_text(encoding="utf-8"))
+configured_hosts = [
+    node.value.value
+    for node in ast.walk(config_tree)
+    if isinstance(node, ast.AnnAssign)
+    and isinstance(node.target, ast.Name)
+    and node.target.id == "HOST"
+    and isinstance(node.value, ast.Constant)
+    and isinstance(node.value.value, str)
+]
+if configured_hosts != [EXPECTED_HOST]:
+    raise RuntimeError(
+        f"Refusing to build HOST={EXPECTED_HOST}: isolated config {CONFIG_SOURCE} declares {configured_hosts!r}."
+    )
+
+ENTRY_SCRIPT = BUILD_CORE_ROOT / "core" / "main.py"
+if not ENTRY_SCRIPT.is_file():
+    raise FileNotFoundError(f"Isolated application entry point is missing: {ENTRY_SCRIPT}")
+
 INCLUDE_FRONTEND: bool = os.environ.get("INCLUDE_FRONTEND", "1") == "1"
 frontend_datas: list[tuple[str, str]] = []
 
@@ -44,7 +70,7 @@ libtorrent_datas += copy_metadata("libtorrent")
 # gathers those DLLs from the shared libtorrent package namespace as binaries.
 
 a: Any = Analysis(
-    ["core/main.py"],
+    [str(ENTRY_SCRIPT)],
     pathex=[str(BUILD_CORE_ROOT), str(ROOT)],
     binaries=gdown_binaries + libtorrent_binaries + playwright_binaries,
     datas=frontend_datas + gdown_datas + libtorrent_datas + playwright_datas,

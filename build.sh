@@ -62,6 +62,7 @@ Environment overrides:
   VERSION=0.1.0
   GITHUB_RELEASE_TAG=v0.1.0
   GITHUB_REPO=Dream2503/Store-Limitless
+  BUILD_JOBS=2 (desktop PyInstaller workers; allowed values: 1-4)
 USAGE
 }
 

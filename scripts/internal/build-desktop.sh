@@ -352,12 +352,10 @@ ensure_build_prerequisites
 [[ -f "$CONFIG" ]] || die "Missing host configuration: $CONFIG"
 [[ -f "$FRONTEND/package.json" ]] || die "Missing frontend/package.json"
 
-# Verify that the expected HOST setting exists before making any changes.
+# Validate the source HOST declaration, then make isolated per-variant source overlays.
+# Each PyInstaller process gets a private copy of core/ with its own HOST literal.
 python3 - "$CONFIG" <<'PY'
-import pathlib
-import re
-import sys
-
+import pathlib, re, sys
 path = pathlib.Path(sys.argv[1])
 text = path.read_text(encoding="utf-8")
 pattern = re.compile(
@@ -365,48 +363,39 @@ pattern = re.compile(
     re.MULTILINE,
 )
 if len(pattern.findall(text)) != 1:
-    raise SystemExit(
-        f"Expected exactly one HOST: Literal[\"LOCAL\", \"CLOUD\"] = \"LOCAL|CLOUD\" assignment in {path}"
-    )
+    raise SystemExit(f"Expected exactly one HOST Literal assignment in {path}.")
 PY
 
-# The source config must be restored even if any of the builds fail or are interrupted.
-CONFIG_BACKUP="$(mktemp "${TMPDIR:-/tmp}/storelimitless-config.XXXXXX")"
-cp "$CONFIG" "$CONFIG_BACKUP"
-restore_build_state() {
-    if [[ -n "${CONFIG_BACKUP:-}" && -f "$CONFIG_BACKUP" ]]; then
-        cp "$CONFIG_BACKUP" "$CONFIG" || echo "WARNING: Could not restore $CONFIG from backup." >&2
-        rm -f -- "$CONFIG_BACKUP"
-    fi
-}
-trap restore_build_state EXIT
-
-set_host() {
-    local host="$1"
-    [[ "$host" == "LOCAL" || "$host" == "CLOUD" ]] \
-        || die "Internal error: unsupported HOST '$host'."
-
-    python3 - "$CONFIG" "$host" <<'PY'
-import pathlib
-import re
-import sys
-
-path = pathlib.Path(sys.argv[1])
-host = sys.argv[2]
-text = path.read_text(encoding="utf-8")
+create_host_config_overlay() {
+    local os="$1"
+    local host="$2"
+    local overlay_root="$ROOT/build/host-configs/$os-$host"
+    rm -rf -- "$overlay_root"
+    mkdir -p "$overlay_root"
+    python3 - "$ROOT/core" "$overlay_root/core" "$host" <<'PY'
+import pathlib, re, shutil, sys
+source, destination, host = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+shutil.copytree(source, destination, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
+config = destination / "config.py"
+text = config.read_text(encoding="utf-8")
 pattern = re.compile(
     r'^(HOST:\s*Literal\[\s*"LOCAL"\s*,\s*"CLOUD"\s*\]\s*=\s*)"(?:LOCAL|CLOUD)"(\s*(?:#.*)?)$',
     re.MULTILINE,
 )
-updated, count = pattern.subn(lambda m: f'{m.group(1)}"{host}"{m.group(2)}', text)
+updated, count = pattern.subn(lambda match: f'{match.group(1)}"{host}"{match.group(2)}', text)
 if count != 1:
-    raise SystemExit(f"Could not set HOST={host} in {path}; expected one HOST assignment, found {count}.")
-path.write_text(updated, encoding="utf-8")
+    raise SystemExit(f"Could not set HOST={host} in isolated config {config}; found {count} assignments.")
+compile(updated, str(config), "exec")
+config.write_text(updated, encoding="utf-8")
+print(f"Prepared isolated {host} config: {config}")
 PY
-    # Prevent a same-second/same-size source edit from reusing stale bytecode.
-    rm -f -- "$ROOT/core/__pycache__"/config.*.pyc
-    echo "==> core/config.py HOST set to $host"
 }
+
+for os in linux windows; do
+    for host in LOCAL CLOUD; do
+        create_host_config_overlay "$os" "$host"
+    done
+done
 
 linux_artifact_name() {
     printf 'StoreLimitlessServer.%s._%s' "$1" "$VERSION"
@@ -528,49 +517,6 @@ if [[ "$BUILD_LINUX" == "1" ]]; then
         install_playwright_linux_dependencies "$LINUX_VENV/bin/python"
     fi
 
-    for host in LOCAL CLOUD; do
-        if [[ "$DEFAULT_CLOUD_ONLY" == "1" && "$host" != "CLOUD" ]]; then
-            continue
-        fi
-
-        echo
-        echo "==> Building Linux HOST=$host"
-        set_host "$host"
-
-        LINUX_WORKPATH="$ROOT/build/pyi-linux-$host"
-        LINUX_DISTPATH="$ROOT/build/dist-linux-$host"
-        # Preserve PyInstaller's analysis/cache files in workpath. Only clear
-        # distpath so stale executables can never be mistaken for new outputs.
-        rm -rf -- "$LINUX_DISTPATH"
-        mkdir -p "$LINUX_WORKPATH" "$LINUX_DISTPATH"
-
-        if [[ "$host" == "LOCAL" ]]; then
-            INCLUDE_FRONTEND=1
-        else
-            INCLUDE_FRONTEND=0
-        fi
-
-        INCLUDE_FRONTEND="$INCLUDE_FRONTEND" "$LINUX_VENV/bin/python" -m PyInstaller \
-            --noconfirm \
-            --workpath "$LINUX_WORKPATH" \
-            --distpath "$LINUX_DISTPATH" \
-            "$SPEC"
-
-        LINUX_BINARY="$LINUX_DISTPATH/StoreLimitlessServer"
-        [[ -f "$LINUX_BINARY" ]] \
-            || die "Linux HOST=$host executable was not generated. Check the executable name in the PyInstaller spec."
-        file "$LINUX_BINARY" | grep -q 'ELF .* executable' \
-            || die "Linux HOST=$host output is not an ELF executable."
-
-        LINUX_OUTPUT="$LINUX_RELEASE_DIR/$(linux_artifact_name "$host")"
-        cp "$LINUX_BINARY" "$LINUX_OUTPUT"
-        chmod +x "$LINUX_OUTPUT"
-        echo "==> Linux HOST=$host ready: $LINUX_OUTPUT"
-
-        if [[ "$host" == "LOCAL" ]]; then
-            copy_local_to_sdk_bin linux "$LINUX_BINARY"
-        fi
-    done
 fi
 
 # --------------------------------------------------
@@ -673,48 +619,94 @@ if [[ "$BUILD_WINDOWS" == "1" ]]; then
 
     WINDOWS_SPEC="$(winepath -w "$SPEC")"
 
-    for host in LOCAL CLOUD; do
-        echo
-        echo "==> Building Windows HOST=$host"
-        set_host "$host"
-
-        WINDOWS_WORKPATH_UNIX="$ROOT/build/pyi-windows-$host"
-        WINDOWS_DISTPATH_UNIX="$ROOT/build/dist-windows-$host"
-        # Keep the per-HOST PyInstaller analysis cache; rebuild only the
-        # distributable output directory to avoid stale executable reuse.
-        rm -rf -- "$WINDOWS_DISTPATH_UNIX"
-        mkdir -p "$WINDOWS_WORKPATH_UNIX" "$WINDOWS_DISTPATH_UNIX"
-
-        WINDOWS_WORKPATH="$(winepath -w "$WINDOWS_WORKPATH_UNIX")"
-        WINDOWS_DISTPATH="$(winepath -w "$WINDOWS_DISTPATH_UNIX")"
-
-        if [[ "$host" == "LOCAL" ]]; then
-            INCLUDE_FRONTEND=1
-        else
-            INCLUDE_FRONTEND=0
-        fi
-
-        INCLUDE_FRONTEND="$INCLUDE_FRONTEND" "$WINE_BIN" "$WINDOWS_PYTHON" -m PyInstaller \
-            --noconfirm \
-            --workpath "$WINDOWS_WORKPATH" \
-            --distpath "$WINDOWS_DISTPATH" \
-            "$WINDOWS_SPEC"
-
-        WINDOWS_BINARY="$WINDOWS_DISTPATH_UNIX/StoreLimitlessServer.exe"
-        [[ -f "$WINDOWS_BINARY" ]] \
-            || die "Windows HOST=$host executable was not generated. Check the executable name in the PyInstaller spec."
-        file "$WINDOWS_BINARY" | grep -qi 'PE32' \
-            || die "Windows HOST=$host output is not a Windows executable."
-
-        WINDOWS_OUTPUT="$WINDOWS_RELEASE_DIR/$(windows_artifact_name "$host")"
-        cp "$WINDOWS_BINARY" "$WINDOWS_OUTPUT"
-        echo "==> Windows HOST=$host ready: $WINDOWS_OUTPUT"
-
-        if [[ "$host" == "LOCAL" ]]; then
-            copy_local_to_sdk_bin windows "$WINDOWS_BINARY"
-        fi
-    done
 fi
+
+# --------------------------------------------------
+# Run the four independent PyInstaller variants in a bounded worker pool.
+# Dependencies are prepared once above. Each build has isolated HOST source,
+# PyInstaller work/dist directories, and platform-specific release outputs.
+# --------------------------------------------------
+BUILD_JOBS="$(printenv BUILD_JOBS || printf '2')"
+[[ "$BUILD_JOBS" =~ ^[1-4]$ ]] \
+    || die "BUILD_JOBS must be an integer from 1 to 4 (received '$BUILD_JOBS')."
+
+build_linux_variant() {
+    local host="$1"
+    local overlay_root="$ROOT/build/host-configs/linux-$host"
+    local workpath="$ROOT/build/pyi-linux-$host"
+    local distpath="$ROOT/build/dist-linux-$host"
+    local binary="$distpath/StoreLimitlessServer"
+    local output="$LINUX_RELEASE_DIR/$(linux_artifact_name "$host")"
+    local include_frontend=0
+    [[ "$host" == "LOCAL" ]] && include_frontend=1
+    echo
+    echo "==> [Linux/$host] Packaging started (worker PID $$)"
+    rm -rf -- "$distpath"
+    mkdir -p "$workpath" "$distpath"
+    STORELIMITLESS_BUILD_CORE_ROOT="$overlay_root" INCLUDE_FRONTEND="$include_frontend" \
+        "$LINUX_VENV/bin/python" -m PyInstaller \
+        --noconfirm --workpath "$workpath" --distpath "$distpath" "$SPEC"
+    [[ -f "$binary" ]] || die "Linux HOST=$host executable was not generated."
+    file "$binary" | grep -q 'ELF .* executable' || die "Linux HOST=$host output is not an ELF executable."
+    cp "$binary" "$output"
+    chmod +x "$output"
+    echo "==> [Linux/$host] Ready: $output"
+    if [[ "$host" == "LOCAL" ]]; then copy_local_to_sdk_bin linux "$binary"; fi
+}
+
+build_windows_variant() {
+    local host="$1"
+    local overlay_root="$ROOT/build/host-configs/windows-$host"
+    local overlay_windows
+    local workpath_unix="$ROOT/build/pyi-windows-$host"
+    local distpath_unix="$ROOT/build/dist-windows-$host"
+    local workpath
+    local distpath
+    local binary="$distpath_unix/StoreLimitlessServer.exe"
+    local output="$WINDOWS_RELEASE_DIR/$(windows_artifact_name "$host")"
+    local include_frontend=0
+    [[ "$host" == "LOCAL" ]] && include_frontend=1
+    overlay_windows="$(winepath -w "$overlay_root")"
+    workpath="$(winepath -w "$workpath_unix")"
+    distpath="$(winepath -w "$distpath_unix")"
+    echo
+    echo "==> [Windows/$host] Packaging started (worker PID $$)"
+    rm -rf -- "$distpath_unix"
+    mkdir -p "$workpath_unix" "$distpath_unix"
+    STORELIMITLESS_BUILD_CORE_ROOT="$overlay_windows" INCLUDE_FRONTEND="$include_frontend" \
+        "$WINE_BIN" "$WINDOWS_PYTHON" -m PyInstaller \
+        --noconfirm --workpath "$workpath" --distpath "$distpath" "$WINDOWS_SPEC"
+    [[ -f "$binary" ]] || die "Windows HOST=$host executable was not generated."
+    file "$binary" | grep -qi 'PE32' || die "Windows HOST=$host output is not a Windows executable."
+    cp "$binary" "$output"
+    echo "==> [Windows/$host] Ready: $output"
+    if [[ "$host" == "LOCAL" ]]; then copy_local_to_sdk_bin windows "$binary"; fi
+}
+
+wait_for_one_build() {
+    if wait -n; then :; else BUILD_FAILED=1; fi
+    RUNNING_BUILDS=$((RUNNING_BUILDS - 1))
+}
+BUILD_FAILED=0
+RUNNING_BUILDS=0
+
+# Interleave OS targets. The default of two workers runs one Linux and one
+# Windows build together, while the limit prevents four heavy jobs by default.
+for host in LOCAL CLOUD; do
+    if [[ "$BUILD_LINUX" == "1" ]]; then
+        ( build_linux_variant "$host" ) &
+        RUNNING_BUILDS=$((RUNNING_BUILDS + 1))
+    fi
+    if [[ "$BUILD_WINDOWS" == "1" ]]; then
+        ( build_windows_variant "$host" ) &
+        RUNNING_BUILDS=$((RUNNING_BUILDS + 1))
+    fi
+    while (( RUNNING_BUILDS >= BUILD_JOBS )); do wait_for_one_build; done
+done
+while (( RUNNING_BUILDS > 0 )); do wait_for_one_build; done
+[[ "$BUILD_FAILED" == "0" ]] \
+    || die "One or more desktop variant workers failed. Check build-desktop.log for the failing target."
+
 
 echo
 echo "========================================"

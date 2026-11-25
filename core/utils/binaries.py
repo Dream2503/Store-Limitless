@@ -17,13 +17,19 @@ from time import monotonic, sleep
 from urllib import request
 from zipfile import ZipFile
 
-from core.config import LOG_PATH, TRANSFER_PATH
+from core.config import IS_ANDROID, LOG_PATH, TRANSFER_PATH
 from core.storage import Binaries
 from core.utils import write_log
 
 
 def get_ffmpeg_path() -> Path:
     """Return FFmpeg's path, installing FFmpeg and FFprobe when either is missing."""
+
+    if IS_ANDROID:
+        raise RuntimeError(
+            "The Android app does not install desktop FFmpeg/FFprobe packages. "
+            "Android YouTube imports must use a single muxed audio/video format."
+        )
 
     ffmpeg_executable: str | None = shutil.which("ffmpeg")
     ffprobe_executable: str | None = shutil.which("ffprobe")

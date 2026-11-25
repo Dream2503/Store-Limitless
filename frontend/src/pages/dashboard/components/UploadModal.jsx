@@ -222,12 +222,10 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             }
 
             const error = new Error(errorMessage);
-            const responseServer = xhr.getResponseHeader("server") || "";
             const responseType = xhr.getResponseHeader("content-type") || "";
             error.tunnelUnavailable = [520, 521, 522, 523, 524, 530].includes(xhr.status)
                 || (
                     [502, 503, 504].includes(xhr.status)
-                    && /cloudflare/i.test(responseServer)
                     && !/application\/json/i.test(responseType)
                 );
             // The backend rejects chunks that arrive after the pause flag is set.

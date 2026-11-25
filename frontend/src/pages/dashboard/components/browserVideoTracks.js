@@ -407,7 +407,7 @@ function mapSourceTracks(sourceTracks, playerTracks) {
             if (match) used.add(match.candidateIndex);
             const playerTrack = match?.track || null;
             const bitmapSubtitle = kind === "text"
-                && /^(S_HDMV\\/PGS|S_VOBSUB)$/i.test(String(source.codecId || ""));
+                && /^(S_HDMV\/PGS|S_VOBSUB)$/i.test(String(source.codecId || ""));
             const supported = Boolean(playerTrack)
                 && !bitmapSubtitle
                 && (kind === "text" || source.mseSupported)

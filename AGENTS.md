@@ -206,7 +206,7 @@ Inspect each script before running it. Commands and dependencies can change.
 From `frontend/`:
 
 ```bash
-npm ci
+npm install --prefer-offline --no-audit --no-fund
 npm run lint
 npm run build
 ```
@@ -216,7 +216,7 @@ npm run build
 From `backend/storelimitlessbackend/`:
 
 ```bash
-npm ci
+npm install --prefer-offline --no-audit --no-fund
 npm run lint
 npm run build
 ```
@@ -253,7 +253,9 @@ The root `build.sh` is not a harmless compile shortcut:
 | `./build.sh backend` | Builds the four desktop executables, builds Android, and publishes release assets without deploying Vercel |
 | `./build.sh android` | Builds Android and replaces only the APK release asset |
 
-These modes can access external services, install tools, deploy, change GitHub release assets, or publish credential-bearing APKs. Run only the mode explicitly required by the user. Prefer isolated lint/syntax/unit checks for ordinary code changes.
+Normal invocations preserve reusable build files and caches: do not add `gradle clean`, remove release directories, clear PyInstaller work/dist directories, delete SDK binary versions, or prune unrelated GitHub release attachments. Tool archives are reused when already cached; dependency managers update existing environments in place. Frontend and Android outputs use input fingerprints or Gradle's up-to-date checks to skip unchanged work. Do not add destructive cleanup of build/cache paths unless the user explicitly requests a clean rebuild.
+
+These modes can access external services, install missing tools, deploy, update named GitHub release assets, or publish credential-bearing APKs. Run only the mode explicitly required by the user. Prefer isolated lint/syntax/unit checks for ordinary code changes.
 
 ## 10. Documentation is part of every implementation
 
@@ -277,7 +279,8 @@ Required maintenance procedure:
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
 ### Recent implementation notes
-- **2026-11-25:** Full release mode launches all four Linux/Windows LOCAL/CLOUD PyInstaller workers, the Vercel frontend deployment, and the Android APK build concurrently. Root frontend dependencies are installed once per package/lockfile fingerprint; Vercel and desktop use separate Vite output directories, while Android builds from `.android-build/frontend/` with Gradle outputs/caches under `.android-build/gradle/`. Android Gradle reuses its daemon/build cache and runs incrementally by default; `ANDROID_CLEAN_BUILD=1` requests a clean build. Vercel's pulled environment files are kept under `build/vercel-env/`, and Android source plus local-only `core/utils/env.py` are excluded from Vercel source archives.
+- **2026-11-25:** Release builds preserve existing artifacts and caches. Desktop release directories, SDK binaries, PyInstaller work/dist directories, toolchain installations, virtual environments, pip caches, and versioned HOST overlays are not cleared. Desktop and Vercel frontend outputs are fingerprinted and reused when inputs match. Android mirrors only changed frontend source files while retaining its `node_modules` and `dist` caches, never runs Gradle `clean`, and keeps Gradle outputs under `.android-build/gradle/`. Node, Gradle, and Android command-line-tool archives are reused from cache. Dependency installs update in place; only the same versioned output file is replaced after validation. Unrelated GitHub release attachments remain untouched. Vercel environment files stay under `build/vercel-env/`, and Android source plus local-only `core/utils/env.py` remain excluded from Vercel source archives.
+- **2026-11-25:** Full release mode launches all four Linux/Windows LOCAL/CLOUD PyInstaller workers, the Vercel frontend deployment, and the Android APK build concurrently. Root frontend dependencies are prepared once per package/lockfile fingerprint; Vercel and desktop use separate Vite output directories, while Android builds from `.android-build/frontend/` with Gradle outputs/caches under `.android-build/gradle/`. Android Gradle reuses its daemon/build cache and runs incrementally. Vercel's pulled environment files are kept under `build/vercel-env/`, and Android source plus local-only `core/utils/env.py` are excluded from Vercel source archives.
 - **2026-11-25:** Discord chunk upload concurrency is four concurrent part sends per active file. The Redis whole-file ingestion FIFO remains limited to one active ingestion file by default; chunk parallelism is independent of whole-file admission.
 - **2026-11-25:** Upload/download rates now use independent cumulative byte counters. The shared growing-file uploader and YouTube video/audio callbacks use a two-second rolling sample window (0.35-second minimum sample interval) and clear stale rates after three seconds; torrent, HTTP-directory, and Google Drive-folder rates accumulate at least 0.5 seconds before recalculating. The browser-file receive rate includes confirmed ranges and bytes currently arriving in active XHR chunks, so local laptop uploads show both client-to-server receive and server-to-Discord upload speeds. ETAs are only shown when remaining bytes and a positive measured rate are known; non-byte stages such as merging do not invent a rate or ETA.
 - **2026-11-25:** Every video always exposes AUDIO and CC selectors. The browser retains all tracks exposed by native media APIs or the independent Matroska EBML inventory, and Shaka 4032 fallback keeps that inventory instead of replacing it with an empty list. Each track is labelled playable or unavailable with a reason; PGS/VobSub bitmap subtitle tracks remain visible but unavailable in the desktop browser player. Android Media3 continues publishing supported and unsupported tracks from its source groups.

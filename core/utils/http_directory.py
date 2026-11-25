@@ -1011,16 +1011,25 @@ async def download_http_directory(
                 previous_bytes = max(0, int(item.get(f"_{phase}_sample_bytes") or 0))
                 previous_speed = max(0.0, float(item.get(f"{phase}_speed") or 0))
                 last_moved_at = float(item.get(f"_{phase}_last_moved_at") or sample_at)
+                sample_at_next = previous_at
+                sample_bytes_next = previous_bytes
 
                 if counter < previous_bytes:
                     speed = 0.0
                     last_moved_at = sample_at
-                elif elapsed > 0 and counter > previous_bytes:
-                    measured_speed = (counter - previous_bytes) / elapsed
-                    speed = measured_speed if previous_speed <= 0 else previous_speed * 0.7 + measured_speed * 0.3
+                    sample_at_next = sample_at
+                    sample_bytes_next = counter
+                elif counter > previous_bytes:
                     last_moved_at = sample_at
+                    if elapsed >= 0.5:
+                        measured_speed = (counter - previous_bytes) / elapsed
+                        speed = measured_speed if previous_speed <= 0 else previous_speed * 0.4 + measured_speed * 0.6
+                        sample_at_next = sample_at
+                        sample_bytes_next = counter
+                    else:
+                        speed = previous_speed
                 else:
-                    speed = 0.0 if sample_at - last_moved_at >= 4 else previous_speed
+                    speed = 0.0 if sample_at - last_moved_at >= 3 else previous_speed
 
                 if phase_total > 0 and counter >= phase_total:
                     speed = 0.0
@@ -1034,8 +1043,8 @@ async def download_http_directory(
                     max(0.0, (phase_total - counter) / speed)
                     if phase_total > counter and speed > 0 else None
                 )
-                item[f"_{phase}_sample_at"] = sample_at
-                item[f"_{phase}_sample_bytes"] = counter
+                item[f"_{phase}_sample_at"] = sample_at_next
+                item[f"_{phase}_sample_bytes"] = sample_bytes_next
                 item[f"_{phase}_last_moved_at"] = last_moved_at
 
             download_transfer += item_download

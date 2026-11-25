@@ -286,7 +286,9 @@ async def upload_growing_file(
         progress.upload_speed, progress.upload_eta = upload_rate.sample(
             progress.transfer,
             expected_upload,
-            active=bool(upload_tasks) and expected_upload > 0,
+            # Keep measuring throughput even when the source did not advertise
+            # a final Content-Length. In that case speed is useful but ETA stays unknown.
+            active=bool(upload_tasks),
         )
 
     try:

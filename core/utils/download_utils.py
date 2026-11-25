@@ -1252,6 +1252,8 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
                                 "download_complete": True,
                                 "upload_transfer": transferred,
                                 "upload_total": actual_size,
+                                "upload_speed": max(0.0, float(upload_progress.upload_speed or 0)),
+                                "upload_eta": upload_progress.upload_eta,
                                 "status": "uploading",
                                 "message": (
                                     f"Uploading · {transferred * 100 / actual_size:.1f}%"

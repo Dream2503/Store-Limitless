@@ -159,9 +159,21 @@ FTP client ── FTP port ──► FTP virtual filesystem ──► same model
 
 The optional deployment proxy is a separate service rather than part of the Python process: `backend/storelimitlessbackend/` is a Next.js app that
 stores the active Cloudflare Quick Tunnel URL and its update timestamp in Upstash Redis. In `CLOUD` mode, the Python process registers its temporary
-HTTPS API tunnel with this service. The browser discovers the current URL through the uncached `GET /api/current-upstream` endpoint. Browser file-chunk
-`PUT` requests then go directly to that random Quick Tunnel; upload-job creation, progress, authentication, and other metadata/control requests continue
-through the stable API proxy. The proxy does not provide file storage and does not expose the FTP listener.
+HTTPS API tunnel with this service. At application startup, the browser makes one uncached
+`GET /api/current-upstream` discovery request, then changes its API base URL to the returned
+Cloudflare Quick Tunnel origin. Authentication, directory/file metadata, upload creation,
+upload status/progress, browser chunks, public streams, and other normal API traffic therefore
+go directly from the client to Cloudflare Tunnel and FastAPI instead of passing through Vercel.
+Already-open tabs refresh the discovered tunnel URL every five minutes so a backend restart
+can rotate the random hostname without requiring a page reload. If discovery is unavailable,
+the stable Vercel API URL remains as a compatibility fallback.
+
+Vercel remains the small control plane for tunnel registration at backend startup and tunnel
+discovery when a browser session starts or refreshes its tunnel lease. It also continues to
+serve the hosted frontend's HTML, JavaScript, CSS, and other static assets. Permanent public
+stream URLs copied for external players intentionally retain the stable proxy URL, because a
+Quick Tunnel hostname is temporary; the in-app player uses the discovered direct tunnel URL.
+The proxy does not provide file storage and does not expose the FTP listener.
 
 ### Responsibility boundaries
 

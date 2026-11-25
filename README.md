@@ -76,8 +76,8 @@ The application provides these user-facing capabilities:
 - Register and log in to a StoreLimitless account.
 - Browse a user's virtual home directory and nested folders. The dashboard loads the directory tree into an account-scoped in-memory cache, so
   navigating between folders does not require a fresh request for every directory.
-- Refresh the complete file/folder tree explicitly from the dashboard; a full browser reload also clears the JavaScript memory cache and triggers a
-  fresh load. A deliberate upward mouse-wheel gesture at the top of the page or a downward touch pull at the top of the scroll chain reloads the page.
+- Refresh the complete file/folder tree from PostgreSQL using the refresh icon beside the clipboard and theme controls. A browser reload or Android
+  pull-to-refresh clears only the JavaScript memory cache and reloads the existing backend Redis/SQLite metadata cache.
 - Calculate recursive folder sizes and show total size in the item-details dialog.
 - Upload multiple local files from the browser, including folders with nested directories. Dropped/selected folder paths are recreated under the
   chosen destination.
@@ -880,19 +880,23 @@ and trashed file metadata, and the total storage usage in one response. To keep 
 scoped
 to the current account token.
 
-- **Initial dashboard load and full refresh:** the hook requests `GET /auth/tree?refresh=true`. Before assembling the response, the backend
-  invalidates the signed-in account's cached User record and reloads it from PostgreSQL. The existing `Redis.set(User)` path then replaces that
-  account's `directories` and `files` cache hashes from PostgreSQL before the tree is read.
-- **Website and Android:** desktop uses the Redis server; Android uses the same Redis facade backed by `SQLiteRedisClient`. Both platforms call the
-  same authenticated refresh endpoint. The Android pull-to-refresh gesture reloads the bundled React app, which then performs this PostgreSQL-backed
-  refresh. The website's browser reload follows the same path.
-- **Cache safety:** refresh is scoped to the authenticated username. It rebuilds only that account's User/Directory/File metadata cache; upload batches,
-  job progress, transfer sessions, login sessions, and unrelated Redis/SQLite keys are preserved. A failed PostgreSQL/cache refresh returns an error
-  rather than silently presenting the stale tree as fresh.
+- **Initial dashboard load and ordinary reads:** the hook requests `GET /auth/tree`. The backend reads directory/file metadata from the account's
+  existing Redis cache, or SQLite-backed Redis facade on Android. A browser reload, Android pull-to-refresh, dashboard reactivation, and ordinary retry
+  do not rebuild the cache from PostgreSQL.
+- **Successful login:** `POST /auth/login` reads the account row to verify the password. Only after the password is accepted does
+  `Redis.set(User)` query PostgreSQL for that account's complete directory/file metadata and replace its cache hashes. Successful FTP authentication
+  follows the same rule.
+- **Explicit refresh:** the refresh icon beside the clipboard and theme controls requests `GET /auth/tree?refresh=true`. This route validates the
+  active session, reloads the account row from PostgreSQL, and rebuilds that account's directory/file metadata hashes before returning the tree.
+- **Website, cloud, and Android:** desktop/cloud use the Redis server; Android uses the same Redis facade backed by `SQLiteRedisClient`. Both full-cache
+  rebuild paths are shared across platforms. The website reload and Android pull-to-refresh only read the existing cache.
+- **Cache safety:** a rebuild is scoped to the authenticated username. It replaces that account's User/Directory/File metadata cache while preserving
+  upload batches, job progress, transfer sessions, login sessions, and unrelated Redis/SQLite keys. If the cache is missing, an ordinary tree read
+  returns an error rather than silently querying PostgreSQL; the explicit refresh button or a new login rebuilds it.
 - **Folder navigation:** changing the `/home/...` route switches the visible directory slice from the in-memory tree instead of issuing another full-tree
   request.
 - **Local changes and uploads:** operations that affect a single folder can still use `GET /auth/directory?directory=...` to refresh just that
-  directory rather than reloading the entire account tree. Completed uploads are synchronized to their target directories by the upload-job hook.
+  directory from Redis/SQLite after the durable mutation. Completed uploads are synchronized to their target directories by the upload-job hook.
 - **Recursive folder size:** the hook sums file sizes in a folder and all descendants, using the refreshed file/folder records. Missing or invalid size
   values contribute zero. The value is exposed as `total_size_bytes` for the details dialog.
 
@@ -1525,8 +1529,11 @@ This project should be treated as a self-hosted application that requires securi
 
 ### Dashboard folder contents appear stale
 
-- Use the dashboard's **Refresh** control to reload the complete directory tree through `GET /auth/tree`.
-- A hard browser reload (F5) also clears the module-level in-memory tree cache and triggers an initial reload.
+- Use the refresh icon beside the clipboard and theme controls to rebuild the account's directory/file metadata cache from PostgreSQL through
+  `GET /auth/tree?refresh=true`.
+- A hard browser reload (F5) or Android pull-to-refresh only clears the module-level in-memory tree and reloads from Redis/SQLite; it does not query
+  PostgreSQL for a new directory snapshot.
+- If the local metadata cache is unavailable, use the explicit refresh icon or sign out and sign in again.
 - If a completed upload is missing, check its tray/status and server logs; successful jobs normally refresh their destination directory automatically.
 
 ### The page loads but requests fail
@@ -1644,12 +1651,11 @@ At minimum, test the affected workflow through the same path a user uses:
 9. Test FTP list/download/upload with a client, including passive mode where remote access is required.
 10. Restart the server and repeat a read to confirm that storage reconstruction does not depend on the disposable cache.
 11. Verify `/` opens the public landing page, `/login` and `/signup` open the corresponding auth modes, and nested `/home/...` routes still work.
-12. Navigate across several nested folders and confirm navigation uses the in-memory tree. Verify an uncached dashboard load, explicit Refresh,
-    and hard reload each fetch the complete account tree through one `GET /auth/tree` request. Confirm the response includes active/trashed
-    directories
-    and files plus `storage_used_bytes`, is scoped to the authenticated account, and omits `links` from the full-tree payload. Also verify
-    that
-    local mutations can still refresh only the affected directory through `GET /auth/directory`.
+12. Navigate across several nested folders and confirm navigation uses the in-memory tree. Verify that successful login rebuilds the directory/file
+    cache, an ordinary uncached tree read uses Redis/SQLite without querying the directory/file tables, and the explicit toolbar refresh invokes
+    `GET /auth/tree?refresh=true` to rebuild the cache. Confirm that hard reload and Android pull-to-refresh use `GET /auth/tree` without the refresh
+    parameter. Verify the response includes active/trashed directories and files plus `storage_used_bytes`, is account-scoped, and omits `links`.
+    Also verify that local mutations refresh only the affected directory through `GET /auth/directory`.
 13. Test move destination selection and deselection, including attempts to move a folder into itself or a descendant.
 14. On a touch device, verify that a quick tap opens an item, a long-press enters selection mode, subsequent taps add/remove selected items,
     long-pressing

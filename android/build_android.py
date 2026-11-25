@@ -184,6 +184,18 @@ def resolve_android_version() -> tuple[int, str]:
     return version_code, version_name
 
 
+def write_text_if_changed(path: Path, content: str, encoding: str = "utf-8") -> None:
+    """Write generated inputs only when their contents actually change."""
+    if path.is_file():
+        try:
+            if path.read_text(encoding=encoding) == content:
+                return
+        except (OSError, UnicodeDecodeError):
+            pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding=encoding)
+
+
 def fingerprint_sources(paths: list[Path]) -> str:
     """Hash source files deterministically, including their relative paths."""
     digest = hashlib.sha256()
@@ -199,6 +211,8 @@ def fingerprint_sources(paths: list[Path]) -> str:
                     ".kt", ".java", ".xml", ".kts", ".gradle", ".properties",
                     ".toml", ".yaml", ".yml", ".svg", ".png", ".jpg", ".jpeg",
                     ".webp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".webm",
+                    ".webmanifest", ".txt", ".crt", ".pem", ".pro", ".gif", ".avif",
+                    ".mp3", ".wav", ".ogg", ".aac", ".sql", ".sh",
                 }
             )
     for file_path in sorted(set(files), key=lambda item: item.relative_to(ROOT).as_posix()):
@@ -266,9 +280,9 @@ def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:
         "backendFingerprint": backend_fingerprint,
         "frontendFingerprint": frontend_fingerprint,
     }
-    GENERATED_BUILD_INFO.write_text(
+    write_text_if_changed(
+        GENERATED_BUILD_INFO,
         json.dumps(info, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
     )
     try:
         GENERATED_BUILD_INFO.chmod(0o600)
@@ -369,11 +383,11 @@ def main() -> int:
     except (OSError, UnicodeDecodeError, ValueError) as error:
         raise SystemExit(f"Invalid Supabase root CA certificate at {CA_CERT_SOURCE}: {error}") from error
 
-    GENERATED_CONFIG.write_text(
+    write_text_if_changed(
+        GENERATED_CONFIG,
         json.dumps(config, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
     )
-    GENERATED_CA_CERT.write_text(certificate_text, encoding="ascii")
+    write_text_if_changed(GENERATED_CA_CERT, certificate_text, encoding="ascii")
     try:
         GENERATED_CONFIG.chmod(0o600)
     except OSError:

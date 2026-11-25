@@ -5,7 +5,7 @@ import {formatFileSize} from "../utils.js";
 import {API_URL, getDirectUploadApiUrl} from "../../../api.js";
 
 /** @typedef {{cancelled: boolean, paused: boolean, pauseWaiters?: Array<() => void>}} UploadCancelToken */
-/** @typedef {Error & {fatal?: boolean, queueFatal?: boolean}} UploadRequestError */
+/** @typedef {Error & {fatal?: boolean, queueFatal?: boolean, tunnelUnavailable?: boolean}} UploadRequestError */
 
 /** Attach the relative paths collected by the Android Storage Access Framework. */
 const applyNativeFolderPaths = (selectedFiles) => {

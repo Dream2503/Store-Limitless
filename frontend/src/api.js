@@ -15,7 +15,7 @@ const localApiUrl = window.location.port === "5173"
     : "";
 
 const configuredApiUrl = runtimeApiUrl || localApiUrl || import.meta.env.VITE_API_URL;
-const STABLE_API_PROXY_ORIGIN = "https://cdn-storelimitless.vercel.app";
+export const STABLE_API_PROXY_ORIGIN = "https://cdn-storelimitless.vercel.app";
 const FALLBACK_API_URL = String(
     configuredApiUrl || STABLE_API_PROXY_ORIGIN
 ).replace(/\/+$/, "");

@@ -542,8 +542,8 @@ FRONTEND_BUILD_FINGERPRINT="$(frontend_source_fingerprint)"
 if [[ -f "$FRONTEND_BUILD_MARKER" \
     && "$(cat "$FRONTEND_BUILD_MARKER")" == "$FRONTEND_BUILD_FINGERPRINT" \
     && -f "$FRONTEND_DIST/index.html" \
-    && -f "$FRONTEND_DIST/config.js" \
-    && grep -q 'src="/config.js"' "$FRONTEND_DIST/index.html" ]]; then
+    && -f "$FRONTEND_DIST/config.js" ]] \
+    && grep -q 'src="/config.js"' "$FRONTEND_DIST/index.html"; then
     echo "==> Reusing unchanged frontend/dist output"
 else
     echo "==> Building React frontend"

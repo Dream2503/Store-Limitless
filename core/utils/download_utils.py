@@ -5,7 +5,7 @@ from __future__ import annotations
 from asyncio import CancelledError, Queue, Task, create_task, gather, sleep, to_thread
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
 from html import unescape
@@ -37,7 +37,7 @@ from backend.database.models import Directory, File
 from core.config import TRANSFER_PATH
 from core.utils.discord_ import Discord
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
-from core.utils.progress import Progress
+from core.utils.progress import Progress, TransferRateTracker
 from core.utils.upload_manager import (
     UPLOAD_CONCURRENCY,
     IngestionUploadTicket,
@@ -55,6 +55,7 @@ class ProcessedDownloadProgress:
     audio: Progress
     merge: Progress
     current: Progress
+    rate_trackers: dict[str, TransferRateTracker] = field(default_factory=dict)
 
 
 def safe_filename(name: str) -> str:
@@ -439,13 +440,30 @@ def youtube_progress_hook(data: Mapping[str, object], *, file: File, progress_st
         progress_state.audio.message = "Downloading Audio"
 
     progress: Progress = progress_state.current
+    phase_name = "video" if progress is progress_state.video else "audio"
+    rate_tracker = progress_state.rate_trackers.setdefault(phase_name, TransferRateTracker())
 
     if data.get("status") == "downloading":
-        progress.total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
-        progress.transfer = data.get("downloaded_bytes", 0)
+        progress.total = max(0, int(data.get("total_bytes") or data.get("total_bytes_estimate") or 0))
+        progress.transfer = max(0, int(data.get("downloaded_bytes", 0) or 0))
+        progress.download_total = progress.total
+        progress.download_transfer = progress.transfer
+        progress.download_active = True
+        progress.download_speed, progress.download_eta = rate_tracker.sample(
+            progress.download_transfer,
+            progress.download_total,
+            active=True,
+            now=monotonic(),
+        )
 
     elif data.get("status") == "finished":
         progress.transfer = progress.total
+        progress.download_transfer = progress.download_total or progress.total
+        progress.download_total = progress.download_total or progress.total
+        progress.download_active = False
+        rate_tracker.sample(progress.download_transfer, progress.download_total, active=False, now=monotonic())
+        progress.download_speed = 0.0
+        progress.download_eta = None
 
 
 def youtube_postprocessor_hook(data: Mapping[str, object], *, progress_state: ProcessedDownloadProgress) -> None:

@@ -583,8 +583,9 @@ The separate `link_upload()` function selects the supported downloader, streams 
 serializes progress so the HTTP status route can return updates to the frontend independently of the background transfer task.
 
 The tray measures source-download/receive and storage-upload throughput from separate cumulative byte counters. The shared growing-file uploader
-samples with a two-second rolling window and stops showing stale rates after three seconds without byte movement; torrent and HTTP-directory items use
-at least half-second samples before revising their smoothed rate. ETAs are calculated only when the relevant remaining byte count is known and a
+samples with a two-second rolling window and stops showing stale rates after three seconds without byte movement; torrent, HTTP-directory, and
+Google Drive-folder items use at least half-second samples before revising their smoothed rate. YouTube video/audio download callbacks use the same
+rolling rate tracker, while merge stages do not invent byte-based ETAs. ETAs are calculated only when the relevant remaining byte count is known and a
 positive measured rate exists. During the initial sampling window, when a transfer is paused, or when the source has no reliable total size, the tray
 shows that speed/ETA is still being calculated rather than inventing a rate. For browser uploads from the user's device, incoming bytes include
 confirmed ranges and bytes currently arriving in active chunk requests, so the **Downloaded** bar displays the client-to-server receive speed even

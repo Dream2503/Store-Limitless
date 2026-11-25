@@ -8,6 +8,9 @@ from PyInstaller.utils.hooks import collect_all, copy_metadata
 
 ROOT: Path = Path(SPECPATH).resolve()
 FRONTEND_DIST: Path = ROOT / "frontend" / "dist"
+BUILD_CORE_ROOT: Path = Path(os.environ.get("STORELIMITLESS_BUILD_CORE_ROOT", str(ROOT))).resolve()
+if not (BUILD_CORE_ROOT / "core" / "config.py").is_file():
+    raise FileNotFoundError(f"Isolated core package is missing: {BUILD_CORE_ROOT / 'core' / 'config.py'}")
 INCLUDE_FRONTEND: bool = os.environ.get("INCLUDE_FRONTEND", "1") == "1"
 frontend_datas: list[tuple[str, str]] = []
 
@@ -42,7 +45,7 @@ libtorrent_datas += copy_metadata("libtorrent")
 
 a: Any = Analysis(
     ["core/main.py"],
-    pathex=[str(ROOT)],
+    pathex=[str(BUILD_CORE_ROOT), str(ROOT)],
     binaries=gdown_binaries + libtorrent_binaries + playwright_binaries,
     datas=frontend_datas + gdown_datas + libtorrent_datas + playwright_datas,
     hiddenimports=["passlib.handlers.bcrypt"] + gdown_hiddenimports + libtorrent_hiddenimports + playwright_hiddenimports,

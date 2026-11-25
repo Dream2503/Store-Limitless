@@ -1505,7 +1505,7 @@ async def upload_chunk(
                 current_time = time()
                 # Progress is display-only until record_written_range() commits this
                 # entire request. Limit Redis writes to 10 Hz per chunk; the batch
-                # endpoint itself is polled at 2 Hz, so this is plenty of resolution.
+                # dashboard batch endpoint is polled at 10 Hz, so this is plenty of resolution.
                 if current_time - last_progress_persist >= 0.1:
                     await Redis.redis.hset(progress_key, str(offset), str(min(total, position)))
                     await Redis.redis.expire(progress_key, 60 * 60)

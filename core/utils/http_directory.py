@@ -1022,6 +1022,13 @@ async def download_http_directory(
                 else:
                     speed = 0.0 if sample_at - last_moved_at >= 4 else previous_speed
 
+                if phase_total > 0 and counter >= phase_total:
+                    speed = 0.0
+                elif phase == "download" and bool(item.get("download_complete")):
+                    speed = 0.0
+                elif phase == "upload" and status != "uploading":
+                    speed = 0.0
+
                 item[f"{phase}_speed"] = speed
                 item[f"{phase}_eta"] = (
                     max(0.0, (phase_total - counter) / speed)
@@ -1053,6 +1060,14 @@ async def download_http_directory(
         progress.total = upload_total
         progress.download_speed = download_speed
         progress.upload_speed = upload_speed
+        progress.download_eta = (
+            max(0.0, (download_total - download_transfer) / download_speed)
+            if download_total > download_transfer and download_speed > 0 else None
+        )
+        progress.upload_eta = (
+            max(0.0, (upload_total - upload_transfer) / upload_speed)
+            if upload_total > upload_transfer and upload_speed > 0 else None
+        )
         progress.torrent_items = [
             {key: value for key, value in item.items() if not key.startswith("_")}
             for item in items

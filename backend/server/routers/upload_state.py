@@ -1037,25 +1037,34 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                         last_moved_at = float(previous_sample.get("last_moved_at") or sample_now)
                         previous_speed = max(0.0, float(previous_sample.get("speed") or 0))
                         elapsed = max(0.0, sample_now - previous_at)
+                        stale_before_sample = sample_now - last_moved_at >= 3.0
                         if sample_bytes < previous_bytes:
                             previous_bytes = sample_bytes
                             previous_at = sample_now
                             previous_speed = 0.0
                             last_moved_at = sample_now
                         elif sample_bytes > previous_observed:
+                            if stale_before_sample:
+                                # Rebase after an idle period; do not average the
+                                # resumed burst over the entire time spent paused.
+                                previous_bytes = sample_bytes
+                                previous_at = sample_now
+                                previous_speed = 0.0
                             last_moved_at = sample_now
 
                         if sample_bytes > previous_bytes and elapsed >= 0.35:
                             measured_speed = (sample_bytes - previous_bytes) / elapsed
                             current_download_speed = (
                                 measured_speed
-                                if previous_speed <= 0 or sample_now - last_moved_at >= 3.0
+                                if previous_speed <= 0
                                 else previous_speed * 0.65 + measured_speed * 0.35
                             )
                             previous_bytes = sample_bytes
                             previous_at = sample_now
                         elif sample_now - last_moved_at >= 3.0:
                             current_download_speed = 0.0
+                            previous_bytes = sample_bytes
+                            previous_at = sample_now
                         else:
                             current_download_speed = previous_speed
 

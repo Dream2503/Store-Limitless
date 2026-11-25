@@ -1043,9 +1043,10 @@ supplied frontend and server modules.
 | Method and path                              | Purpose                                                                                                                                                                                    |
 |----------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `POST /auth/register`                        | Validate details, hash the password, create the account, and create `/home`.                                                                                                               |
-| `POST /auth/login` with JSON `{username, password}` | Verify credentials and return the bearer token, profile, and home directory. Credentials are sent in the request body, not the URL.                                                                                                               |
+| `POST /auth/login` with JSON `{username, password}` | Verify credentials, rebuild the account's metadata cache after successful authentication, and return the bearer token, profile, and home directory. Credentials are sent in the request body. |
 | `GET /auth/metadata`                         | Return account metadata including the calculated storage usage.                                                                                                                            |
-| `GET /auth/tree`                             | Return the authenticated user's active/trashed directories and file metadata, plus total storage usage, in one response. Remote file-part `links` are omitted from this full-tree payload. |
+| `GET /auth/tree`                             | Read the authenticated user's cached active/trashed directories and file metadata, plus storage usage, in one response. Remote `links` are omitted. |
+| `GET /auth/tree?refresh=true`                 | Explicitly reload the account and rebuild its directory/file metadata cache from PostgreSQL before returning the same tree payload. |
 
 Access tokens use HS256 and have a 24-hour lifetime in the current code. The login endpoint currently accepts credentials in query parameters;
 see [Security notes](#security-notes).

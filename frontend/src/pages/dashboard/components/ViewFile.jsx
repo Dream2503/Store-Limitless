@@ -5,7 +5,7 @@ import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils
 import {API_URL, STABLE_API_PROXY_ORIGIN} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
-import {attachBrowserMatroskaPlayer, isMatroskaVideo, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
+import {attachBrowserMatroskaPlayer, isMatroskaVideo, mapDetectedSourceTracks, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
 
 /**
  * Keep video filenames on one line and scroll them like a station ticker only
@@ -223,12 +223,6 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const matroskaSource = isMatroskaVideo(file?.name);
     const useBrowserShaka = Boolean(!isNativeMedia3 && matroskaSource && streamUrl && browserShakaFailedFor !== streamUrl);
     const playerTrackGroups = isNativeMedia3 ? nativeTracks : browserTracks;
-    const showAudioTrackSelector = isNativeMedia3
-        ? (playerTrackGroups.audio.length > 0 || matroskaSource)
-        : playerTrackGroups.audio.length > 1;
-    const showSubtitleTrackSelector = isNativeMedia3
-        ? (playerTrackGroups.text.length > 0 || matroskaSource)
-        : playerTrackGroups.text.length > 0;
     const selectedBrowserAudioTrack = browserTracks.audio.find((track) => track.selected)
         || browserTracks.audio[0]
         || null;
@@ -348,6 +342,10 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                         void diagnosticsPromise.then((tracks) => {
                             if (cancelled || browserMatroskaFailureRef.current !== failure) return;
                             failure.tracks = Array.isArray(tracks) ? tracks : [];
+                            const inventory = mapDetectedSourceTracks(failure.tracks);
+                            setBrowserTracks(inventory);
+                            setTextTracks(inventory.text);
+                            setCaptionsOn(inventory.text.some((track) => track.selected));
                             console.warn("StoreLimitless MKV browser codec compatibility:", failure.tracks.map((track) => ({
                                 kind: track.kind,
                                 codec: track.codecs || track.codecId || "unknown",
@@ -1816,10 +1814,10 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                     <span className="ytp-time" aria-live="off">{formatTime(currentTime)} / {formatTime(duration)}</span>
                     <div className="ytp-spacer" />
 
-                    {showAudioTrackSelector && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose audio track" title="Choose audio track" onClick={() => setTrackMenuType("audio")}>AUDIO{playerTrackGroups.audio.length > 0 ? " " + playerTrackGroups.audio.length : ""}</button>}
+                    <button type="button" className="ytp-button ytp-track-button" aria-label={`Choose audio track, ${playerTrackGroups.audio.length} detected`} title={`Choose audio track (${playerTrackGroups.audio.length} detected)`} onClick={() => setTrackMenuType("audio")}>AUDIO{playerTrackGroups.audio.length > 0 ? " " + playerTrackGroups.audio.length : ""}</button>
                     {playerTrackGroups.video.length > 1 && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose video track" title="Choose video track" onClick={() => setTrackMenuType("video")}>VIDEO {playerTrackGroups.video.length}</button>}
 
-                    {showSubtitleTrackSelector && <button type="button" className="ytp-button ytp-track-button" aria-label={captionsOn ? "Choose subtitles, currently on" : "Choose subtitles"} aria-pressed={captionsOn} title={captionsOn ? "Subtitle track (C)" : "Choose subtitles (C)"} onClick={toggleCaptions}><span style={{fontSize:12,fontWeight:800,letterSpacing:"-.5px",border:captionsOn?"1px solid #fff":"1px solid transparent",borderRadius:3,padding:"2px 3px"}}>CC</span></button>}
+                    <button type="button" className="ytp-button ytp-track-button" aria-label={`Choose subtitles, ${playerTrackGroups.text.length} detected`} aria-pressed={captionsOn} title={`Choose subtitles (${playerTrackGroups.text.length} detected)`} onClick={toggleCaptions}><span style={{fontSize:12,fontWeight:800,letterSpacing:"-.5px",border:captionsOn?"1px solid #fff":"1px solid transparent",borderRadius:3,padding:"2px 3px"}}>CC{playerTrackGroups.text.length > 0 ? " " + playerTrackGroups.text.length : ""}</span></button>
 
                     <button type="button" className="ytp-button" aria-label={fullscreen ? "Exit fullscreen" : "Full screen"} title={fullscreen ? "Exit fullscreen (F)" : "Full screen (F)"} onClick={() => void toggleFullscreen()}>{icon(fullscreen ? "exitFullscreen" : "fullscreen")}</button>
                 </div>
@@ -1851,16 +1849,22 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                             >
                                 <span className="min-w-0 flex-1">
                                     <span className="block break-words">{track.label || track.language || "Unknown track"}</span>
-                                    {!track.supported && <>
-                                        <span className="mt-0.5 block text-[11px] font-semibold text-[#ffb1b5]">{isNativeMedia3 ? "Unavailable on this device" : "Unavailable in this browser"}</span>
-                                        <span className="mt-0.5 block text-[11px] text-[#ffb1b5]/80">{track.reason || (isNativeMedia3 ? "This track is present in the file but this device cannot decode it." : "This track is present in the file but this browser cannot decode it.")}</span>
-                                    </>}
+                                    <span className={`mt-0.5 block text-[11px] font-semibold ${track.supported ? "text-[#75e0a9]" : "text-[#ffb1b5]"}`}>
+                                        {track.supported
+                                            ? (isNativeMedia3 ? "Playable on this device" : "Playable in this browser")
+                                            : (isNativeMedia3 ? "Not supported on this device" : "Not supported in this browser")}
+                                    </span>
+                                    {!track.supported && <span className="mt-0.5 block text-[11px] text-[#ffb1b5]/80">{track.reason || (isNativeMedia3 ? "This track is present in the file but this device cannot decode it." : "This track is present in the file but this browser cannot decode it.")}</span>}
                                     {track.codec && <span className="mt-0.5 block text-[10px] text-white/45">{track.codec}</span>}
                                 </span>
                                 {track.selected && icon("check", 16)}
                             </button>
                         ))}
-                        {!(playerTrackGroups[trackMenuType] || []).length && <p className="px-2 py-4 text-xs leading-5 text-white/55">{trackMenuType === "audio" ? "No audio tracks were discovered in this MKV. Check the browser console if this file should contain audio tracks." : trackMenuType === "text" ? "No subtitle tracks were discovered. This file may not contain embedded subtitles, or the browser may not expose its subtitle format." : "No tracks were discovered in this video."}</p>}
+                        {!(playerTrackGroups[trackMenuType] || []).length && <p className="px-2 py-4 text-xs leading-5 text-white/55">{trackMenuType === "audio"
+                            ? (isNativeMedia3 ? "Media3 did not report any audio tracks for this file. The source may still contain tracks that the extractor did not expose." : "The browser playback engine did not expose any audio tracks for this file. This does not prove that the source contains no audio tracks.")
+                            : trackMenuType === "text"
+                                ? (isNativeMedia3 ? "Media3 did not report any subtitle tracks for this file. The source may still contain formats that the extractor did not expose." : "The browser playback engine did not expose any subtitle tracks for this file. This does not prove that the source contains no embedded subtitles.")
+                                : "No tracks were exposed by the current playback engine."}</p>}
                     </div>
                 </div>
             </div>}

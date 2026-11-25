@@ -313,6 +313,94 @@ class SQLiteRedisClient:
             ).fetchall()
             return {str(row["field"]): str(row["value"]) for row in rows}
 
+    async def get_cached_tree_records(
+        self,
+        username: str,
+    ) -> tuple[list[dict[str, object]], list[dict[str, object]]] | None:
+        """Use SQLite JSON1 to return file-tree fields without decoding stored chunk-link arrays."""
+
+        try:
+            return await asyncio.to_thread(self._get_cached_tree_records, username)
+        except sqlite3.OperationalError as error:
+            if "no such function" in str(error).casefold():
+                # Older Android SQLite builds may not include JSON1. The Redis
+                # facade falls back to the generic hash reader in that case.
+                return None
+            raise
+
+    def _get_cached_tree_records(
+        self,
+        username: str,
+    ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+        directory_key = f"user:{username}:directories"
+        file_key = f"user:{username}:files"
+
+        with self._guard:
+            if self._closed:
+                raise RuntimeError("SQLite Redis adapter is closed")
+
+            for key in (directory_key, file_key):
+                key_type = self._key_type(self._connection, key)
+                if key_type is not None and key_type != "hash":
+                    raise TypeError("WRONGTYPE Operation against a key holding the wrong kind of value")
+
+            rows = self._connection.execute(
+                """
+                SELECT key,
+                       json_extract(value, '$.id') AS id,
+                       json_extract(value, '$.path') AS path,
+                       json_extract(value, '$.directory_id') AS directory_id,
+                       json_extract(value, '$.name') AS name,
+                       json_extract(value, '$.type') AS type,
+                       json_extract(value, '$.size') AS size,
+                       json_extract(value, '$.modified_at') AS modified_at,
+                       json_extract(value, '$.deleted_at') AS deleted_at,
+                       json_extract(value, '$.username') AS username,
+                       json_extract(value, '$.public_slug') AS public_slug,
+                       COALESCE(json_array_length(value, '$.links'), 0) AS total_parts
+                FROM redis_hashes
+                WHERE key IN (?, ?)
+                """,
+                (directory_key, file_key),
+            ).fetchall()
+
+        directories: list[dict[str, object]] = []
+        files: list[dict[str, object]] = []
+        for row in rows:
+            deleted_at = row["deleted_at"]
+            if str(row["key"]) == directory_key:
+                directories.append({
+                    "id": row["id"],
+                    "path": str(row["path"] or ""),
+                    "modified_at": row["modified_at"],
+                    "deleted_at": deleted_at,
+                    "public_slug": str(row["public_slug"] or ""),
+                    "username": str(row["username"] or username),
+                    "is_deleted": bool(deleted_at),
+                })
+                continue
+
+            name = str(row["name"] or "")
+            if name == ".clipboard.json":
+                continue
+            files.append({
+                "id": row["id"],
+                "directory_id": row["directory_id"],
+                "name": name,
+                "type": str(row["type"] or ""),
+                "size": int(row["size"] or 0),
+                "modified_at": row["modified_at"],
+                "deleted_at": deleted_at,
+                "username": str(row["username"] or username),
+                "public_slug": str(row["public_slug"] or ""),
+                "total_parts": int(row["total_parts"] or 0),
+                "is_deleted": bool(deleted_at),
+            })
+
+        directories.sort(key=lambda item: (bool(item["is_deleted"]), str(item["path"]).casefold()))
+        files.sort(key=lambda item: (bool(item["is_deleted"]), str(item["name"]).casefold()))
+        return directories, files
+
     async def hgetall_many(self, names: tuple[str, ...] | list[str]) -> dict[str, dict[str, str]]:
         """Read several hashes in one SQLite worker dispatch and one indexed query."""
 
@@ -392,14 +480,17 @@ class SQLiteRedisClient:
 
         with self._transaction() as connection:
             self._ensure_type(connection, name, "hash")
-            existing = {
-                str(row["field"])
-                for row in connection.execute(
-                    "SELECT field FROM redis_hashes WHERE key = ?",
-                    (str(name),),
+            fields = [str(field) for field in entries]
+            existing: set[str] = set()
+            for offset in range(0, len(fields), 500):
+                batch = fields[offset:offset + 500]
+                placeholders = ",".join("?" for _ in batch)
+                rows = connection.execute(
+                    f"SELECT field FROM redis_hashes WHERE key = ? AND field IN ({placeholders})",
+                    (str(name), *batch),
                 ).fetchall()
-            }
-            added = sum(1 for field in entries if str(field) not in existing)
+                existing.update(str(row["field"]) for row in rows)
+            added = sum(1 for field in fields if field not in existing)
             connection.executemany(
                 """
                 INSERT INTO redis_hashes(key, field, value) VALUES (?, ?, ?)

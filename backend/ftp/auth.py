@@ -6,6 +6,7 @@ from typing import Protocol
 from pyftpdlib.authorizers import AuthenticationFailed, DummyAuthorizer
 
 from backend.database.models import User
+from backend.database.redis_server import Redis
 from backend.server.security import verify_password
 from core.storage import Database
 from core.utils import write_log
@@ -24,11 +25,19 @@ class StoreLimitlessAuthorizer(DummyAuthorizer):
     def validate_authentication(self, username: str, password: str, handler: FTPAuthHandler) -> None:
         """Load the user on the application's event loop and verify the supplied password."""
 
-        user: User | None = run_coroutine_threadsafe(User.get(username), handler.event_loop).result()
+        user: User | None = run_coroutine_threadsafe(
+            User.get_from_database(username), handler.event_loop
+        ).result()
 
         if user is None or not verify_password(password, user.password):
             write_log("WARNING", Database, "FTP AUTH", username, "Authentication rejected")
             raise AuthenticationFailed("Authentication failed.")
+
+        # FTP authentication is also a successful login event, so rebuild the
+        # shared metadata cache only after the supplied password is verified.
+        run_coroutine_threadsafe(
+            Redis.set(f"user:{user.username}", user), handler.event_loop
+        ).result()
 
         handler.store_limitless_user = user
         write_log("INFO", Database, "FTP AUTH", username, "Authentication successful")

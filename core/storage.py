@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from core.config import TRANSFER_PATH
-from core.utils_ import clear_cache_directory, part_path, restore_cache_index, update_cache_entry
+from core.utils_ import CACHE_IO_LOCK, clear_cache_directory, part_path, restore_cache_index, update_cache_entry
 
 if TYPE_CHECKING:
     from core.utils.progress import Progress
@@ -33,17 +33,19 @@ class Storage:
         """Atomically write a downloaded part and account for it in the LRU cache."""
 
         path: Path = part_path(Storage.CACHE_DIR, fid, part)
-        path.parent.mkdir(parents=True, exist_ok=True)
         temp: Path = path.with_name(f"{path.name}.{uuid4().hex}.tmp")
 
-        try:
-            await to_thread(temp.write_bytes, data)
-            os.replace(temp, path)
+        # Clearing reusable chunks must not remove the parent directory between
+        # the temporary write and its final atomic replacement.
+        async with CACHE_IO_LOCK:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                await to_thread(temp.write_bytes, data)
+                os.replace(temp, path)
+            finally:
+                temp.unlink(missing_ok=True)
 
-        finally:
-            temp.unlink(missing_ok=True)
-
-        await update_cache_entry(str(path), len(data), Storage.CACHE_LIMIT)
+            await update_cache_entry(str(path), len(data), Storage.CACHE_LIMIT)
         return path
 
     @staticmethod

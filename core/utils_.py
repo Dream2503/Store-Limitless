@@ -20,6 +20,8 @@ from core.utils.env import STORELIMITLESS_PROXY_TOKEN
 CACHE: OrderedDict[str, tuple[int, float]] = OrderedDict()
 CACHE_SIZE: int = 0
 CACHE_LOCK: Lock | None = None
+# Serializes cache-file creation with an explicit cache clear operation.
+CACHE_IO_LOCK: Lock = Lock()
 
 
 def lock() -> Lock:
@@ -146,13 +148,13 @@ async def clear_cache_directory(cache_dir: Path) -> tuple[int, int]:
         cache_dir.mkdir(parents=True, exist_ok=True)
         return file_count, total_bytes
 
-    # Serialize against cache-index updates so an old index cannot retain the
-    # paths that were just removed. Active transfer staging and SQLite files
-    # are outside this directory and are never touched.
-    async with lock():
+    # Serialize against active cache writes, then reset the LRU index. This
+    # lock is intentionally separate from transfer/session locks and SQLite.
+    async with CACHE_IO_LOCK:
         file_count, total_bytes = await to_thread(clear_directory)
-        CACHE.clear()
-        CACHE_SIZE = 0
+        async with lock():
+            CACHE.clear()
+            CACHE_SIZE = 0
 
     return file_count, total_bytes
 

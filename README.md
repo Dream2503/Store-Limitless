@@ -173,7 +173,16 @@ discovery when a browser session starts or refreshes its tunnel lease. It also c
 serve the hosted frontend's HTML, JavaScript, CSS, and other static assets. Permanent public
 stream URLs copied for external players intentionally retain the stable proxy URL, because a
 Quick Tunnel hostname is temporary; the in-app player uses the discovered direct tunnel URL.
-The proxy does not provide file storage and does not expose the FTP listener.
+
+The frontend keeps a five-minute discovery check as a safety net and forces discovery again
+when a hidden tab becomes visible or a page is restored. If a request to the active tunnel
+fails at the network layer or returns a recognized Cloudflare tunnel-gateway error, the browser
+immediately refreshes the registry and retries the original request at most once. Concurrent
+failures share the same in-flight discovery request. Non-idempotent requests are replayed only
+when discovery confirms that the tunnel origin changed, avoiding duplicate side effects when
+the original backend may have received the request. Browser chunk uploads use the same forced
+discovery path after an XHR network/gateway failure, then retry the same byte range using the
+existing bounded upload retry policy.
 
 ### Responsibility boundaries
 

@@ -81,15 +81,24 @@ async def revoke_session(token: str, username: str) -> None:
         await to_thread(_revoke_session_sync, session_id, username)
 
 
-async def get_current_user(token: str = Depends(OAuth2_scheme)) -> User:
-    """Resolve the bearer token only while its durable server-side session is active."""
+async def get_current_username(token: str = Depends(OAuth2_scheme)) -> str:
+    """Validate the bearer token and durable session without loading account metadata."""
     username = verify_token(token)
     session_id = get_session_id(token)
     if username is None or session_id is None:
         raise HTTPException(status_code=401, detail="Invalid token")
     if not await to_thread(_session_is_active_sync, session_id, username):
         raise HTTPException(status_code=401, detail="Session has ended. Please sign in again.")
+    return username
+
+
+async def get_current_user(token: str = Depends(OAuth2_scheme)) -> User:
+    """Resolve an authenticated account from the local Redis/SQLite cache only."""
+    username = await get_current_username(token)
     user: User | None = await User.get(username)
     if user is None:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(
+            status_code=503,
+            detail="Account cache is unavailable. Refresh the directory cache or sign in again.",
+        )
     return user

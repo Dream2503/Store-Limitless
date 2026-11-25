@@ -86,6 +86,24 @@ changes that touch that file.
 - Android 14+ uses a User-Initiated Data Transfer Job while earlier versions
   use a foreground `dataSync` service for transfers.
 
+## YouTube importing
+
+Android YouTube imports use the bundled `yt-dlp` runtime without installing the
+desktop FFmpeg/FFprobe command-line tools. The downloader first prefers a
+progressive file which already contains both audio and video. When the source
+exposes only adaptive streams, it downloads an AVC video-only MP4 and an AAC
+audio-only M4A independently, then calls
+`com.storelimitless.mobile.YouTubeMediaMuxer` through Chaquopy.
+
+The Kotlin helper uses Android `MediaExtractor` to read encoded samples and
+`MediaMuxer` to interleave them into a single MP4. It does not decode or
+re-encode the tracks, and it does not use the Media3 FFmpeg audio-decoder
+extension as a command-line tool. This fallback requires both compatible AVC
+and AAC source formats. MP4 B-frame muxing is supported by the Android platform
+from API 26, so separate-stream merging is limited to Android 8.0 and newer;
+the existing single-file path remains available on older devices when the
+source provides a suitable progressive format.
+
 ## Native Android video playback
 
 Android keeps the **same React video player interface** used by the website.

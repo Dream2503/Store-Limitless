@@ -1449,22 +1449,26 @@ Store-Limitless-api/src/storelimitless/bin/
 ```
 
 These SDK copies are generated artifacts, not the versioned root-level release files. The script never copies the `CLOUD` executable into the SDK
-`bin` directory. Before copying, it removes stale `StoreLimitlessServer*` files in the selected platform's `bin` directory. An OS that was not
-selected is not rebuilt.
+`bin` directory. Each build updates only the matching versioned `LOCAL` filename; older SDK binaries are retained. An OS that was not selected is
+not rebuilt.
 
 ### Build caches and release outputs
 
-The unified builder deliberately retains reusable toolchains and caches between runs. The desktop worker preserves its Linux virtual environment,
-Wine prefix, Windows Python installation, per-OS/per-HOST PyInstaller work directories, and isolated HOST source overlays under `build/host-configs/`. The unified builder prepares root frontend dependencies once per `package.json`/lockfile fingerprint. Desktop Vite output remains in `frontend/dist/`; Vercel writes to `build/vercel-frontend-dist/`; Android uses a separate cached source/dependency workspace under `.android-build/frontend/` and Gradle outputs under `.android-build/gradle/`. Vercel's pulled environment files stay under `build/vercel-env/`; Android source and the local-only `core/utils/env.py` are excluded from Vercel source archives. The Vercel worker caches a supported Node.js runtime under
-`build/node-runtime-vercel/` when the system Node.js version is too old or unavailable. The Android worker reuses its Gradle and Android SDK
-installations, Chaquopy build interpreter, and package/download caches.
+The unified builder preserves reusable toolchains and build outputs between runs. The desktop worker retains its Linux virtual environment and pip
+cache, Wine prefix, Windows Python installation and pip cache, per-OS/per-HOST PyInstaller work/dist directories, fingerprinted HOST overlays,
+and generated release/SDK binaries. The desktop frontend dependencies and `frontend/dist/` are reused when source fingerprints match. Vercel
+retains its Node.js runtime and local Vite output under `build/vercel-frontend-dist/`, keyed by frontend sources and the pulled production
+environment. Android uses a separate source/dependency workspace under `.android-build/frontend/`; its `node_modules` and `dist` are retained,
+and Gradle outputs/cache remain under `.android-build/gradle/`. The Android worker also reuses Gradle, Android SDK, Chaquopy's build interpreter,
+and package/download caches. Vercel's pulled environment files stay under `build/vercel-env/`; Android source and the local-only
+`core/utils/env.py` are excluded from Vercel source archives.
 
-The desktop worker recreates the selected platform's release directory before building, then writes the four versioned LOCAL/CLOUD executables.
-The Android worker writes `releases/android/StoreLimitless.apk`. Gradle keeps its daemon and incremental build cache between runs; set `ANDROID_CLEAN_BUILD=1` to request an explicit clean Android build. The unified builder retains `build.log` and `build-desktop.log` for diagnostics.
-
-For a full (`all` or `backend`) release update, the unified builder removes unexpected old GitHub release assets and publishes exactly the four
-desktop executables plus `StoreLimitless.apk`. Frontend-only mode does not delete or replace any Linux/Windows release asset; it overwrites only
-`StoreLimitless.apk`.
+Normal builds do not run `gradle clean`, remove release directories, clear PyInstaller work/dist directories, delete SDK binary versions, or prune
+unrelated GitHub release assets. Tool archives are downloaded only when the cached archive is absent, and extracted toolchains are layered over
+existing directories. Python/npm dependencies are updated in place when their requirements or lockfile fingerprints change. Frontend and Android
+outputs are rebuilt only when their tracked inputs change. The desktop builder replaces only the selected versioned executable after it has been
+generated and validated; the Android builder replaces the APK only after Gradle output validation. The unified builder retains `build.log` and
+`build-desktop.log` for diagnostics.
 
 ### Frontend runtime by build mode
 

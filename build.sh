@@ -135,6 +135,7 @@ export GITHUB_REPO
 
 frontend_node_supported() {
     command -v node >/dev/null 2>&1 || return 1
+    command -v npm >/dev/null 2>&1 || return 1
     node --version 2>/dev/null | python3 -c '
 import sys
 try:

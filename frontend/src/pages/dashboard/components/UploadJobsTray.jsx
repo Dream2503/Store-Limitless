@@ -1273,6 +1273,7 @@ export default function UploadJobsTray({
     const location = useLocation();
     const [maximized, setMaximized] = useState(false);
     const [minimized, setMinimized] = useState(false);
+    const trayMaximized = fullscreen || maximized;
     const trayRef = useRef(null);
     const trayDragRef = useRef(null);
     const [dockPosition, setDockPosition] = useState(readSavedTrayDock);
@@ -1407,6 +1408,8 @@ export default function UploadJobsTray({
     }
 
     useEffect(() => {
+        if (fullscreen || maximized) return;
+
         const clampSavedPosition = () => {
             const tray = trayRef.current;
             const current = dockPositionRef.current;
@@ -1428,7 +1431,7 @@ export default function UploadJobsTray({
         window.addEventListener("resize", clampSavedPosition);
         clampSavedPosition();
         return () => window.removeEventListener("resize", clampSavedPosition);
-    }, []);
+    }, [fullscreen, maximized, uploadJobs.length, selectionJob]);
 
     function openSelection(job) {
         if (!job || !Array.isArray(job.torrentFiles) || job.torrentFiles.length !== 1) return;
@@ -1514,8 +1517,6 @@ export default function UploadJobsTray({
     const displayJobs = uploadJobs.slice().reverse().flatMap((job) => expandBrowserFileQueue(job));
     const activeCount = displayJobs.filter((job) => ["queued", "uploading", "paused"].includes(job.status)).length;
     const totalCount = displayJobs.length;
-    const trayMaximized = fullscreen || maximized;
-
     const trayDockStyle = !fullscreen && !trayMaximized && dockPosition
         ? (() => {
             const rect = trayRef.current?.getBoundingClientRect();

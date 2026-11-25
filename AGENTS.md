@@ -253,7 +253,7 @@ The root `build.sh` is not a harmless compile shortcut:
 | `./build.sh backend` | Builds the four desktop executables, builds Android, and publishes release assets without deploying Vercel |
 | `./build.sh android` | Builds Android and replaces only the APK release asset |
 
-Normal invocations preserve reusable build files and caches: do not add `gradle clean`, remove release directories, clear PyInstaller work/dist directories, delete SDK binary versions, or prune unrelated GitHub release attachments. Tool archives are reused when already cached; dependency managers update existing environments in place. Frontend and Android outputs use input fingerprints or Gradle's up-to-date checks to skip unchanged work. Do not add destructive cleanup of build/cache paths unless the user explicitly requests a clean rebuild.
+Normal invocations preserve reusable build files and caches: do not add `gradle clean`, remove release directories, clear PyInstaller work/dist directories, delete SDK binary versions, or prune unrelated GitHub release attachments. Desktop executables are reused when source, frontend (for LOCAL), toolchain, and installed-package fingerprints match. Tool archives are reused when already cached; dependency managers update existing environments in place. Frontend and Android outputs use input fingerprints or Gradle's up-to-date checks to skip unchanged work. Do not add destructive cleanup of build/cache paths unless the user explicitly requests a clean rebuild.
 
 These modes can access external services, install missing tools, deploy, update named GitHub release assets, or publish credential-bearing APKs. Run only the mode explicitly required by the user. Prefer isolated lint/syntax/unit checks for ordinary code changes.
 

@@ -1048,7 +1048,7 @@ supplied frontend and server modules.
 | `GET /auth/tree`                             | Read the authenticated user's cached active/trashed directories and file metadata, plus storage usage, in one response. Remote `links` are omitted. |
 | `GET /auth/tree?refresh=true`                 | Explicitly reload the account and rebuild its directory/file metadata cache from PostgreSQL before returning the same tree payload. |
 
-Access tokens use HS256 and have a 24-hour lifetime in the current code. The login endpoint currently accepts credentials in query parameters;
+Access tokens use HS256 and have a 24-hour lifetime in the current code. Login credentials are submitted in the JSON request body;
 see [Security notes](#security-notes).
 
 ### Directory and file management

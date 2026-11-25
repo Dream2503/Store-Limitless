@@ -1376,10 +1376,10 @@ The `android` mode runs only the Android builder. It skips desktop builds and bo
 The release version defaults to `0.1.0`; the GitHub tag defaults to `v$VERSION`. Override them with environment variables when needed:
 
 ```bash
-VERSION=0.2.0 GITHUB_RELEASE_TAG=v0.2.0 ./build.sh
+VERSION=0.2.0 GITHUB_RELEASE_TAG=v0.2.0 BUILD_JOBS=2 ./build.sh
 ```
 
-The script requires GitHub CLI authentication with permission to update `Dream2503/Store-Limitless` releases (`gh auth login`). Modes that deploy the Vercel frontend also require Vercel CLI authentication; the worker starts the login flow when needed. The Vercel projects remain independently linked: `store-limitless-frontend` for the frontend and `store-limitless` for the API proxy. Backend mode does not deploy either Vercel project.
+The desktop worker limit defaults to `BUILD_JOBS=2`; use `BUILD_JOBS=1` to build serially or `BUILD_JOBS=4` only when sufficient memory is available. The script requires GitHub CLI authentication with permission to update `Dream2503/Store-Limitless` releases (`gh auth login`). Modes that deploy the Vercel frontend also require Vercel CLI authentication; the worker starts the login flow when needed. The Vercel projects remain independently linked: `store-limitless-frontend` for the frontend and `store-limitless` for the API proxy. Backend mode does not deploy either Vercel project.
 
 The Android APK and PyInstaller desktop executables are published as GitHub release assets by the unified build script.
 
@@ -1409,20 +1409,17 @@ Android still requires user approval in its package installer; the app cannot si
 
 Every build made through `./build.sh` receives an increasing Android `versionCode`. You can optionally set `ANDROID_VERSION_NAME` to change the displayed version name. Keep the Android signing key stable between builds. The current release configuration uses the build machine's standard debug keystore, so future APKs must be built with that same keystore; do not delete `~/.android/debug.keystore` or move release builds to another machine without first configuring a permanent signing key.
 
-### How HOST is set for each build
+### HOST configuration and concurrent desktop builds
 
-The script expects `core/config.py` to contain the following setting:
+The source `core/config.py` keeps its normal default:
 
 ```python
 HOST: Literal["LOCAL", "CLOUD"] = "LOCAL"
 ```
 
-Before each PyInstaller run, it updates this assignment to the variant being built. It builds `LOCAL`, then `CLOUD`, for each selected operating
-system. A backup of `core/config.py` is restored when the script exits, including on a failed build, so the working source configuration is not left
-set to `CLOUD` by the packaging process.
+The desktop builder never edits this tracked source file. Before packaging, it creates a separate copy of the `core/` package for each OS/HOST combination under `build/host-configs/`, with the required HOST literal written into that copy. The PyInstaller spec places the selected overlay first in its import search path. This keeps Linux LOCAL, Linux CLOUD, Windows LOCAL, and Windows CLOUD isolated, so they can be packaged concurrently without racing over `core/config.py`.
 
-The frontend is built once before packaging, but **it is bundled only into `LOCAL` executables**. The PyInstaller spec reads the
-`INCLUDE_FRONTEND` environment variable:
+The frontend is built once before packaging, but **it is bundled only into `LOCAL` executables**. The PyInstaller spec reads the `INCLUDE_FRONTEND` environment variable:
 
 ```bash
 # LOCAL executable: include frontend assets
@@ -1432,12 +1429,11 @@ INCLUDE_FRONTEND=1 python -m PyInstaller storelimitless-backend.spec
 INCLUDE_FRONTEND=0 python -m PyInstaller storelimitless-backend.spec
 ```
 
-`build.sh` sets this variable automatically for every Linux and Windows build. `storelimitless-backend.spec` defaults to including the frontend when
-`INCLUDE_FRONTEND` is unset, preserving the expected behavior for direct/manual builds. This is separate from `HOST`: `HOST` determines startup
-behavior, while `INCLUDE_FRONTEND` determines which static frontend files PyInstaller packages.
+`build.sh` sets this variable automatically for every Linux and Windows build. `storelimitless-backend.spec` defaults to including the frontend when `INCLUDE_FRONTEND` is unset, preserving the expected behavior for direct/manual builds. This is separate from `HOST`: `HOST` determines startup behavior, while `INCLUDE_FRONTEND` determines which static frontend files PyInstaller packages.
 
-`LOCAL` serves the bundled frontend in a frozen executable. `CLOUD` uses the Vercel-hosted website and only tunnels the API. Neither variant creates
-a public FTP tunnel.
+The four desktop variants are built concurrently with a default limit of two PyInstaller workers. Set `BUILD_JOBS=1` for serial packaging, `BUILD_JOBS=2` for the recommended default, or `BUILD_JOBS=4` when the build machine has enough available memory. The Linux and Windows toolchains and dependencies are prepared once before the worker pool starts; each variant has its own PyInstaller work and distribution directories.
+
+`LOCAL` serves the bundled frontend in a frozen executable. `CLOUD` uses the Vercel-hosted website and only tunnels the API. Neither variant creates a public FTP tunnel.
 
 ### SDK binary copies
 

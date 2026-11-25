@@ -1363,11 +1363,11 @@ Run **only `./build.sh`** for release builds. It coordinates the desktop PyInsta
 | `./build.sh backend` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | None (Vercel projects unchanged) | Always | Replaces all five assets |
 | `./build.sh android` | None | None | Android only | Replaces only `StoreLimitless.apk`; preserves every other release asset |
 
-The no-argument mode performs the full desktop build, deploys the Vercel frontend, builds Android, then uploads the four desktop executables and `StoreLimitless.apk` to the GitHub release.
+The no-argument mode starts all four desktop PyInstaller variants, the Vercel frontend deployment, and the Android APK build concurrently, then validates the outputs and uploads the four desktop executables plus `StoreLimitless.apk`.
 
-The `frontend` mode is intentionally narrow. It deploys the frontend and rebuilds Android, then uses GitHub CLI's clobber behavior for the exact `StoreLimitless.apk` filename. It does not run the desktop builder, remove desktop output files, or upload the four desktop assets. It first verifies that the existing GitHub release already has all four Linux/Windows assets, so a partial release cannot be mistaken for a complete one.
+The `frontend` mode is intentionally narrow. It deploys the frontend and builds Android concurrently, then uses GitHub CLI's clobber behavior for the exact `StoreLimitless.apk` filename. It does not run the desktop builder, remove desktop output files, or upload the four desktop assets. It first verifies that the existing GitHub release already has all four Linux/Windows assets, so a partial release cannot be mistaken for a complete one.
 
-The `backend` mode builds all four desktop executables, leaves both Vercel projects unchanged, builds Android, and replaces the five named release assets.
+The `backend` mode builds all four desktop executables concurrently with the Android APK, leaves both Vercel projects unchanged, and replaces the five named release assets.
 
 The `android` mode runs only the Android builder. It skips desktop builds and both Vercel deployments, then replaces only `StoreLimitless.apk` on the GitHub release. It does not prune, delete, or re-upload any other release asset.
 
@@ -1376,14 +1376,14 @@ The `android` mode runs only the Android builder. It skips desktop builds and bo
 The release version defaults to `0.1.0`; the GitHub tag defaults to `v$VERSION`. Override them with environment variables when needed:
 
 ```bash
-VERSION=0.2.0 GITHUB_RELEASE_TAG=v0.2.0 BUILD_JOBS=2 ./build.sh
+VERSION=0.2.0 GITHUB_RELEASE_TAG=v0.2.0 BUILD_JOBS=4 ./build.sh
 ```
 
-The desktop worker limit defaults to `BUILD_JOBS=2`; use `BUILD_JOBS=1` to build serially or `BUILD_JOBS=4` only when sufficient memory is available. The script requires GitHub CLI authentication with permission to update `Dream2503/Store-Limitless` releases (`gh auth login`). Modes that deploy the Vercel frontend also require Vercel CLI authentication; the worker starts the login flow when needed. The Vercel projects remain independently linked: `store-limitless-frontend` for the frontend and `store-limitless` for the API proxy. Backend mode does not deploy either Vercel project.
+The desktop worker limit defaults to `BUILD_JOBS=4`, launching all four Linux/Windows LOCAL/CLOUD PyInstaller variants simultaneously. Set `BUILD_JOBS=1`, `2`, or `3` only when you deliberately want fewer desktop workers. The script requires GitHub CLI authentication with permission to update `Dream2503/Store-Limitless` releases (`gh auth login`). Modes that deploy the Vercel frontend also require Vercel CLI authentication; the worker starts the login flow when needed. The Vercel projects remain independently linked: `store-limitless-frontend` for the frontend and `store-limitless` for the API proxy. Backend mode does not deploy either Vercel project.
 
 The Android APK and PyInstaller desktop executables are published as GitHub release assets by the unified build script.
 
-Desktop builds automatically install/check the required Linux build packages and use Wine plus Windows Python to generate Windows executables. Android builds install/check JDK 17, Node.js, Gradle 8.13, Android SDK packages, and Chaquopy's Python 3.12 build interpreter. System package installation may require sudo privileges.
+Desktop builds automatically install/check the required Linux build packages and use Wine plus Windows Python to generate Windows executables. Android builds install/check JDK 17, Node.js, Gradle 8.13, Android SDK packages, and Chaquopy's Python 3.12 build interpreter. System package installation may require sudo privileges. Root frontend dependencies are prepared before parallel workers start, so desktop and Vercel share a read-only installed dependency tree instead of racing npm installs; Android builds from its own copied frontend workspace.
 
 ### Release asset names
 
@@ -1431,7 +1431,7 @@ INCLUDE_FRONTEND=0 python -m PyInstaller storelimitless-backend.spec
 
 `build.sh` sets this variable automatically for every Linux and Windows build. `storelimitless-backend.spec` defaults to including the frontend when `INCLUDE_FRONTEND` is unset, preserving the expected behavior for direct/manual builds. This is separate from `HOST`: `HOST` determines startup behavior, while `INCLUDE_FRONTEND` determines which static frontend files PyInstaller packages.
 
-The four desktop variants are built concurrently with a default limit of two PyInstaller workers. Set `BUILD_JOBS=1` for serial packaging, `BUILD_JOBS=2` for the recommended default, or `BUILD_JOBS=4` when the build machine has enough available memory. The Linux and Windows toolchains and dependencies are prepared once before the worker pool starts; each variant has its own PyInstaller work and distribution directories.
+All four desktop variants are built concurrently by default (`BUILD_JOBS=4`). Set `BUILD_JOBS=1`, `2`, or `3` only to reduce the worker count. The Linux and Windows toolchains and dependencies are prepared once before the worker pool starts; each variant has its own PyInstaller work and distribution directories. In full mode, the four workers run alongside the Vercel deployment and Android APK build.
 
 `LOCAL` serves the bundled frontend in a frozen executable. `CLOUD` uses the Vercel-hosted website and only tunnels the API. Neither variant creates a public FTP tunnel.
 
@@ -1455,12 +1455,12 @@ selected is not rebuilt.
 ### Build caches and release outputs
 
 The unified builder deliberately retains reusable toolchains and caches between runs. The desktop worker preserves its Linux virtual environment,
-Wine prefix, Windows Python installation, per-OS/per-HOST PyInstaller work directories, and isolated HOST source overlays under `build/host-configs/`. The Vercel worker caches a supported Node.js runtime under
+Wine prefix, Windows Python installation, per-OS/per-HOST PyInstaller work directories, and isolated HOST source overlays under `build/host-configs/`. The unified builder prepares root frontend dependencies once per `package.json`/lockfile fingerprint. Desktop Vite output remains in `frontend/dist/`; Vercel writes to `build/vercel-frontend-dist/`; Android uses a separate cached source/dependency workspace under `.android-build/frontend/` and Gradle outputs under `.android-build/gradle/`. The Vercel worker caches a supported Node.js runtime under
 `build/node-runtime-vercel/` when the system Node.js version is too old or unavailable. The Android worker reuses its Gradle and Android SDK
 installations, Chaquopy build interpreter, and package/download caches.
 
 The desktop worker recreates the selected platform's release directory before building, then writes the four versioned LOCAL/CLOUD executables.
-The Android worker writes `releases/android/StoreLimitless.apk`. The unified builder retains `build.log` and `build-desktop.log` for diagnostics.
+The Android worker writes `releases/android/StoreLimitless.apk`. Gradle keeps its daemon and incremental build cache between runs; set `ANDROID_CLEAN_BUILD=1` to request an explicit clean Android build. The unified builder retains `build.log` and `build-desktop.log` for diagnostics.
 
 For a full (`all` or `backend`) release update, the unified builder removes unexpected old GitHub release assets and publishes exactly the four
 desktop executables plus `StoreLimitless.apk`. Frontend-only mode does not delete or replace any Linux/Windows release asset; it overwrites only

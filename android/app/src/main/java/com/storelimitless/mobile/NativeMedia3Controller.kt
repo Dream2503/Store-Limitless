@@ -459,6 +459,7 @@ internal class NativeMedia3Controller(
             setApplyEmbeddedStyles(true)
             setApplyEmbeddedFontSizes(true)
             setUserDefaultTextSize()
+            setBottomPaddingFraction(SUBTITLE_BOTTOM_PADDING_FRACTION)
             isClickable = false
             isFocusable = false
             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -724,6 +725,8 @@ internal class NativeMedia3Controller(
         private const val EVENT_TRACKS = "storelimitless:native-video-tracks"
         private const val EVENT_CAPTIONS = "storelimitless:native-video-captions"
         private const val EVENT_ERROR = "storelimitless:native-video-error"
+        // Match the browser WebVTT and React caption overlays: 10% from video bottom.
+        private const val SUBTITLE_BOTTOM_PADDING_FRACTION = 0.10f
         private const val STATE_INTERVAL_MS = 250L
     }
 }

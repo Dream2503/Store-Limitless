@@ -206,16 +206,19 @@ else
     NODE_ARCHIVE="$DOWNLOAD_CACHE/$NODE_ARCHIVE_NAME"
     NODE_PREFIX="$LOCAL_OPT/node-v${NODE_VERSION}-linux-${NODE_ARCH}"
     if [[ ! -x "$NODE_PREFIX/bin/node" || ! -x "$NODE_PREFIX/bin/npm" ]]; then
-        log "Downloading Node.js v${NODE_VERSION} for ${NODE_ARCH}"
-        curl -fL --retry 3 --retry-delay 2 "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_ARCHIVE_NAME}" -o "$NODE_ARCHIVE"
+        if [[ ! -s "$NODE_ARCHIVE" ]]; then
+            log "Downloading Node.js v${NODE_VERSION} for ${NODE_ARCH}"
+            curl -fL --retry 3 --retry-delay 2 "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_ARCHIVE_NAME}" -o "$NODE_ARCHIVE"
+        else
+            log "Reusing cached Node.js archive: $NODE_ARCHIVE"
+        fi
         NODE_SHA256="$(curl -fsSL --retry 3 "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" | awk -v filename="$NODE_ARCHIVE_NAME" '$2 == filename {print $1; exit}')"
         [[ "$NODE_SHA256" =~ ^[a-fA-F0-9]{64}$ ]] || die "Could not obtain the official Node.js SHA-256 checksum."
         printf '%s  %s\n' "$NODE_SHA256" "$NODE_ARCHIVE" | sha256sum -c - || die "Node.js archive checksum verification failed."
-        TEMP_NODE_DIR="$(mktemp -d "$LOCAL_OPT/.node-extract.XXXXXX")"
-        tar -xJf "$NODE_ARCHIVE" -C "$TEMP_NODE_DIR"
-        rm -rf -- "$NODE_PREFIX"
-        mv "$TEMP_NODE_DIR/node-v${NODE_VERSION}-linux-${NODE_ARCH}" "$NODE_PREFIX"
-        rm -rf -- "$TEMP_NODE_DIR"
+        # The archive contains its versioned prefix. Extract into place without
+        # deleting an existing partial or cached runtime directory.
+        mkdir -p "$LOCAL_OPT"
+        tar -xJf "$NODE_ARCHIVE" -C "$LOCAL_OPT"
     fi
     export PATH="$NODE_PREFIX/bin:$PATH"
     node_version_supported || die "Downloaded Node.js/npm did not pass the version check."
@@ -233,14 +236,17 @@ if [[ -z "$GRADLE_BIN" ]]; then
     GRADLE_BIN="$GRADLE_PREFIX/bin/gradle"
     if [[ ! -x "$GRADLE_BIN" ]]; then
         GRADLE_ARCHIVE="$DOWNLOAD_CACHE/gradle-${GRADLE_VERSION}-bin.zip"
-        log "Downloading Gradle ${GRADLE_VERSION}"
-        curl -fL --retry 3 --retry-delay 2 "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o "$GRADLE_ARCHIVE"
+        if [[ ! -s "$GRADLE_ARCHIVE" ]]; then
+            log "Downloading Gradle ${GRADLE_VERSION}"
+            curl -fL --retry 3 --retry-delay 2 "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o "$GRADLE_ARCHIVE"
+        else
+            log "Reusing cached Gradle archive: $GRADLE_ARCHIVE"
+        fi
         printf '%s  %s\n' "$GRADLE_SHA256" "$GRADLE_ARCHIVE" | sha256sum -c - || die "Gradle archive checksum verification failed."
-        TEMP_GRADLE_DIR="$(mktemp -d "$LOCAL_OPT/.gradle-extract.XXXXXX")"
-        unzip -q "$GRADLE_ARCHIVE" -d "$TEMP_GRADLE_DIR"
-        rm -rf -- "$GRADLE_PREFIX"
-        mv "$TEMP_GRADLE_DIR/gradle-${GRADLE_VERSION}" "$GRADLE_PREFIX"
-        rm -rf -- "$TEMP_GRADLE_DIR"
+        # Gradle archives already contain their versioned installation folder.
+        # Unzip over an existing partial folder rather than deleting it.
+        mkdir -p "$LOCAL_OPT"
+        unzip -q -o "$GRADLE_ARCHIVE" -d "$LOCAL_OPT"
     fi
 fi
 [[ -x "$GRADLE_BIN" ]] || die "Gradle ${GRADLE_VERSION} could not be installed."
@@ -266,15 +272,20 @@ if [[ -z "$SDKMANAGER" ]] && command -v sdkmanager >/dev/null 2>&1; then SDKMANA
 if [[ -z "$SDKMANAGER" ]]; then
     CMDLINE_ARCHIVE="$DOWNLOAD_CACHE/commandlinetools-linux-${ANDROID_CMDLINE_REVISION}_latest.zip"
     CMDLINE_URL="https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_REVISION}_latest.zip"
-    log "Downloading Android SDK command-line tools"
-    curl -fL --retry 3 --retry-delay 2 "$CMDLINE_URL" -o "$CMDLINE_ARCHIVE"
-    printf '%s  %s\n' "$ANDROID_CMDLINE_SHA256" "$CMDLINE_ARCHIVE" | sha256sum -c - || die "Android command-line tools checksum verification failed."
+    if [[ ! -s "$CMDLINE_ARCHIVE" ]]; then
+        log "Downloading Android SDK command-line tools"
+        curl -fL --retry 3 --retry-delay 2 "$CMDLINE_URL" -o "$CMDLINE_ARCHIVE"
+    else
+        log "Reusing cached Android command-line tools archive: $CMDLINE_ARCHIVE"
+    fi
+    printf '%s  %s\n' "$ANDROID_CMDLINE_SHA256" "$CMDLINE_ARCHIVE" | sha256sum -c - || die "Android command-line tools archive checksum verification failed."
     TEMP_SDK_DIR="$(mktemp -d "$LOCAL_OPT/.android-tools.XXXXXX")"
     unzip -q "$CMDLINE_ARCHIVE" -d "$TEMP_SDK_DIR"
     [[ -x "$TEMP_SDK_DIR/cmdline-tools/bin/sdkmanager" ]] || die "Android tools archive has an unexpected layout."
-    mkdir -p "$SDK_ROOT/cmdline-tools"
-    rm -rf -- "$SDK_ROOT/cmdline-tools/latest"
-    mv "$TEMP_SDK_DIR/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+    # Keep the existing SDK command-line-tools directory and layer the
+    # verified archive over it. Existing SDK files are never purged.
+    mkdir -p "$SDK_ROOT/cmdline-tools/latest"
+    cp -a "$TEMP_SDK_DIR/cmdline-tools/." "$SDK_ROOT/cmdline-tools/latest/"
     rm -rf -- "$TEMP_SDK_DIR"
     SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
 fi
@@ -318,15 +329,9 @@ PY
 log "Building StoreLimitless Android release"
 cd "$ROOT"
 
-# Remove outputs created by older versions of this script. The active Gradle
-# build directory is now ROOT/build, so these legacy locations are obsolete.
-for legacy_build_dir in "$ROOT/android/build" "$ROOT/android/app/build"; do
-    if [[ -d "$legacy_build_dir" ]]; then
-        log "Removing obsolete Android build directory: $legacy_build_dir"
-        rm -rf -- "$legacy_build_dir"
-    fi
-done
-
+# Retain outputs from older build layouts. The active Gradle output now lives
+# under .android-build/gradle; legacy directories may contain useful caches or
+# user build files, so the release builder leaves them untouched.
 "$PYTHON_BIN" android/build_android.py
 
 APK="$ROOT/releases/android/StoreLimitless.apk"

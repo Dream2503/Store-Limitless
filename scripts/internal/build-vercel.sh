@@ -286,7 +286,8 @@ for release in json.load(sys.stdin):
     printf '%s  %s\n' "$expected_sha" "$archive_path" | sha256sum -c - \
         || fail "Node.js archive checksum validation failed."
 
-    rm -rf -- "$node_dir"
+    # Preserve the existing cached runtime directory; overlay the verified
+    # versioned archive rather than purging the toolchain folder.
     mkdir -p "$node_dir"
     tar -xJf "$archive_path" -C "$node_dir" --strip-components=1
     export PATH="$node_dir/bin:$PATH"
@@ -566,14 +567,33 @@ fi
 if [[ "$DEPLOY_MODE" != "backend" ]]; then
     remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
     if [[ "${STORELIMITLESS_FRONTEND_DEPS_READY:-0}" != "1" ]]; then
-        log "Installing locked frontend dependencies"
-        (cd "$FRONTEND_DIR" && npm ci --prefer-offline --no-audit --no-fund)
+        log "Updating frontend dependencies in place; preserving node_modules"
+        (cd "$FRONTEND_DIR" && npm install --prefer-offline --no-audit --no-fund)
     else
         log "Reusing the frontend dependencies prepared by ./build.sh"
     fi
     pull_production_environment "$FRONTEND_DIR" "$FRONTEND_ENV_FILE" "frontend"
-    log "Building the Vite frontend locally"
-    (cd "$FRONTEND_DIR" && VITE_API_URL="$BACKEND_API_URL" npm run build -- --outDir "$REPO_ROOT/build/vercel-frontend-dist")
+    VERCEL_FRONTEND_DIST="$REPO_ROOT/build/vercel-frontend-dist"
+    VERCEL_FRONTEND_MARKER="$REPO_ROOT/build/vercel-frontend.sha256"
+    VERCEL_FRONTEND_FINGERPRINT="$(
+        {
+            find "$FRONTEND_DIR/src" "$FRONTEND_DIR/public" -type f -print0 2>/dev/null \
+                | sort -z | xargs -0 -r sha256sum
+            sha256sum "$FRONTEND_DIR/package.json" "$FRONTEND_DIR/package-lock.json" \
+                "$FRONTEND_DIR/index.html" "$FRONTEND_DIR/vite.config.js" "$FRONTEND_ENV_FILE"
+            printf '%s\\n' "$BACKEND_API_URL"
+        } | sha256sum | awk '{print $1}'
+    )"
+    if [[ -f "$VERCEL_FRONTEND_MARKER" \
+        && "$(cat "$VERCEL_FRONTEND_MARKER")" == "$VERCEL_FRONTEND_FINGERPRINT" \
+        && -s "$VERCEL_FRONTEND_DIST/index.html" ]]; then
+        log "Reusing unchanged cached Vercel frontend output"
+    else
+        log "Building the Vite frontend because its source or production environment changed"
+        (cd "$FRONTEND_DIR" && VITE_API_URL="$BACKEND_API_URL" npm run build -- --outDir "$VERCEL_FRONTEND_DIST")
+        [[ -s "$VERCEL_FRONTEND_DIST/index.html" ]] || fail "The Vercel frontend build did not produce index.html."
+        printf '%s\\n' "$VERCEL_FRONTEND_FINGERPRINT" > "$VERCEL_FRONTEND_MARKER"
+    fi
 fi
 if [[ "$DEPLOY_MODE" != "frontend" ]]; then
     pull_production_environment "$BACKEND_DIR" "$BACKEND_ENV_FILE" "API proxy"

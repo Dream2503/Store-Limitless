@@ -1079,37 +1079,75 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
                 previous_bytes = max(0, int(item.get(f"_{phase}_sample_bytes") or 0))
                 previous_speed = max(0.0, float(item.get(f"{phase}_speed") or 0))
                 last_moved_at = float(item.get(f"_{phase}_last_moved_at") or sample_at)
+                sample_at_next = previous_at
+                sample_bytes_next = previous_bytes
 
                 if counter < previous_bytes:
                     speed = 0.0
                     last_moved_at = sample_at
-                elif elapsed > 0 and counter > previous_bytes:
-                    measured_speed = (counter - previous_bytes) / elapsed
-                    speed = measured_speed if previous_speed <= 0 else previous_speed * 0.7 + measured_speed * 0.3
+                    sample_at_next = sample_at
+                    sample_bytes_next = counter
+                elif counter > previous_bytes:
                     last_moved_at = sample_at
+                    if elapsed >= 0.5:
+                        measured_speed = (counter - previous_bytes) / elapsed
+                        speed = measured_speed if previous_speed <= 0 else previous_speed * 0.4 + measured_speed * 0.6
+                        sample_at_next = sample_at
+                        sample_bytes_next = counter
+                    else:
+                        speed = previous_speed
                 else:
-                    speed = 0.0 if sample_at - last_moved_at >= 4 else previous_speed
+                    speed = 0.0 if sample_at - last_moved_at >= 3 else previous_speed
+
+                phase_active = (
+                    status == "downloading" if phase == "download" else status == "uploading"
+                )
+                if phase_total > 0 and counter >= phase_total or not phase_active:
+                    speed = 0.0
 
                 item[f"{phase}_speed"] = speed
                 item[f"{phase}_eta"] = (
                     max(0.0, (phase_total - counter) / speed)
                     if phase_total > counter and speed > 0 else None
                 )
-                item[f"_{phase}_sample_at"] = sample_at
-                item[f"_{phase}_sample_bytes"] = counter
+                item[f"_{phase}_sample_at"] = sample_at_next
+                item[f"_{phase}_sample_bytes"] = sample_bytes_next
                 item[f"_{phase}_last_moved_at"] = last_moved_at
 
             download_bytes += min(size, downloaded) if size > 0 else downloaded
             upload_bytes += min(size, uploaded) if size > 0 else uploaded
             known_download_total += max(0, int(item.get("download_total") or 0))
 
+        aggregate_download_speed = sum(
+            max(0.0, float(item.get("download_speed") or 0))
+            for item in items
+        )
+        aggregate_upload_speed = sum(
+            max(0.0, float(item.get("upload_speed") or 0))
+            for item in items
+        )
+
         progress.name = root_name or progress.name
         progress.ingestion_type = "google_drive_folder"
         progress.download_active = any(item.get("status") == "downloading" for item in items)
         progress.download_transfer = download_bytes
         progress.download_total = known_download_total
+        progress.download_speed = aggregate_download_speed
+        download_remaining = max(0, known_download_total - download_bytes)
+        progress.download_eta = (
+            download_remaining / aggregate_download_speed
+            if download_remaining > 0 and aggregate_download_speed > 0
+            else None
+        )
         progress.transfer = upload_bytes
         progress.total = known_upload_total
+        progress.upload_speed = aggregate_upload_speed
+        upload_remaining = max(0, known_upload_total - upload_bytes)
+        progress.upload_eta = (
+            upload_remaining / aggregate_upload_speed
+            if upload_remaining > 0 and aggregate_upload_speed > 0
+            else None
+        )
         progress.torrent_items = [
             {key: value for key, value in item.items() if not key.startswith("_")}
             for item in items

@@ -519,12 +519,12 @@ async def public_stream_metrics(token: str, request: Request) -> JSONResponse:
         f"first_frame_ms={first_frame_ms} "
         f"android_bytes_before_first_frame={android_bytes} "
         f"android_requests_before_first_frame={android_requests} "
-        f"backend_remote_bytes_before_first_frame={backend.get('remote_bytes', 0)} "
-        f"backend_remote_unique_bytes_before_first_frame={backend.get('remote_unique_bytes', 0)} "
-        f"backend_cdn_requests_before_first_frame={backend.get('cdn_requests', 0)} "
+        f"backend_remote_bytes_at_report={backend.get('remote_bytes', 0)} "
+        f"backend_remote_unique_bytes_at_report={backend.get('remote_unique_bytes', 0)} "
+        f"backend_cdn_requests_at_report={backend.get('cdn_requests', 0)} "
         f"backend_cache_hits={backend.get('cache_hits', 0)} "
         f"backend_cache_misses={backend.get('cache_misses', 0)} "
-        f"backend_delivered_bytes_before_first_frame={backend.get('delivered_bytes', 0)}",
+        f"backend_delivered_bytes_at_report={backend.get('delivered_bytes', 0)}",
     )
     return JSONResponse({"accepted": True})
 

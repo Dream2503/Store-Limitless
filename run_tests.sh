@@ -6,17 +6,22 @@ cd "$ROOT"
 
 usage() {
     cat <<'EOF'
-Usage: ./run_tests.sh [--python-only] [--android] [--coverage] [--integration[=SERVICE]] [--device]
+Usage: ./run_tests.sh [--python-only] [--android] [--coverage] [--integration[=SERVICE] | --offline] [--device]
 
 Default: Python unit tests, Python/shell syntax, React lint/build,
-         and Next.js proxy lint/build. No deployment or release publishing.
---python-only  Run Python tests and source/shell syntax checks only.
+         Next.js proxy lint/build, and all nine live service checks.
+         Requires a disposable configured test backend. No release publishing.
+--python-only  Run Python tests and source/shell syntax checks only, unless
+               live checks are explicitly requested.
+--offline      Run offline regression and build checks only (no live checks).
 --coverage     Generate Python branch coverage reports (requires coverage.py).
---integration  Run all configured live provider/FTP/database checks.
+--integration  Run all nine live provider/FTP/database checks (default).
 --integration=SERVICE  Run one live check (discord, http, http_directory,
                drive, drive_folder, youtube, torrent, ftp, database).
 --device       Run installed Android app launch smoke check via physical ADB.
-               Both live modes require STORELIMITLESS_TEST_CONFIG.
+               Live modes use STORELIMITLESS_TEST_CONFIG, or by default
+               $XDG_CONFIG_HOME/storelimitless/integration.json
+               ($HOME/.config when XDG_CONFIG_HOME is unset).
 --android      Also compile Android debug Kotlin and run Gradle debug unit tests.
                Requires an already configured Android toolchain/workspace.
 Environment: PYTHON (Python executable), GRADLE_BIN (Gradle executable).
@@ -28,12 +33,14 @@ PYTHON_ONLY=0
 ANDROID=0
 COVERAGE=0
 INTEGRATION=""
+OFFLINE=0
 DEVICE=0
 for arg in "$@"; do
     case "$arg" in
         --python-only) PYTHON_ONLY=1 ;;
         --android) ANDROID=1 ;;
         --coverage) COVERAGE=1 ;;
+        --offline) OFFLINE=1 ;;
         --integration) INTEGRATION=all ;;
         --integration=discord|--integration=http|--integration=http_directory|--integration=drive|--integration=drive_folder|--integration=youtube|--integration=torrent|--integration=ftp|--integration=database) INTEGRATION="${arg#*=}" ;;
         --device) DEVICE=1 ;;
@@ -44,6 +51,14 @@ done
 if (( PYTHON_ONLY && ANDROID )); then
     printf '%s\n' '--python-only and --android cannot be combined.' >&2
     exit 2
+fi
+
+if (( OFFLINE )) && { [[ -n "$INTEGRATION" ]] || (( DEVICE )); }; then
+    printf '%s\n' '--offline cannot be combined with --integration or --device.' >&2
+    exit 2
+fi
+if (( ! OFFLINE && ! PYTHON_ONLY )) && [[ -z "$INTEGRATION" ]]; then
+    INTEGRATION=all
 fi
 
 if [[ -n "${PYTHON:-}" ]]; then
@@ -182,6 +197,16 @@ android_check() {
     "$gradle" -p "$ROOT/android" :app:compileDebugKotlin :app:testDebugUnitTest
 }
 
+live_check() {
+    local service="$1"
+    local config="${STORELIMITLESS_TEST_CONFIG:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/storelimitless/integration.json}"
+    if [[ ! -f "$config" || ! -r "$config" ]]; then
+        printf '%s\n' 'Live test configuration missing or unreadable. Set STORELIMITLESS_TEST_CONFIG or create the default private config; see docs/INTEGRATION_TESTS.md. Use --offline for development only.' >&2
+        return 1
+    fi
+    STORELIMITLESS_TEST_CONFIG="$config" "$PY" tests/integration/live_checks.py "$service"
+}
+
 check 'Python 3.12+ runtime' "$PY" -c 'import sys; print(sys.executable, sys.version.split()[0]); sys.exit(sys.version_info < (3, 12))'
 if (( failures )); then
     echo 'Python 3.12+ is required. Activate a compatible virtual environment or set PYTHON to its interpreter.' >&2
@@ -208,16 +233,16 @@ if [[ -n "$INTEGRATION" ]]; then
     if (( failures )); then
         echo 'Live integration not run because earlier checks failed.' >&2
     else
-        check 'Live service integration' "$PY" tests/integration/live_checks.py "$INTEGRATION"
+        check "Live service integration ($INTEGRATION)" live_check "$INTEGRATION"
     fi
 else
-    printf '\nLive service integration not selected (use --integration or --integration=SERVICE).\n'
+    printf '\nLive service integration NOT RUN (offline/development mode).\n'
 fi
 if (( DEVICE )); then
     if (( failures )); then
         echo 'Physical-device check not run because earlier checks failed.' >&2
     else
-        check 'Physical Android launch smoke test' "$PY" tests/integration/live_checks.py device
+        check 'Physical Android launch smoke test' live_check device
     fi
 else
     printf '\nPhysical-device launch check not selected (use --device).\n'
@@ -229,4 +254,10 @@ if (( failures )); then
     printf '%s\n' 'RELEASE GATE FAILED. Do not build or publish release files.' >&2
     exit 1
 fi
-printf '%s\n' 'Selected regression checks passed. This does not certify untested live workflows.'
+if [[ "$INTEGRATION" == all ]]; then
+    printf '%s\n' 'All nine live service checks and selected regression checks passed. Device/media and other untested workflows are not certified.'
+elif [[ -n "$INTEGRATION" ]]; then
+    printf '%s\n' 'Selected service and regression checks passed. Other live services were not tested.'
+else
+    printf '%s\n' 'Offline regression checks passed. Live service release gate NOT RUN.'
+fi

@@ -1,12 +1,12 @@
 # Live integration testing
 
-The ordinary regression gate is offline and does not need provider credentials. The opt-in live checks in `tests/integration/live_checks.py` use the running StoreLimitless API and FTP server rather than mock provider adapters. They do not start, build, deploy or publish the app.
+The default release gate runs all nine live service checks after the offline regression and web-build stages pass. Use `--offline` or `--python-only` for development without provider access. The live checks in `tests/integration/live_checks.py` use the running StoreLimitless API and FTP server rather than mock provider adapters. They do not start, build, deploy or publish the app.
 
 ## Prepare a disposable environment first
 
 1. Run a separate LOCAL StoreLimitless instance on loopback, with a disposable PostgreSQL database, Redis instance and dedicated Discord storage channel/bot configuration. Use the application's existing local-only configuration mechanism. Never point these checks at personal/production data or a shared production Discord channel.
 2. Create two test accounts through the normal registration UI, with usernames starting `sltest_` (for example `sltest_primary` and `sltest_other`). Use unique test-only passwords. The second account is required for the database ownership test. Use accounts that have no unrelated active jobs; login/refresh intentionally purges expired trash.
-3. Keep a private JSON configuration **outside the repository**, with permissions restricted to your user. Set `STORELIMITLESS_TEST_CONFIG` to its absolute path. The runner never imports or modifies `core/utils/env.py`. Do not paste real credentials into this file's tracked example or commit them. PostgreSQL access should be restricted to read-only SELECTs on the relevant test tables, and Redis access to reads of the designated test metadata.
+3. Keep a private JSON configuration **outside the repository**, with permissions restricted to your user. Save it at `$XDG_CONFIG_HOME/storelimitless/integration.json` (or `$HOME/.config/storelimitless/integration.json` when XDG_CONFIG_HOME is unset). Alternatively set `STORELIMITLESS_TEST_CONFIG` to its absolute path. The runner never imports or modifies `core/utils/env.py`. Do not paste real credentials into this file's tracked example or commit them. PostgreSQL access should be restricted to read-only SELECTs on the relevant test tables, and Redis access to reads of the designated test metadata.
 4. Prepare small, authorized, stable source fixtures: an HTTP file and directory listing, a publicly accessible Google Drive file and folder, a short video you own or have permission to download on YouTube, and a seeded torrent of your own files. Use the actual production import output filenames relative to the newly created test folder, including any nested root directory. Record SHA-256 hashes independently from known-good fixture bytes. Use `sha256sum FILE` on Linux. For YouTube the expected hash must be the exact stored container produced by the tested format selection/mux configuration; provider changes or mux output differences require investigating and updating a known-good fixture, not accepting arbitrary bytes.
 5. Install the existing requirements and run the test gate from the source checkout. The live tests expect the desktop/Redis backend, not the embedded Android SQLite backend. Each provider must be reachable by the test server, and external tools (e.g. yt-dlp, FFmpeg, libtorrent, Playwright when needed) must already work there.
 
@@ -44,11 +44,12 @@ export STORELIMITLESS_TEST_CONFIG="$HOME/.config/storelimitless/integration.json
 ./run_tests.sh --python-only --integration=discord
 ./run_tests.sh --python-only --integration=drive
 ./run_tests.sh --python-only --integration=database
-./run_tests.sh --integration
-./run_tests.sh --android --integration --device
+./run_tests.sh
+./run_tests.sh --offline
+./run_tests.sh --android --device
 ```
 
-The final command adds the Android compilation, all nine live service checks and the physical launch smoke test to the default gate. `--device` alone can be used with `--python-only` and a device-only configuration (disposable acknowledgement, ADB serial and optionally package). If a prerequisite check fails, live stages are not started. A selected live check failing or timing out makes the release gate nonzero. No mode invokes build.sh. Integration stage totals are reported separately from Python unittest counts.
+The plain command runs all nine live service checks alongside the existing default checks. The final command additionally selects Android compilation and the physical launch smoke test. The `--offline` command is development-only and cannot be combined with explicit live or device flags. `--device` alone can be used with `--python-only` and a device-only configuration (disposable acknowledgement, ADB serial and optionally package). If a prerequisite check fails, live stages are not started. A selected live check failing or timing out makes the release gate nonzero. No mode invokes build.sh. Integration stage totals are reported separately from Python unittest counts.
 
 ## Assertions
 
@@ -82,4 +83,4 @@ Still not covered by this suite: physical UI automation and native media asserti
 
 ## Validation
 
-The six new offline harness tests and all 74 existing unit/regression tests passed (80 total) in the reconstructed local Python checkout. The updated runner's Python-only path passed and selecting integration without configuration failed as intended. The actual live fixtures, disposable service configuration and authorized ADB device are not available in the coding environment, so none of the nine live checks or the physical launch check has been executed against real services/device here. Run them in the configured test environment to obtain actual results.
+The six new offline harness tests and all 74 existing unit/regression tests passed (80 total) in the reconstructed local Python checkout. The updated runner's Python-only path passed and selecting integration without configuration failed as intended. Eight subsequent release-gate dispatch regressions also passed (88 offline tests total), checking that the plain command selects all live services, missing configuration is a failure and offline modes do not contact services. The actual live fixtures, disposable service configuration and authorized ADB device are not available in the coding environment, so none of the nine live checks or the physical launch check has been executed against real services/device here. Run them in the configured test environment to obtain actual results.

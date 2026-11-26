@@ -11,16 +11,18 @@ The Android option requires the configured SDK, JDK, Gradle, Chaquopy host Pytho
 
 ## Commands
 
-For opt-in real services, use `./run_tests.sh --integration` or `./run_tests.sh --integration=SERVICE`. Use `--device` for an installed physical Android launch smoke test. See [Live integration testing](INTEGRATION_TESTS.md) for mandatory disposable configuration, fixtures, coverage and limitations. These modes are not selected by default.
+The default release gate now requires all nine live service checks. Prepare the dedicated test backend and private fixtures in [Live integration testing](INTEGRATION_TESTS.md). Missing configuration or a failed live check blocks the release. `--offline` explicitly runs the former offline gate for development only; `--device` remains optional.
 
-- `./run_tests.sh`: Python 3.12+ runtime, Python source syntax, shell syntax, all unittest files under tests/, React lint/build, Next.js proxy lint/build.
+- `./run_tests.sh`: Python 3.12+ runtime, Python source syntax, shell syntax, all unittest files under tests/, React lint/build, Next.js proxy lint/build and all nine live service checks.
+- `./run_tests.sh --offline`: previous offline regression and web-build gate; not a live release certification.
+- `./run_tests.sh --python-only --integration=SERVICE`: Python regressions plus a selected live service.
 - `./run_tests.sh --python-only`: fast Python and shell checks; does not run web or Android checks.
 - `./run_tests.sh --android`: default checks plus Android debug checks.
 - `./run_tests.sh --coverage`: run the default gate and generate Python branch coverage reports.
 - `./run_tests.sh --python-only --coverage`: run Python tests and coverage without web builds.
 - `./run_tests.sh --help`: list options.
 
-Select a different interpreter with PYTHON=/path/to/python and an installed Gradle with GRADLE_BIN=/path/to/gradle. The default runner requires installed dependencies; it never silently installs them, deploys a service, publishes a release or uploads any payload to Discord. Install Python requirements and run npm ci in frontend/ and backend/storelimitlessbackend/ as needed. A build may need its usual configured environment. Do not publish credentials.
+Select a different interpreter with PYTHON=/path/to/python and an installed Gradle with GRADLE_BIN=/path/to/gradle. The default runner requires installed dependencies and a running disposable test instance; live checks intentionally upload test payloads to Discord and modify test metadata. It never silently installs dependencies, deploys a service or publishes a release. Install Python requirements and run npm ci in frontend/ and backend/storelimitlessbackend/ as needed. A build may need its usual configured environment. Do not publish credentials.
 
 All selected stages report PASS or FAIL. A failing stage, skipped Python test, missing dependency or empty test suite produces a nonzero status. A successful run covers only the selected checks. The script does not invoke build.sh.
 
@@ -83,7 +85,7 @@ A feature listed with remaining verification is not certified. These tests inten
 
 Before publication, use a disposable account/test database and authorized sample files. Check sign-in/sign-out, ownership isolation, directory and file create/rename/move/trash/restore, browser and Android uploads, HTTP and Drive imports, FTP, torrent selection and integrity, YouTube merging, download/resume, share links, and Android video seeking, multiple audio tracks and subtitles. Verify bytes and hashes, cancellation cleanup, storage limits, and actual first-frame measurements.
 
-The diskless and torrent-buffer tests cover isolated primitives only; they do not certify that live production routes have been migrated or libtorrent storage is bounded. The default unit test runner does not perform live Discord, Google Drive, YouTube, torrent peer, PostgreSQL/Redis, FTP or device integration. The separate opt-in integration runner now exercises these services, and the physical device option verifies launch only; actual live validation and full media/UI verification remain necessary. Frontend build/lint does not replace browser end-to-end testing. Never interpret a green gate as proof that every feature works.
+The diskless and torrent-buffer tests cover isolated primitives only; they do not certify that live production routes have been migrated or libtorrent storage is bounded. The offline unit test stage does not perform live provider or device integration. The default release gate invokes the separate live service harness after offline checks pass. The physical device option verifies launch only; actual live validation and full media/UI verification remain necessary. Frontend build/lint does not replace browser end-to-end testing. Never interpret a green gate as proof that every feature works.
 
 ## Validation of previous offline expansion
 
@@ -92,3 +94,7 @@ The diskless and torrent-buffer tests cover isolated primitives only; they do no
 ## Live integration harness expansion
 
 Six new offline harness regression tests passed with the existing 74 (80 total). The live service and device checks are implemented but have not run against real providers/devices in the coding environment. See [Live integration testing](INTEGRATION_TESTS.md) for instructions and scope.
+
+## Default live release gate
+
+Eight runner dispatch regressions passed, bringing the offline suite to 88 cases in the reconstructed Python checkout. They verify default all-service dispatch, configuration fallback/override, missing config, propagation of failure, offline and Python-only modes, conflicting flags, prerequisite failure and optional device selection using stub commands. Actual live services and full web builds were not executed for this change. The default path uses `$XDG_CONFIG_HOME/storelimitless/integration.json` or `$HOME/.config/storelimitless/integration.json`; `STORELIMITLESS_TEST_CONFIG` overrides it. Keep this file outside Git. An offline-only pass is not a live release pass.

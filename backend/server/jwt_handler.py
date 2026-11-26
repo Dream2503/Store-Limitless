@@ -1,22 +1,23 @@
-"""Create and validate persistent bearer sessions and resolve authenticated users."""
+"""Create and validate transient Redis-backed bearer sessions and resolve authenticated users."""
 
-from asyncio import to_thread
+from hashlib import sha256
 from secrets import token_urlsafe
 
 from fastapi import Depends, HTTPException
 from fastapi.security import OAuth2PasswordBearer
 from jose import jwt, JWTError
 
-from backend.database.connection import POOL
+from backend.database.redis_server import Redis
 from backend.database.models import User
 from core.utils.env import SECRET_KEY
 
 OAuth2_scheme: OAuth2PasswordBearer = OAuth2PasswordBearer(tokenUrl="/auth/login")
 ALGORITHM: str = "HS256"
+SESSION_TTL_SECONDS = 24 * 60 * 60
 
 
 def create_access_token(data: dict[str, str]) -> str:
-    """Create a persistent bearer token with a unique revocable session ID."""
+    """Create a bearer token with a unique revocable session ID."""
     payload = data.copy()
     payload["jti"] = token_urlsafe(32)
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
@@ -44,50 +45,59 @@ def get_session_id(token: str) -> str | None:
     return session_id if isinstance(session_id, str) and session_id else None
 
 
-def _session_is_active_sync(session_id: str, username: str) -> bool:
-    with POOL.connection() as connection:
-        row = connection.execute(
-            "SELECT 1 FROM auth_sessions WHERE session_id = %s AND username = %s AND revoked_at IS NULL LIMIT 1;",
-            (session_id, username),
-        ).fetchone()
-    return row is not None
+def get_session_hash(token: str) -> str:
+    """Derive a lookup identifier without storing the raw bearer token."""
+    return sha256(token.encode("utf-8")).hexdigest()
 
 
-def _create_session_sync(session_id: str, username: str) -> None:
-    with POOL.connection() as connection:
-        connection.execute("INSERT INTO auth_sessions (session_id, username) VALUES (%s, %s);", (session_id, username))
-        connection.commit()
+def _session_key(session_hash: str) -> str:
+    return f"auth:session:v1:{Redis.auth_epoch}:{session_hash}"
 
 
-def _revoke_session_sync(session_id: str, username: str) -> None:
-    with POOL.connection() as connection:
-        connection.execute(
-            "UPDATE auth_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE session_id = %s AND username = %s AND revoked_at IS NULL;",
-            (session_id, username),
-        )
-        connection.commit()
+async def session_is_active(session_hash: str, username: str) -> bool:
+    """Require a live session in the current backend epoch, including for signed links."""
+    if not isinstance(session_hash, str) or len(session_hash) != 64 or any(
+        char not in "0123456789abcdef" for char in session_hash
+    ):
+        return False
+    try:
+        record = await Redis.get_json(_session_key(session_hash))
+    except Exception as error:
+        raise HTTPException(status_code=503, detail="Authentication state is unavailable. Retry shortly.") from error
+    return isinstance(record, dict) and record.get("username") == username
 
 
 async def register_session(token: str, username: str) -> None:
-    session_id = get_session_id(token)
-    if session_id is None:
-        raise ValueError("Generated login token has no valid session ID")
-    await to_thread(_create_session_sync, session_id, username)
+    if get_session_id(token) is None or verify_token(token) != username:
+        raise ValueError("Generated login token has no valid session ID or subject")
+    try:
+        created = await Redis.set_json(
+            _session_key(get_session_hash(token)),
+            {"username": username},
+            ex=SESSION_TTL_SECONDS,
+            nx=True,
+        )
+    except Exception as error:
+        raise HTTPException(status_code=503, detail="Authentication state is unavailable. Retry shortly.") from error
+    if not created:
+        raise HTTPException(status_code=503, detail="Could not create a login session. Retry shortly.")
 
 
 async def revoke_session(token: str, username: str) -> None:
-    session_id = get_session_id(token)
-    if session_id is not None:
-        await to_thread(_revoke_session_sync, session_id, username)
+    if get_session_id(token) is None or verify_token(token) != username:
+        return
+    try:
+        await Redis.delete_key(_session_key(get_session_hash(token)))
+    except Exception as error:
+        raise HTTPException(status_code=503, detail="Authentication state is unavailable. Retry shortly.") from error
 
 
 async def get_current_username(token: str = Depends(OAuth2_scheme)) -> str:
-    """Validate the bearer token and durable session without loading account metadata."""
+    """Validate the signed bearer token and live session without querying PostgreSQL."""
     username = verify_token(token)
-    session_id = get_session_id(token)
-    if username is None or session_id is None:
+    if username is None or get_session_id(token) is None:
         raise HTTPException(status_code=401, detail="Invalid token")
-    if not await to_thread(_session_is_active_sync, session_id, username):
+    if not await session_is_active(get_session_hash(token), username):
         raise HTTPException(status_code=401, detail="Session has ended. Please sign in again.")
     return username
 

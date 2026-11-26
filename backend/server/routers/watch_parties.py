@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from backend.database.connection import POOL
 from backend.database import watch_party_store as store
 from backend.database.models import File
-from backend.server.jwt_handler import OAuth2_scheme, get_current_username, get_session_id
+from backend.server.jwt_handler import OAuth2_scheme, get_current_username, get_session_hash, session_is_active
 from core.config import IS_ANDROID
 from core.utils import get_file_mime_type
 from core.utils.env import SECRET_KEY
@@ -308,7 +308,7 @@ async def snapshot(room_id: UUID, after: int = Query(0, ge=0), username: str = D
                          if status == "owner" or state == "approved"]
     result["messages"] = await store.messages_after(room, username, after)
     result["state"] = playback_snapshot(room, time())
-    result["stream_token"] = stream_ticket(room, username, get_session_id(token))
+    result["stream_token"] = stream_ticket(room, username, get_session_hash(token))
     return result
 
 
@@ -387,13 +387,8 @@ async def end_party(room_id: UUID, username: str = Depends(website_user)):
     return {"ok": True}
 
 
-def validate_stream_file(room, viewer, session_id):
+def validate_stream_file(room):
     with POOL.connection() as c:
-        if not c.execute(
-            "SELECT 1 FROM auth_sessions WHERE session_id=%s AND username=%s AND revoked_at IS NULL",
-            (session_id, viewer),
-        ).fetchone():
-            fail(401, "The login session has ended.")
         return active_file(c, room)
 
 
@@ -413,7 +408,9 @@ async def validate_stream(ticket):
         fail(401, "Invalid or expired watch party stream.")
     room = await store.get_room(room_id)
     authorize(room, viewer, approved=True, generation=generation)
-    file = await to_thread(validate_stream_file, room, viewer, session_id)
+    if not await session_is_active(session_id, viewer):
+        fail(401, "The login session has ended.")
+    file = await to_thread(validate_stream_file, room)
     return room["owner"], int(file["id"]), file["public_slug"]
 
 

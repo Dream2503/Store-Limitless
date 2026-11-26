@@ -2378,23 +2378,14 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
 
             yield progress
 
-            is_finished = bool(getattr(status, "is_finished", False))
-            is_seeding = bool(getattr(status, "is_seeding", False))
-            if (is_finished or is_seeding) and active_download_index is not None:
-                active_size = file_sizes[active_download_index]
-                active_downloaded = (
-                    file_progress[active_download_index]
-                    if active_download_index < len(file_progress) else 0
-                )
-                if active_downloaded >= active_size:
-                    # libtorrent may report this single-file priority set as finished
-                    # before its writer exposes the last bytes on disk.
-                    await sleep(0.25)
-                else:
-                    raise RuntimeError(
-                        "Torrent reported completion before the active selected file finished downloading"
-                    )
-
+            # A libtorrent completion flag describes source downloading, not the
+            # completion of this application's per-file Discord uploads. Selected
+            # files can download concurrently, while their upload tickets wait in
+            # the shared FIFO behind HTTP-directory or other ingestion work. Do not
+            # gate this loop on a single active-file index: the loop condition above
+            # deliberately waits for every selected file upload task to finish.
+            # Each producer exposes only verified contiguous 10 MiB ranges, and
+            # upload_growing_file waits for the next safe range before sending it.
             await sleep(0.1)
 
         file.id = first_saved_id

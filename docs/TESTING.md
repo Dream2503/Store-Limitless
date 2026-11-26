@@ -22,6 +22,8 @@ All selected stages report PASS or FAIL. A failing stage, skipped Python test, m
 
 The runner reports the selected Python executable and version and stops immediately if Python is older than 3.12.
 
+The Next.js proxy configuration disables interactive agent-upgrade reminders and agent feedback. This prevents a cancelled coding-agent upgrade from failing an otherwise successful build. Review framework security upgrades separately; genuine Next.js build failures remain release-gate failures.
+
 ## Developer utilities
 
 From the repository root:

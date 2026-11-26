@@ -31,7 +31,19 @@ OFFLINE = frozenset(key for key, _ in CHECKS[:7])
 RELEASE = frozenset(key for key, _ in CHECKS[:16])
 ACTIONS = (("full", "Select full release gate"), ("all", "Select everything"),
            ("clear", "Clear selection"), ("run", "Run selected tests"))
-ROWS = CHECKS + ACTIONS
+# Present related checks as one toggle while preserving existing CLI check IDs.
+CATEGORIES = (
+    ("python", "Python & shell regression tests", ("python-syntax", "shell-syntax", "unit")),
+    ("web", "Web frontend & proxy (lint/build)", ("react-lint", "react-build", "next-lint", "next-build")),
+    ("live-core", "Live application, Discord, FTP & database", ("discord", "ftp", "database")),
+    ("live-imports", "Live external imports (fixtures required)",
+     ("http", "http_directory", "drive", "drive_folder", "youtube", "torrent")),
+    ("android", "Android build & JVM tests", ("android",)),
+    ("device", "Physical Android launch (ADB)", ("device",)),
+    ("coverage", "Python branch coverage report", ("coverage",)),
+)
+CATEGORY_CHECKS = {key: frozenset(checks) for key, _, checks in CATEGORIES}
+ROWS = tuple((key, title) for key, title, _ in CATEGORIES) + ACTIONS
 
 
 class Selection:
@@ -54,15 +66,20 @@ class Selection:
             self.selected = {key for key, _ in CHECKS}
         elif key == "clear":
             self.selected.clear()
-        elif key in self.selected:
-            self.selected.remove(key)
-            if key == "unit":
-                self.selected.discard("coverage")
         else:
-            self.selected.add(key)
-            if key == "coverage":
-                self.selected.add("unit")
+            checks = CATEGORY_CHECKS[key]
+            if checks <= self.selected:
+                self.selected.difference_update(checks)
+                if "unit" in checks:
+                    self.selected.discard("coverage")
+            else:
+                self.selected.update(checks)
+                if key == "coverage":
+                    self.selected.update(CATEGORY_CHECKS["python"])
         return None
+
+    def category_selected(self, key):
+        return CATEGORY_CHECKS[key] <= self.selected
 
     def arguments(self):
         # Full release selections use the existing strict release-gate path.
@@ -107,10 +124,10 @@ def menu(output, get_key, get_size=shutil.get_terminal_size):
         visible = min(len(ROWS), max(1, height - 5))
         start = max(0, min(state.cursor - visible + 1, len(ROWS) - visible))
         lines = ["StoreLimitless | Select tests",
-                 f"{len(state.selected)} selected | Python runtime always checked"]
+                 f"{sum(state.category_selected(key) for key in CATEGORY_CHECKS)} categories selected ({len(state.selected)} checks)"]
         for index in range(start, start + visible):
             key, title = ROWS[index]
-            prefix = "[x]" if key in state.selected else "[ ]" if index < len(CHECKS) else "   "
+            prefix = ("[x]" if state.category_selected(key) else "[ ]") if key in CATEGORY_CHECKS else "   "
             lines.append(f"{'>' if index == state.cursor else ' '} {prefix} {title}")
         lines.extend([state.message or "Up/Down: move | Enter/Space: toggle or run",
                       "Home/End: top/bottom | Esc/q: cancel"])

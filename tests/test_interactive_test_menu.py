@@ -32,9 +32,36 @@ class MenuStateTests(unittest.TestCase):
     def test_toggle_and_run_selected(self):
         state = menu.Selection()
         self.activate(state, "clear")
-        for key in ("discord", "ftp", "unit", "unit"):
+        for key in ("live-core", "python", "python"):
             self.activate(state, key)
-        self.assertEqual(self.activate(state, "run"), ["--select=discord,ftp"])
+        self.assertEqual(self.activate(state, "run"), ["--select=discord,ftp,database"])
+
+    def test_categories_partition_all_checks(self):
+        check_ids = [key for key, _ in menu.CHECKS]
+        grouped = [check for _, _, checks in menu.CATEGORIES for check in checks]
+        self.assertCountEqual(grouped, check_ids)
+        self.assertEqual(len(menu.CATEGORIES), 7)
+
+    def test_external_imports_are_independent_of_core_live_checks(self):
+        state = menu.Selection()
+        self.activate(state, "clear")
+        self.activate(state, "live-imports")
+        self.assertEqual(self.activate(state, "run"), ["--select=http,http_directory,drive,drive_folder,youtube,torrent"])
+        self.activate(state, "live-core")
+        self.assertEqual(self.activate(state, "run"), ["--select=discord,http,http_directory,drive,drive_folder,youtube,torrent,ftp,database"])
+        self.activate(state, "live-imports")
+        self.assertEqual(self.activate(state, "run"), ["--select=discord,ftp,database"])
+
+    def test_compact_menu_renders_categories_not_individual_checks(self):
+        output = io.StringIO()
+        menu.menu(output, lambda: "cancel", lambda: (100, 24))
+        screen = output.getvalue()
+        self.assertIn("2 categories selected (7 checks)", screen)
+        self.assertIn("[x] Python & shell regression tests", screen)
+        self.assertIn("[x] Web frontend & proxy (lint/build)", screen)
+        self.assertIn("[ ] Live application, Discord, FTP & database", screen)
+        self.assertIn("fixtures required", screen)
+        self.assertNotIn("[ ] Live: Google Drive file import", screen)
 
     def test_empty_selection_does_not_run(self):
         state = menu.Selection()
@@ -46,8 +73,8 @@ class MenuStateTests(unittest.TestCase):
         state = menu.Selection()
         self.activate(state, "clear")
         self.activate(state, "coverage")
-        self.assertEqual(state.selected, {"unit", "coverage"})
-        self.activate(state, "unit")
+        self.assertEqual(state.selected, set(menu.CATEGORY_CHECKS["python"]) | {"coverage"})
+        self.activate(state, "python")
         self.assertEqual(state.selected, set())
 
     def test_release_and_everything_actions(self):
@@ -79,14 +106,14 @@ class MenuStateTests(unittest.TestCase):
         self.assertTrue(content.startswith("previous shell output\n"))
         for forbidden in ("\x1b[?1049h", "\x1b[?47h", "\x1b[2J", "\x1b[H"):
             self.assertNotIn(forbidden, content)
-        self.assertIn("\x1b[27A", content)
+        self.assertIn("\x1b[15A", content)
 
     def test_resize_does_not_rewind_old_terminal_block(self):
         output = io.StringIO()
         keys = iter(["up", "cancel"])
         sizes = iter([(80, 40), (55, 12)])
         menu.menu(output, lambda: next(keys), lambda: next(sizes))
-        self.assertNotIn("\x1b[27A", output.getvalue())
+        self.assertNotIn("\x1b[15A", output.getvalue())
         self.assertEqual(output.getvalue().count("StoreLimitless | Select tests"), 2)
 
     def test_ansi_key_decoding(self):

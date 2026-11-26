@@ -42,4 +42,21 @@ export async function partyRequest(path, {method = "GET", body, signal} = {}) {
     }
 }
 
+/** One presence ID per mounted room tab; unload delivery is best effort. */
+export function createPartyPresence(base) {
+    const id = partyId();
+    const token = getToken();
+    let left = false;
+    return {id, leave() {
+        if (left || !token) return;
+        left = true;
+        // Use the original session, not whatever account signs in after navigation.
+        void fetch(API_URL + "/auth/watch-parties" + base + "/leave", {
+            method: "POST", keepalive: true, cache: "no-store",
+            headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
+            body: JSON.stringify({presence_id: id}),
+        }).catch(() => {});
+    }};
+}
+
 export const watchStreamUrl = token => API_URL + "/public/stream/" + encodeURIComponent(token);

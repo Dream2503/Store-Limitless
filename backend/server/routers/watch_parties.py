@@ -19,6 +19,7 @@ from core.utils.env import SECRET_KEY
 
 router = APIRouter(prefix="/watch-parties")
 HOST_LEASE = 12.0
+GUEST_LEASE = 90.0
 
 
 class Invite(BaseModel):
@@ -33,6 +34,10 @@ class CreateParty(Invite):
 
 class Decision(BaseModel):
     approve: bool
+
+
+class Presence(BaseModel):
+    presence_id: UUID
 
 
 class Chat(BaseModel):
@@ -104,6 +109,38 @@ def system_message(connection, room_id, body, *, target=None):
         "INSERT INTO watch_messages(room_id,kind,body,target) VALUES (%s,'system',%s,%s)",
         (str(room_id), body, target),
     )
+
+
+def guest_present(connection, room_id, username):
+    return bool(connection.execute(
+        "SELECT 1 FROM watch_presence WHERE room_id=%s AND username=%s AND present LIMIT 1",
+        (room_id, username),
+    ).fetchone())
+
+
+def expire_presence(connection, room_id, now):
+    # Every caller holds the room row lock. Expire all stale tabs together so
+    # each account emits at most one departure when its last tab disappears.
+    rows = connection.execute(
+        """UPDATE watch_presence SET present=FALSE WHERE room_id=%s AND present
+           AND last_seen<=%s RETURNING username""", (room_id, now - GUEST_LEASE),
+    ).fetchall()
+    for username in sorted({row["username"] for row in rows}):
+        if not guest_present(connection, room_id, username):
+            system_message(connection, room_id, f"{username} left the watch party.")
+
+
+def touch_presence(connection, room_id, username, presence_id, now):
+    was_present = guest_present(connection, room_id, username)
+    touched = connection.execute(
+        """INSERT INTO watch_presence(room_id,username,presence_id,last_seen,present,closed)
+           VALUES (%s,%s,%s,%s,TRUE,FALSE)
+           ON CONFLICT (room_id,username,presence_id) DO UPDATE
+           SET last_seen=EXCLUDED.last_seen,present=TRUE WHERE NOT watch_presence.closed
+           RETURNING username""", (room_id, username, str(presence_id), now),
+    ).fetchone()
+    if touched and not was_present:
+        system_message(connection, room_id, f"{username} joined the watch party.")
 
 
 def invite_user(connection, room, username):
@@ -197,7 +234,7 @@ def decide(room_id: UUID, member: str, body: Decision, username: str = Depends(w
                AND status='pending' RETURNING username""", (status, room["id"], member),
         ).fetchone()
         if changed:
-            system_message(c, room_id, f"{member} joined the watch party." if body.approve else f"Declined {member}.",
+            system_message(c, room_id, f"{member} was approved to join." if body.approve else f"Declined {member}.",
                            target=None if body.approve else username)
         else:
             existing = c.execute("SELECT status FROM watch_members WHERE room_id=%s AND username=%s",
@@ -226,7 +263,7 @@ def stream_ticket(room, username, session_id):
 
 @router.get("/{room_id}")
 def snapshot(room_id: UUID, after: int = Query(0, ge=0), username: str = Depends(website_user),
-             token: str = Depends(OAuth2_scheme)):
+             token: str = Depends(OAuth2_scheme), presence_id: UUID | None = None):
     with POOL.connection() as c:
         room, status = room_for(c, room_id, username, lock=True)
         file = active_file(c, room)
@@ -234,8 +271,15 @@ def snapshot(room_id: UUID, after: int = Query(0, ge=0), username: str = Depends
                   "filename": file["name"], "status": status}
         if status not in ("owner", "approved"):
             return result
+        now = time()
+        expire_presence(c, room["id"], now)
+        if status == "approved" and presence_id is not None:
+            touch_presence(c, room["id"], username, presence_id, now)
         members = c.execute(
-            "SELECT username,status FROM watch_members WHERE room_id=%s ORDER BY username",
+            """SELECT m.username,m.status,EXISTS(
+                   SELECT 1 FROM watch_presence p WHERE p.room_id=m.room_id
+                   AND p.username=m.username AND p.present) AS online
+               FROM watch_members m WHERE m.room_id=%s ORDER BY m.username""",
             (room["id"],),
         ).fetchall()
         result["members"] = [dict(m) for m in members if status == "owner" or m["status"] == "approved"]
@@ -249,7 +293,32 @@ def snapshot(room_id: UUID, after: int = Query(0, ge=0), username: str = Depends
         result["messages"] = [dict(m) for m in messages]
         result["state"] = playback_snapshot(room, time())
         result["stream_token"] = stream_ticket(room, username, get_session_id(token))
+        c.commit()
     return result
+
+
+@router.post("/{room_id}/leave")
+def leave_party(room_id: UUID, body: Presence, username: str = Depends(website_user)):
+    with POOL.connection() as c:
+        room, status = room_for(c, room_id, username, lock=True)
+        if status == "owner":
+            return {"ok": True}
+        now = time()
+        expire_presence(c, room["id"], now)
+        was_present = guest_present(c, room["id"], username)
+        # Keep a closed-tab tombstone until room deletion. A snapshot request
+        # already in flight cannot resurrect that tab after its leave arrives.
+        c.execute(
+            """INSERT INTO watch_presence(room_id,username,presence_id,last_seen,present,closed)
+               VALUES (%s,%s,%s,%s,FALSE,TRUE)
+               ON CONFLICT (room_id,username,presence_id) DO UPDATE
+               SET present=FALSE,closed=TRUE""",
+            (room["id"], username, str(body.presence_id), now),
+        )
+        if was_present and not guest_present(c, room["id"], username):
+            system_message(c, room["id"], f"{username} left the watch party.")
+        c.commit()
+    return {"ok": True}
 
 
 @router.put("/{room_id}/playback")

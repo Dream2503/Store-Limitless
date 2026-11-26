@@ -2,7 +2,45 @@ import {useCallback, useEffect, useRef, useState} from "react";
 import {useNavigate, useParams} from "react-router-dom";
 import {VideoPlayer} from "./dashboard/components/ViewFile.jsx";
 import InviteDialog from "./dashboard/components/InviteDialog.jsx";
-import {partyId, partyRequest, watchPartiesAvailable, watchStreamUrl} from "./dashboard/watchPartyApi.js";
+import {createPartyPresence, partyId, partyRequest, watchPartiesAvailable, watchStreamUrl} from "./dashboard/watchPartyApi.js";
+
+function EndRoomDialog({busy, error, onCancel, onConfirm}) {
+    const dialogRef = useRef(null);
+    const cancelRef = useRef(null);
+    useEffect(() => {
+        const dialog = dialogRef.current;
+        dialog.showModal();
+        cancelRef.current?.focus();
+        return () => dialog.close();
+    }, []);
+    return <dialog ref={dialogRef} role="alertdialog" aria-labelledby="end-room-title" aria-describedby="end-room-description"
+        onCancel={event => { event.preventDefault(); if (!busy) onCancel(); }}
+        onKeyDown={event => event.stopPropagation()}
+        onClick={event => { if (event.target === event.currentTarget && !busy) onCancel(); }}
+        className="fixed inset-0 m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-xl border border-[#344239] bg-[#151d18] p-0 text-[#e7eee9] shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm">
+        <div className="p-5 sm:p-6">
+            <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#e5484d]/30 bg-[#e5484d]/10 text-[#ff8185]">
+                    <span className="material-symbols-outlined text-[22px]" aria-hidden="true">stop_circle</span>
+                </div>
+                <div className="min-w-0 flex-1">
+                    <h2 id="end-room-title" className="text-base font-semibold">End watch party?</h2>
+                    <p id="end-room-description" className="mt-2 text-sm leading-6 text-[#a0b3a7]">This will end the room for everyone. All participants will lose access to the shared video and chat.</p>
+                    {error && <p role="alert" className="mt-3 text-sm text-[#ff8185]">{error}</p>}
+                </div>
+            </div>
+            <div className="mt-6 flex justify-end gap-2">
+                <button ref={cancelRef} type="button" disabled={busy} onClick={onCancel}
+                    className="rounded-md border border-[#435248] px-4 py-2 text-sm hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3ecf8e] disabled:opacity-50">Cancel</button>
+                <button type="button" disabled={busy} onClick={onConfirm}
+                    className="flex items-center gap-2 rounded-md border border-[#e5484d]/40 bg-[#e5484d]/10 px-4 py-2 text-sm font-medium text-[#ff9a9e] hover:bg-[#e5484d]/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5484d] disabled:opacity-50">
+                    {busy && <span className="material-symbols-outlined animate-spin text-[16px]" aria-hidden="true">progress_activity</span>}
+                    {busy ? "Ending…" : "End room"}
+                </button>
+            </div>
+        </div>
+    </dialog>;
+}
 
 export default function WatchPartyPage() {
     const {roomId} = useParams();
@@ -20,6 +58,8 @@ export default function WatchPartyPage() {
     const [inviteOpen, setInviteOpen] = useState(false);
     const [decisionBusy, setDecisionBusy] = useState("");
     const [ending, setEnding] = useState(false);
+    const [endOpen, setEndOpen] = useState(false);
+    const [endError, setEndError] = useState("");
     const cursor = useRef(0);
     const chatList = useRef(null);
     const pinned = useRef(true);
@@ -30,7 +70,16 @@ export default function WatchPartyPage() {
     useEffect(() => {
         if (!enabled) return;
         const controller = new AbortController();
-        let timer, joined = false, running = false;
+        const presence = createPartyPresence(base);
+        let timer, joined = false, running = false, requestedPresence = false;
+        const leave = () => {
+            controller.abort();
+            window.clearTimeout(timer);
+            if (requestedPresence) presence.leave();
+        };
+        // A bfcache page can resume the same polling effect. Let the server
+        // expire it naturally instead of permanently closing its presence ID.
+        const pageHide = event => { if (!event.persisted) leave(); };
         const poll = async () => {
             if (controller.signal.aborted || running) return;
             window.clearTimeout(timer);
@@ -42,7 +91,8 @@ export default function WatchPartyPage() {
                     joined = true;
                 }
                 const sentAt = performance.now();
-                const data = await partyRequest(base + "?after=" + cursor.current, {signal:controller.signal});
+                requestedPresence = true;
+                const data = await partyRequest(base + "?after=" + cursor.current + "&presence_id=" + presence.id, {signal:controller.signal});
                 if (controller.signal.aborted) return;
                 setReceivedAt(performance.now() - Math.min(1000, (performance.now() - sentAt) / 2));
                 setRoom(data);
@@ -66,10 +116,11 @@ export default function WatchPartyPage() {
             }
         };
         pollRef.current = poll;
+        window.addEventListener("pagehide", pageHide);
         void poll();
         return () => {
-            controller.abort();
-            window.clearTimeout(timer);
+            window.removeEventListener("pagehide", pageHide);
+            leave();
             pollRef.current = null;
         };
     }, [base, enabled]);
@@ -137,18 +188,19 @@ export default function WatchPartyPage() {
         finally { setSending(false); }
     };
     const end = async () => {
-        if (ending || !window.confirm("End this watch party for everyone?")) return;
+        if (ending) return;
         setEnding(true);
+        setEndError("");
         try {
-            await act("/end");
+            await partyRequest(base + "/end", {method:"POST"});
             navigate("/home");
-        } catch (err) { setActionError(err.message); setEnding(false); }
+        } catch (err) { setEndError(err.message || "Unable to end the watch party."); setEnding(false); }
     };
 
     const owner = room?.status === "owner";
     const approved = owner || room?.status === "approved";
     const pending = owner ? (room.members || []).filter(member => member.status === "pending") : [];
-    const count = 1 + (room?.members || []).filter(member => member.status === "approved").length;
+    const count = Number(owner || Boolean(room?.state?.host_online)) + (room?.members || []).filter(member => member.status === "approved" && member.online).length;
     const playerParty = approved ? {roomId, owner, state:room.state, receivedAt, connected:!connectionError, publish} : null;
     return <main className="absolute inset-0 z-30 flex h-[100dvh] min-h-0 flex-col bg-[#0b0f0c] text-[#e7eee9]">
         <header className="flex shrink-0 items-center gap-2 border-b border-[#344239] bg-[#151d18] px-3 py-2 sm:px-5">
@@ -158,10 +210,10 @@ export default function WatchPartyPage() {
             <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold text-[#3ecf8e]">Watch party{owner ? " · Host" : approved ? " · Viewer" : ""}</div>
                 <h1 className="truncate text-sm font-semibold" title={room?.filename}>{room?.filename || "Connecting…"}</h1>
-                {room && <p className="truncate text-xs text-[#a0b3a7]">Hosted by {room.owner}{approved ? " · " + count + " approved participants" : ""}</p>}
+                {room && <p className="truncate text-xs text-[#a0b3a7]">Hosted by {room.owner}{approved ? " · " + count + " participants online" : ""}</p>}
             </div>
             {owner && !terminal && <><button type="button" onClick={() => setInviteOpen(true)} className="rounded-md border border-[#2e8058] px-3 py-2 text-xs font-medium">Invite</button>
-                <button type="button" disabled={ending} onClick={() => void end()} className="rounded-md border border-[#7a3d40] px-3 py-2 text-xs text-[#ff9a9e] disabled:opacity-50">End room</button></>}
+                <button type="button" disabled={ending} onClick={() => { setEndError(""); setEndOpen(true); }} className="rounded-md border border-[#7a3d40] px-3 py-2 text-xs text-[#ff9a9e] disabled:opacity-50">End room</button></>}
         </header>
         {!enabled || terminal || room?.status === "declined" ? <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
             <span className="material-symbols-outlined text-4xl text-[#ff8185]" aria-hidden="true">lock</span>
@@ -211,6 +263,7 @@ export default function WatchPartyPage() {
                 </form>
             </section>
         </>}
+        {endOpen && owner && !terminal && <EndRoomDialog busy={ending} error={endError} onCancel={() => setEndOpen(false)} onConfirm={() => void end()}/>}
         {inviteOpen && owner && !terminal && <InviteDialog onClose={() => setInviteOpen(false)} onInvite={username => act("/invite",{username})}/>}
     </main>;
 }

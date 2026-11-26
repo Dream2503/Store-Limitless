@@ -11,6 +11,8 @@ The Android option requires the configured SDK, JDK, Gradle, Chaquopy host Pytho
 
 ## Commands
 
+For opt-in real services, use `./run_tests.sh --integration` or `./run_tests.sh --integration=SERVICE`. Use `--device` for an installed physical Android launch smoke test. See [Live integration testing](INTEGRATION_TESTS.md) for mandatory disposable configuration, fixtures, coverage and limitations. These modes are not selected by default.
+
 - `./run_tests.sh`: Python 3.12+ runtime, Python source syntax, shell syntax, all unittest files under tests/, React lint/build, Next.js proxy lint/build.
 - `./run_tests.sh --python-only`: fast Python and shell checks; does not run web or Android checks.
 - `./run_tests.sh --android`: default checks plus Android debug checks.
@@ -81,8 +83,12 @@ A feature listed with remaining verification is not certified. These tests inten
 
 Before publication, use a disposable account/test database and authorized sample files. Check sign-in/sign-out, ownership isolation, directory and file create/rename/move/trash/restore, browser and Android uploads, HTTP and Drive imports, FTP, torrent selection and integrity, YouTube merging, download/resume, share links, and Android video seeking, multiple audio tracks and subtitles. Verify bytes and hashes, cancellation cleanup, storage limits, and actual first-frame measurements.
 
-The diskless and torrent-buffer tests cover isolated primitives only; they do not certify that live production routes have been migrated or libtorrent storage is bounded. No device, live Discord, Google Drive, YouTube, torrent peer, PostgreSQL/Redis or FTP integration is performed by the unit test runner. Frontend build/lint does not replace browser end-to-end testing. Never interpret a green gate as proof that every feature works.
+The diskless and torrent-buffer tests cover isolated primitives only; they do not certify that live production routes have been migrated or libtorrent storage is bounded. The default unit test runner does not perform live Discord, Google Drive, YouTube, torrent peer, PostgreSQL/Redis, FTP or device integration. The separate opt-in integration runner now exercises these services, and the physical device option verifies launch only; actual live validation and full media/UI verification remain necessary. Frontend build/lint does not replace browser end-to-end testing. Never interpret a green gate as proof that every feature works.
 
-## Validation of this change
+## Validation of previous offline expansion
 
 74 Python tests passed (36 existing + 38 new) in a locally reconstructed subset of main at f2b77bf. The production source modules used by the new tests and the committed test contents were matched by Git blob hashes. The Python-only coverage gate generated HTML and JSON reports successfully. Coverage percentages from this subset do not represent the complete repository. Full checkout, web dependencies, Android toolchain and live integrations were unavailable; only runner syntax, not the full release scripts, was independently verified here. Run the complete gate in your configured checkout before publishing.
+
+## Live integration harness expansion
+
+Six new offline harness regression tests passed with the existing 74 (80 total). The live service and device checks are implemented but have not run against real providers/devices in the coding environment. See [Live integration testing](INTEGRATION_TESTS.md) for instructions and scope.

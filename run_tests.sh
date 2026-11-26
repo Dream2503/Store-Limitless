@@ -6,12 +6,17 @@ cd "$ROOT"
 
 usage() {
     cat <<'EOF'
-Usage: ./run_tests.sh [--python-only] [--android] [--coverage]
+Usage: ./run_tests.sh [--python-only] [--android] [--coverage] [--integration[=SERVICE]] [--device]
 
 Default: Python unit tests, Python/shell syntax, React lint/build,
          and Next.js proxy lint/build. No deployment or release publishing.
 --python-only  Run Python tests and source/shell syntax checks only.
 --coverage     Generate Python branch coverage reports (requires coverage.py).
+--integration  Run all configured live provider/FTP/database checks.
+--integration=SERVICE  Run one live check (discord, http, http_directory,
+               drive, drive_folder, youtube, torrent, ftp, database).
+--device       Run installed Android app launch smoke check via physical ADB.
+               Both live modes require STORELIMITLESS_TEST_CONFIG.
 --android      Also compile Android debug Kotlin and run Gradle debug unit tests.
                Requires an already configured Android toolchain/workspace.
 Environment: PYTHON (Python executable), GRADLE_BIN (Gradle executable).
@@ -22,11 +27,16 @@ EOF
 PYTHON_ONLY=0
 ANDROID=0
 COVERAGE=0
+INTEGRATION=""
+DEVICE=0
 for arg in "$@"; do
     case "$arg" in
         --python-only) PYTHON_ONLY=1 ;;
         --android) ANDROID=1 ;;
         --coverage) COVERAGE=1 ;;
+        --integration) INTEGRATION=all ;;
+        --integration=discord|--integration=http|--integration=http_directory|--integration=drive|--integration=drive_folder|--integration=youtube|--integration=torrent|--integration=ftp|--integration=database) INTEGRATION="${arg#*=}" ;;
+        --device) DEVICE=1 ;;
         -h|--help) usage; exit 0 ;;
         *) printf 'Unknown option: %s\n' "$arg" >&2; usage >&2; exit 2 ;;
     esac
@@ -194,8 +204,27 @@ else
     printf '\nAndroid compilation not selected (use --android with a configured toolchain).\n'
 fi
 
+if [[ -n "$INTEGRATION" ]]; then
+    if (( failures )); then
+        echo 'Live integration not run because earlier checks failed.' >&2
+    else
+        check 'Live service integration' "$PY" tests/integration/live_checks.py "$INTEGRATION"
+    fi
+else
+    printf '\nLive service integration not selected (use --integration or --integration=SERVICE).\n'
+fi
+if (( DEVICE )); then
+    if (( failures )); then
+        echo 'Physical-device check not run because earlier checks failed.' >&2
+    else
+        check 'Physical Android launch smoke test' "$PY" tests/integration/live_checks.py device
+    fi
+else
+    printf '\nPhysical-device launch check not selected (use --device).\n'
+fi
+
 printf '\nChecks: %s | passed: %s | failed: %s\n' "$checks" "$((checks - failures))" "$failures"
-printf '%s\n' 'Live Discord/Drive/YouTube/torrent/FTP, database and physical-device checks still require integration testing.'
+printf '%s\n' 'See docs/INTEGRATION_TESTS.md for live fixtures and remaining manual device checks.'
 if (( failures )); then
     printf '%s\n' 'RELEASE GATE FAILED. Do not build or publish release files.' >&2
     exit 1

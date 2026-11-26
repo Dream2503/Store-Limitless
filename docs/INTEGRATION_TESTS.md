@@ -1,0 +1,85 @@
+# Live integration testing
+
+The ordinary regression gate is offline and does not need provider credentials. The opt-in live checks in `tests/integration/live_checks.py` use the running StoreLimitless API and FTP server rather than mock provider adapters. They do not start, build, deploy or publish the app.
+
+## Prepare a disposable environment first
+
+1. Run a separate LOCAL StoreLimitless instance on loopback, with a disposable PostgreSQL database, Redis instance and dedicated Discord storage channel/bot configuration. Use the application's existing local-only configuration mechanism. Never point these checks at personal/production data or a shared production Discord channel.
+2. Create two test accounts through the normal registration UI, with usernames starting `sltest_` (for example `sltest_primary` and `sltest_other`). Use unique test-only passwords. The second account is required for the database ownership test. Use accounts that have no unrelated active jobs; login/refresh intentionally purges expired trash.
+3. Keep a private JSON configuration **outside the repository**, with permissions restricted to your user. Set `STORELIMITLESS_TEST_CONFIG` to its absolute path. The runner never imports or modifies `core/utils/env.py`. Do not paste real credentials into this file's tracked example or commit them. PostgreSQL access should be restricted to read-only SELECTs on the relevant test tables, and Redis access to reads of the designated test metadata.
+4. Prepare small, authorized, stable source fixtures: an HTTP file and directory listing, a publicly accessible Google Drive file and folder, a short video you own or have permission to download on YouTube, and a seeded torrent of your own files. Use the actual production import output filenames relative to the newly created test folder, including any nested root directory. Record SHA-256 hashes independently from known-good fixture bytes. Use `sha256sum FILE` on Linux. For YouTube the expected hash must be the exact stored container produced by the tested format selection/mux configuration; provider changes or mux output differences require investigating and updating a known-good fixture, not accepting arbitrary bytes.
+5. Install the existing requirements and run the test gate from the source checkout. The live tests expect the desktop/Redis backend, not the embedded Android SQLite backend. Each provider must be reachable by the test server, and external tools (e.g. yt-dlp, FFmpeg, libtorrent, Playwright when needed) must already work there.
+
+Example structure of the **private** JSON file. Replace every illustrative URL, password, connection string, serial and hash with your own authorized test fixture values. The placeholder strings are intentionally not valid fixtures.
+
+```json
+{
+  "disposable": true,
+  "api_url": "http://127.0.0.1:8000",
+  "account": {"username": "sltest_primary", "password": "REPLACE_TEST_PASSWORD"},
+  "other_account": {"username": "sltest_other", "password": "REPLACE_TEST_PASSWORD"},
+  "postgres_dsn": "REPLACE_READ_ONLY_TEST_DSN",
+  "redis_url": "REPLACE_TEST_REDIS_URL",
+  "ftp_port": 2121,
+  "timeout": 300,
+  "fixtures": {
+    "http": {"url": "http://127.0.0.1:8765/sample.bin", "sha256": {"sample.bin": "REPLACE_SHA256"}},
+    "http_directory": {"url": "http://127.0.0.1:8765/folder/", "sha256": {"folder/sample.bin": "REPLACE_SHA256"}},
+    "drive": {"url": "https://drive.google.com/file/d/REPLACE_ID/view", "sha256": {"sample.bin": "REPLACE_SHA256"}},
+    "drive_folder": {"url": "https://drive.google.com/drive/folders/REPLACE_ID", "sha256": {"folder/sample.bin": "REPLACE_SHA256"}},
+    "youtube": {"url": "https://www.youtube.com/watch?v=REPLACE_ID", "sha256": {"sample.mp4": "REPLACE_SHA256"}},
+    "torrent": {"url": "magnet:?xt=urn:btih:REPLACE_HASH", "sha256": {"folder/sample.bin": "REPLACE_SHA256"}, "selected_files": [0]}
+  },
+  "adb_serial": "REPLACE_DEVICE_SERIAL",
+  "android_package": "com.storelimitless.mobile"
+}
+```
+
+Only selected services' configuration fields are required; for Discord only the disposable acknowledgement, API URL and primary account are needed. All fixtures are required for the full integration group; missing configuration is a failure, not a skip. Omit selected_files to import all files, or supply valid indices for HTTP directories/torrents. Paths in this example are illustrative; consult the actual source listing and expected import layout.
+
+## Run
+
+```bash
+export STORELIMITLESS_TEST_CONFIG="$HOME/.config/storelimitless/integration.json"
+./run_tests.sh --python-only --integration=discord
+./run_tests.sh --python-only --integration=drive
+./run_tests.sh --python-only --integration=database
+./run_tests.sh --integration
+./run_tests.sh --android --integration --device
+```
+
+The final command adds the Android compilation, all nine live service checks and the physical launch smoke test to the default gate. `--device` alone can be used with `--python-only` and a device-only configuration (disposable acknowledgement, ADB serial and optionally package). If a prerequisite check fails, live stages are not started. A selected live check failing or timing out makes the release gate nonzero. No mode invokes build.sh. Integration stage totals are reported separately from Python unittest counts.
+
+## Assertions
+
+| Live check | Real behavior exercised |
+|---|---|
+| discord | Ready endpoint, actual API upload of 10 MiB + 4 bytes, multiple stored parts, full download SHA-256, exact cross-part HTTP 206 range and Content-Range |
+| http | Direct HTTP source import, terminal job status, expected file inventory and downloaded SHA-256 |
+| http_directory | HTTP listing import, optional file selection, exact relative file inventory and SHA-256 |
+| drive | Google Drive file import and content integrity |
+| drive_folder | Drive folder import, nested file inventory and content integrity |
+| youtube | YouTube import through configured yt-dlp/media pipeline, expected output inventory and exact SHA-256 |
+| torrent | Real magnet import with configured peers, optional selected file indices, expected file inventory and SHA-256 |
+| ftp | Incorrect password rejection, real FTP login, STOR, listing, rename, RETR, REST resume, byte-for-byte HTTP download of the FTP-created file |
+| database | Invalid password rejection, stored bcrypt hash, PostgreSQL and Redis file-record consistency, second-account access denial, rename, trash, restore, cache rebuild, copy, move, persisted session revocation and private-link invalidation |
+| device | Authorized ADB device selected, standard emulator flags rejected, installed package, activity launch, process alive and foreground activity |
+
+Each service creates its own unique /home/sltest-UUID workspace. The runner normally dismisses terminal jobs and deletes only that workspace through the application's trash/permanent-delete routes, and logs out. If a job remains active it requests cancellation and retains the workspace for inspection rather than racing deletion. A failure during cleanup is a failed check. Accounts are not deleted. The current application deletes file metadata, not necessarily remote Discord attachment messages: test uploads may leave remote attachments. Clean the dedicated Discord channel yourself after confirming no remaining references. Never run this suite against your real storage account. The download verifier limits each file to 128 MiB and has a read deadline; the production import itself may download more before verification, so choose small fixtures in advance.
+
+## Physical Android verification beyond launch
+
+Enable USB debugging on a disposable, authorized phone, connect it, install the intended test APK separately, and use `adb devices` locally to get its serial. The runner does not install APKs, clear app data, enter credentials or force-stop other apps. Unlock the test phone and allow debugging. The automated check is **only** a real launch smoke test, not a Media3 instrumentation suite.
+
+Before shipping, perform these additional checks on the installed test APK with the test account and real test media:
+
+- Sign in, browse folders, upload and download a file and compare its hash with the original; background and resume a transfer; cancel a transfer and check cleanup.
+- Play a known MP4 and MKV with multiple audio and subtitle tracks; verify first-frame latency, seeking across storage parts, playback controls, subtitle selection, audio switching, fullscreen and Back behavior. Inspect first-frame/byte metrics without exposing signed URLs. Measure actual bytes at first frame rather than assuming 10 MiB is sufficient for every media container.
+- Test network loss/recovery, rotation, WebView/native state restoration, notifications and the Android cache-clear action, verifying that active transfers and metadata survive.
+- Check PDF/image/text previews and supported device codecs. Record APK version, Android API level, fixture identity and observed result. A successful launch alone is not proof of playback.
+
+Still not covered by this suite: physical UI automation and native media assertions, browser end-to-end tests, actual diskless production limits or rolling libtorrent storage reclamation, CDN expiry/retry stress, and full PostgreSQL backup/restore. These require additional targeted integration or performance work.
+
+## Validation
+
+The six new offline harness tests and all 74 existing unit/regression tests passed (80 total) in the reconstructed local Python checkout. The updated runner's Python-only path passed and selecting integration without configuration failed as intended. The actual live fixtures, disposable service configuration and authorized ADB device are not available in the coding environment, so none of the nine live checks or the physical launch check has been executed against real services/device here. Run them in the configured test environment to obtain actual results.

@@ -536,11 +536,15 @@ and the helpers used for direct HTTP (S), Google Drive, and YouTube downloads.
    to unselected files, focusing payload transfer on the requested files.
 4. Progress reports the selected payload's byte total, connected peers, and seed count. The resolved torrent name is propagated into the active job
    state.
-5. Libtorrent writes selected payloads into a temporary directory under `TRANSFER_PATH`. For each file, the downloader waits until every torrent
-   piece covering the next contiguous 10 MiB range is fully verified and written to disk. It then exposes that safe prefix to
-   `core.transfer.file_upload()`, whose growing-file uploader sends each 10 MiB part while libtorrent continues downloading. Files smaller than one
-   Discord parts are uploaded when complete; the final partial part is sent after the producer finishes. Unselected files are not imported.
-6. The torrent session remains active while verified chunks are being uploaded, then is stopped after all selected file uploads finish.
+5. Libtorrent writes selected payloads into a temporary directory under `TRANSFER_PATH`. For each file, a producer waits until every torrent
+   piece covering the next contiguous 10 MiB range is fully verified and written to disk. As soon as the first safe range is available (or the entire
+   file is ready when it is smaller than one storage part), that file receives a ticket in the shared Redis FIFO. If an HTTP-directory or other
+   ingestion file currently holds the whole-file upload slot, the torrent file waits in that queue. Once admitted, `core.transfer.file_upload()`
+   streams each safe 10 MiB part while the producer waits for the next verified range. Files smaller than one Discord part are uploaded when complete;
+   the final partial part is sent after the producer finishes. Unselected files are not imported.
+6. Libtorrent's finished/seeding state only describes source downloading; it does not mean Discord uploads have finished. The torrent import loop
+   stays alive until every selected file's upload task has completed or failed, including tickets that waited behind other ingestion sources. Only
+   then is the torrent session stopped.
 7. The downloader validates each selected torrent-relative path and recreates the torrent root and nested directories beneath the selected StoreLimitless
    destination. Existing trashed directories with matching paths are restored when needed.
 8. The first uploaded file uses the import's initial database record; remaining files receive their own records. The shared Redis upload FIFO still

@@ -8,7 +8,7 @@ import {ThemeToggle} from "../../../ThemeContext.jsx";
 import InviteDialog from "./InviteDialog.jsx";
 import {partyId, partyRequest, watchPartiesAvailable} from "../watchPartyApi.js";
 import useWatchPartyPlayback from "../hooks/useWatchPartyPlayback.js";
-import {describeVideoError} from "./videoPlaybackErrors.js";
+import {describeVideoError, checkMatroskaStream} from "./videoPlaybackErrors.js";
 import {attachBrowserMatroskaPlayer, isMatroskaVideo, mapDetectedSourceTracks, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
 
 /**
@@ -228,7 +228,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const [centerFeedback, setCenterFeedback] = useState(null);
     const [seekFeedback, setSeekFeedback] = useState(null);
     const [holdSpeedActive, setHoldSpeedActive] = useState(false);
-    const [activeSource, setActiveSource] = useState(streamUrl);
+    const activeSource = streamUrl;
+    const [streamCheck, setStreamCheck] = useState(null);
     const nativeBridge = useMemo(() => window.AndroidTransfers, []);
     const isNativeMedia3 = !party && typeof nativeBridge?.openNativeVideo === "function";
     const isAndroidWebView = Boolean(nativeBridge && typeof nativeBridge.downloadFile === "function");
@@ -1235,6 +1236,15 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         }
     }, [armBufferWatchdog, browserShakaFailedFor, clearBufferWatchdog, currentTime, isNativeMedia3, matroskaSource, nativeBridge, streamUrl]);
 
+    useEffect(() => {
+        if (!active || isNativeMedia3 || !matroskaSource || !streamUrl || !playbackError) return;
+        const controller = new AbortController();
+        void checkMatroskaStream(streamUrl, controller.signal).then(result => {
+            if (!controller.signal.aborted) setStreamCheck({source: streamUrl, result});
+        });
+        return () => controller.abort();
+    }, [active, isNativeMedia3, matroskaSource, playbackError, streamUrl]);
+
     const openWithAnotherPlayer = useCallback(() => {
         const bridge = window.AndroidTransfers;
         if (typeof bridge?.openVideoExternally !== "function" || !activeSource) return;
@@ -1731,7 +1741,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         };
     }, [isNativeMedia3, nativeBridge]);
 
-    useEffect(() => { setActiveSource(streamUrl); }, [streamUrl]);
+
 
     const bufferedWidth = Math.max(0, Math.min(100, bufferedPercent));
     const playedWidth = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
@@ -1850,6 +1860,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             {playbackError && <div className="absolute inset-0 z-[18] flex flex-col items-center justify-center gap-3 bg-black/90 px-5 text-center">
                 <span className="material-symbols-outlined text-[38px] text-[#ff767d]" aria-hidden="true">play_disabled</span>
                 <p className="max-w-lg text-sm leading-6 text-white">{playbackError}</p>
+                {!isNativeMedia3 && matroskaSource && <p role="status" className="max-w-lg text-xs leading-5 text-[#a0b3a7]">{streamCheck?.source === streamUrl ? streamCheck.result : "Checking the original MKV stream header…"}</p>}
                 <div className="flex flex-wrap items-center justify-center gap-2">
                     <button type="button" onClick={partyViewer ? () => window.location.reload() : retryPlayback} className="rounded-md border border-[#3ecf8e]/50 bg-[#17643d] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d794a]">{partyViewer ? "Reconnect player" : "Retry playback"}</button>
                     {typeof window.AndroidTransfers?.openVideoExternally === "function" && <button type="button" onClick={openWithAnotherPlayer} className="rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15">Open with another player</button>}
@@ -2310,7 +2321,9 @@ export default function ViewFile({active = true} = {}) {
     }, [downloadUrl, fileId, privateFile, publicToken]);
 
     /** @type {[VideoSource | null, import("react").Dispatch<import("react").SetStateAction<VideoSource | null>>]} */
-    const [source, setSource] = useState(null);
+    const [videoSource, setSource] = useState(null);
+    const sourceKey = publicToken ? "public:" + publicToken : "private:" + fileId;
+    const source = videoSource?.key === sourceKey ? videoSource : null;
     const [status, setStatus] = useState("Preparing video…");
     const [error, setError] = useState("");
     const [copyStatus, setCopyStatus] = useState("");
@@ -2473,7 +2486,7 @@ export default function ViewFile({active = true} = {}) {
         setError("");
 
         if (publicToken) {
-            setSource({streamUrl: `${API_URL}/public/stream/${encodeURIComponent(publicToken)}`});
+            setSource({key: sourceKey, streamUrl: `${API_URL}/public/stream/${encodeURIComponent(publicToken)}`});
             return () => {
                 cancelled = true;
             };
@@ -2499,7 +2512,7 @@ export default function ViewFile({active = true} = {}) {
                 const data = await response.json();
                 if (!response.ok) throw new Error(data.detail || "Could not open this file.");
                 if (!data.public_token) throw new Error("The server did not return a public stream token.");
-                if (!cancelled) setSource({streamUrl: `${API_URL}/public/stream/${data.public_token}`});
+                if (!cancelled) setSource({key: sourceKey, streamUrl: `${API_URL}/public/stream/${data.public_token}`});
             } catch (err) {
                 if (!cancelled) setError(err.message || "Could not open this file.");
             }
@@ -2508,7 +2521,7 @@ export default function ViewFile({active = true} = {}) {
         return () => {
             cancelled = true;
         };
-    }, [fileId, kind, navigate, publicToken]);
+    }, [fileId, kind, navigate, publicToken, sourceKey]);
 
     return (<div className={`absolute inset-0 z-10 flex h-screen flex-col ${kind === "video" && typeof window.AndroidTransfers?.openNativeVideo === "function" ? "bg-transparent" : "bg-[#0b0f0c]"} text-[#f3f7f4]`}
                  style={{
@@ -2690,6 +2703,7 @@ export default function ViewFile({active = true} = {}) {
                     </div>) : (<div className="flex h-full w-full min-h-0 flex-col">
                         <div className="min-h-0 min-w-0 flex-1">
                             <VideoPlayer
+                                key={source.streamUrl}
                                 file={{name}}
                                 streamUrl={source.streamUrl}
                                 heightClass="h-full"

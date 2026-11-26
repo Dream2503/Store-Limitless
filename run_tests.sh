@@ -6,11 +6,12 @@ cd "$ROOT"
 
 usage() {
     cat <<'EOF'
-Usage: ./run_tests.sh [--python-only] [--android]
+Usage: ./run_tests.sh [--python-only] [--android] [--coverage]
 
 Default: Python unit tests, Python/shell syntax, React lint/build,
          and Next.js proxy lint/build. No deployment or release publishing.
 --python-only  Run Python tests and source/shell syntax checks only.
+--coverage     Generate Python branch coverage reports (requires coverage.py).
 --android      Also compile Android debug Kotlin and run Gradle debug unit tests.
                Requires an already configured Android toolchain/workspace.
 Environment: PYTHON (Python executable), GRADLE_BIN (Gradle executable).
@@ -20,10 +21,12 @@ EOF
 
 PYTHON_ONLY=0
 ANDROID=0
+COVERAGE=0
 for arg in "$@"; do
     case "$arg" in
         --python-only) PYTHON_ONLY=1 ;;
         --android) ANDROID=1 ;;
+        --coverage) COVERAGE=1 ;;
         -h|--help) usage; exit 0 ;;
         *) printf 'Unknown option: %s\n' "$arg" >&2; usage >&2; exit 2 ;;
     esac
@@ -110,13 +113,38 @@ syntax_shell() {
 
 unit_tests() {
     # unittest discovery can report success with zero tests. Treat that as failure.
-    "$PY" - <<'PY'
+    STORELIMITLESS_TEST_COVERAGE="$COVERAGE" "$PY" - <<'PY'
+import os
+from pathlib import Path
 import sys
 import unittest
+
+cov = None
+if os.environ.get("STORELIMITLESS_TEST_COVERAGE") == "1":
+    try:
+        import coverage
+    except ImportError:
+        sys.exit("Coverage requires coverage.py. Install it with: python -m pip install coverage")
+    output = Path("build/test-coverage")
+    output.mkdir(parents=True, exist_ok=True)
+    cov = coverage.Coverage(
+        branch=True, config_file=False, data_file=str(output / ".coverage"),
+        source=["core", "backend/database", "backend/server", "backend/ftp"],
+        omit=["*/core/utils/env.py"],
+    )
+    cov.set_option("report:include_namespace_packages", True)
+    cov.start()
 suite = unittest.defaultTestLoader.discover('tests', pattern='test_*.py')
 if not suite.countTestCases():
     sys.exit('No tests discovered')
 result = unittest.TextTestRunner(verbosity=2).run(suite)
+if cov is not None:
+    cov.stop()
+    cov.save()
+    cov.report(show_missing=True)
+    cov.html_report(directory=str(output / "html"))
+    cov.json_report(outfile=str(output / "coverage.json"))
+    print(f"Python branch coverage: {output / 'html' / 'index.html'}")
 # Do not silently accept skipped regression checks in a release gate.
 if result.skipped:
     print(f'{len(result.skipped)} tests skipped; release gate is incomplete.', file=sys.stderr)

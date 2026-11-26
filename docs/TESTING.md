@@ -14,6 +14,8 @@ The Android option requires the configured SDK, JDK, Gradle, Chaquopy host Pytho
 - `./run_tests.sh`: Python 3.12+ runtime, Python source syntax, shell syntax, all unittest files under tests/, React lint/build, Next.js proxy lint/build.
 - `./run_tests.sh --python-only`: fast Python and shell checks; does not run web or Android checks.
 - `./run_tests.sh --android`: default checks plus Android debug checks.
+- `./run_tests.sh --coverage`: run the default gate and generate Python branch coverage reports.
+- `./run_tests.sh --python-only --coverage`: run Python tests and coverage without web builds.
 - `./run_tests.sh --help`: list options.
 
 Select a different interpreter with PYTHON=/path/to/python and an installed Gradle with GRADLE_BIN=/path/to/gradle. The default runner requires installed dependencies; it never silently installs them, deploys a service, publishes a release or uploads any payload to Discord. Install Python requirements and run npm ci in frontend/ and backend/storelimitlessbackend/ as needed. A build may need its usual configured environment. Do not publish credentials.
@@ -23,6 +25,10 @@ All selected stages report PASS or FAIL. A failing stage, skipped Python test, m
 The runner reports the selected Python executable and version and stops immediately if Python is older than 3.12.
 
 The Next.js proxy configuration disables interactive agent-upgrade reminders and agent feedback. This prevents a cancelled coding-agent upgrade from failing an otherwise successful build. Review framework security upgrades separately; genuine Next.js build failures remain release-gate failures.
+
+## Coverage reports
+
+Install the optional development tool with `python -m pip install coverage`, then run `./run_tests.sh --python-only --coverage`. The gate writes an HTML report to `build/test-coverage/html/index.html` and JSON to `build/test-coverage/coverage.json`. Reports cover Python application source under core, backend/database, backend/server and backend/ftp; local credential source core/utils/env.py is excluded. Coverage is measured over the source in the checkout, including unexecuted modules, not just the new tests. It is not an end-to-end certification and does not measure JavaScript or Kotlin. No percentage threshold is enforced yet.
 
 ## Developer utilities
 
@@ -45,8 +51,31 @@ The integration utility defaults to a dry run; applying its candidate patch requ
 | test_stream_integration_candidate.py | Candidate Media3 completed-range coalescing wrapper and source guard |
 | test_zip_stream.py | ZIP64 extraction, exact length and resume ranges, duplicate/Unicode names, empty files, CRCs, unsafe paths, invalid source lengths |
 | test_core_helpers.py | Media MIME types, bounded file reads, credential/query/fragment redaction |
+| test_sqlite_metadata.py (10 tests) | Real temporary SQLite Redis adapter: persistence, conditional writes, expiration, atomic counters, locks, sets, sorted queues, metadata updates and account-scoped trees |
+| test_transfer_runtime.py (9 tests) | Real production growing-file uploader with mock Discord sink; part ordering, short tail, producer overlap, progress/ETA and API directory, filename and HTTP(S) input validation |
+| test_storage_runtime.py (11 tests) | Real streaming and cache modules with isolated services; legacy and Media3 ranges, first-fragment delivery, seek, cache eviction/recovery, cancellation, truncated chunks and playback metrics |
+| test_security_ftp.py (8 tests) | Real HMAC signing, tamper and expiration checks, session binding payloads, ZIP selection validation, owner-scoped slug queries with mock database, FTP adapter read/seek/resume and finalize-once with mock transport |
 
 The newly added ZIP tests reproduced a bug in virtual ZIP range reads. Central-directory records were placed at per-file end offsets instead of after all local entries. The production fix advances a cursor starting at central_directory_offset. The regression compares every 17-byte resumed segment with the corresponding bytes of a complete archive and verifies exact reconstruction.
+
+## Feature verification matrix
+
+| Feature | Automated coverage now | Remaining verification |
+|---|---|---|
+| Accounts, authentication, sessions | Signed download/stream link payloads and HMAC | Registration, password hashing, JWT login/logout, durable session revocation |
+| File and directory management, trash | Path/name validation, SQLite account-scoped file trees and deleted metadata | CRUD API routes, rename, move, copy, trash, restore, permanent deletion against test PostgreSQL |
+| Public/private sharing, ZIP | Signature, expiration, selection limits, owner-scoped query arguments, ZIP64 integrity/ranges | Real share routes, permission enforcement and session revocation across accounts |
+| Browser, desktop, SDK, Android upload | Production uploader chunk ordering and growing input, isolated upload primitives, progress | Client workflows and live Discord upload/download, retries, full production diskless migration |
+| HTTP file/directory and Drive file/folder import | HTTP source primitive and growing-file uploader | Production adapters, redirects, interrupted transfers, directory recursion, Drive API |
+| Torrent and YouTube import | Rolling buffer primitive and generic uploader | Real peers, piece verification, storage budget, video/audio selection, muxing and cleanup |
+| FTP | Production file adapters using temporary staging and mock transport | Live login, REST resume, uploads/downloads, folder and file commands, disconnect behavior |
+| Download and streaming | Real range orchestration with fake storage, ordered downloads, priority scheduler, cache, metrics | Live CDN refresh, HTTP route headers, actual bytes and first-frame performance |
+| Media and previews | MIME selection and stream ranges | Browser playback, PDF/image/text previews, Media3 tracks, subtitles, seek and device rendering |
+| PostgreSQL/Redis and Android SQLite | Real temporary SQLite adapter primitives and file-tree projection | PostgreSQL transactions and recovery, Redis server, ingestion Lua/lease parity and backup/restore |
+| React and Next.js | Existing lint/build gates | Browser E2E, proxy requests, tunnel failover and client auth state |
+| Android, desktop, SDK and release | Optional Android debug build and JVM task, existing source/build syntax | Physical devices, Linux/Windows packaged variants, SDK API, license/artifact integrity and release smoke tests |
+
+A feature listed with remaining verification is not certified. These tests intentionally use temporary paths and fake service boundaries; they do not read user credentials or alter live data.
 
 ## Remaining integration checks
 
@@ -56,4 +85,4 @@ The diskless and torrent-buffer tests cover isolated primitives only; they do no
 
 ## Validation of this change
 
-36 Python tests passed in a local subset of the pinned repository, with the tested existing module/test files matched by Git blob hashes. The runner's Python-only path and failure/argument handling were exercised in that subset. The full repository could not be cloned in the execution environment; shell syntax of the runner was checked, not every release script. Web dependencies, full release build, Android and live integrations were unavailable and were not certified. Run the complete gate in your configured checkout before publishing.
+74 Python tests passed (36 existing + 38 new) in a locally reconstructed subset of main at f2b77bf. The production source modules used by the new tests and the committed test contents were matched by Git blob hashes. The Python-only coverage gate generated HTML and JSON reports successfully. Coverage percentages from this subset do not represent the complete repository. Full checkout, web dependencies, Android toolchain and live integrations were unavailable; only runner syntax, not the full release scripts, was independently verified here. Run the complete gate in your configured checkout before publishing.

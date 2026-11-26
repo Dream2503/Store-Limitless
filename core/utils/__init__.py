@@ -83,7 +83,8 @@ def sanitize_sensitive_urls(value: str) -> str:
 
             netloc = f"{hostname}:{port}" if port is not None else hostname
             safe_query = "<redacted>" if parsed.query else ""
-            safe_url = urlunsplit((parsed.scheme, netloc, parsed.path, safe_query, ""))
+            safe_path = re.sub(r"(/public/stream/)watch-[^/]+", r"\1<redacted-watch-ticket>", parsed.path)
+            safe_url = urlunsplit((parsed.scheme, netloc, safe_path, safe_query, ""))
             return safe_url + trailing
 
         except ValueError:

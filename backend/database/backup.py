@@ -92,6 +92,13 @@ def _foreign_keys_referencing(
             ON child_namespace.oid = child_table.relnamespace
         WHERE constraint_row.contype = 'f'
           AND constraint_row.confrelid = %s::regclass
+          AND EXISTS (
+              SELECT 1 FROM pg_attribute AS referenced_column
+              WHERE referenced_column.attrelid = constraint_row.confrelid
+                AND referenced_column.attname = 'id'
+                AND referenced_column.attnum = ANY(constraint_row.confkey)
+                AND NOT referenced_column.attisdropped
+          )
         ORDER BY child_namespace.nspname, child_table.relname, constraint_row.conname
         """,
         (f"public.{table_name}",),
@@ -201,7 +208,7 @@ def _compact_directory_ids(connection: psycopg.Connection[Any]) -> int:
 
 
 def _compact_file_ids(connection: psycopg.Connection[Any]) -> int:
-    """Compact file IDs after verifying that no database foreign keys reference them."""
+    """Compact numeric file IDs, ignoring FKs to stable non-ID keys such as public_slug."""
 
     mapping_name, changed = _create_id_map(connection, FILE_TABLE)
     if mapping_name is None:

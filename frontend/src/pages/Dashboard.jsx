@@ -2637,6 +2637,7 @@ export default function DashboardPage({active = true} = {}) {
         </div>)}
 
         <DashboardWorkspace
+            active={active}
             key={active ? `active:${location.pathname}` : "inactive"}
             activeTab={activeTab}
             handleTabChange={handleTabChange}

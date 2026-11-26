@@ -1,0 +1,45 @@
+import {API_URL} from "../../api.js";
+import {endAuthSession, getToken} from "./utils.js";
+
+// The native Android runtime is intentionally not part of this rollout.
+// Local browser access remains available for development.
+export const watchPartiesAvailable = () => !window.AndroidTransfers;
+
+export function partyId() {
+    if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    const hex = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+    return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join("-");
+}
+
+export async function partyRequest(path, {method = "GET", body, signal} = {}) {
+    const token = getToken();
+    if (!token) throw new Error("Please sign in again.");
+    const timeout = new AbortController();
+    const timer = window.setTimeout(() => timeout.abort(), 12000);
+    const abort = () => timeout.abort();
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, {once: true});
+    try {
+        const response = await fetch(API_URL + "/auth/watch-parties" + path, {
+            method, cache: "no-store", signal: timeout.signal,
+            headers: {Authorization: "Bearer " + token, ...(body ? {"Content-Type": "application/json"} : {})},
+            ...(body ? {body: JSON.stringify(body)} : {}),
+        });
+        if (response.status === 401 && getToken() === token) endAuthSession(token);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            const error = new Error(typeof data.detail === "string" ? data.detail : "Watch party request failed (" + response.status + ").");
+            error.status = response.status;
+            throw error;
+        }
+        return data;
+    } finally {
+        window.clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+    }
+}
+
+export const watchStreamUrl = token => API_URL + "/public/stream/" + encodeURIComponent(token);

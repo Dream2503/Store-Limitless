@@ -463,16 +463,36 @@ async def public_file_metadata(token: str, request: Request) -> JSONResponse:
 async def public_stream(token: str, request: Request) -> Response:
     """Stream a file with single-range and validator support for seeking/resuming."""
 
-    file = await _owned_public_file(token, request)
-    return await _file_response(file, request, attachment=False)
+    if token.startswith("watch-"):
+        from .watch_parties import resolve_stream
+        try:
+            file = await resolve_stream(token)
+        except HTTPException as error:
+            raise HTTPException(error.status_code, error.detail, headers=_public_cors_headers(request)) from error
+    else:
+        file = await _owned_public_file(token, request)
+    response = await _file_response(file, request, attachment=False)
+    if token.startswith("watch-"):
+        response.headers["Cache-Control"] = "private, no-store, no-transform"
+    return response
 
 
 @router.head("/stream/{token}")
 async def public_stream_head(token: str, request: Request) -> Response:
     """Expose media type, size, and range support without streaming the file body."""
 
-    file = await _owned_public_file(token, request)
-    return await _file_response(file, request, attachment=False, head_only=True)
+    if token.startswith("watch-"):
+        from .watch_parties import resolve_stream
+        try:
+            file = await resolve_stream(token)
+        except HTTPException as error:
+            raise HTTPException(error.status_code, error.detail, headers=_public_cors_headers(request)) from error
+    else:
+        file = await _owned_public_file(token, request)
+    response = await _file_response(file, request, attachment=False, head_only=True)
+    if token.startswith("watch-"):
+        response.headers["Cache-Control"] = "private, no-store, no-transform"
+    return response
 
 
 

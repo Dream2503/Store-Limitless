@@ -5,6 +5,9 @@ import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils
 import {API_URL, STABLE_API_PROXY_ORIGIN} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
+import InviteDialog from "./InviteDialog.jsx";
+import {partyId, partyRequest, watchPartiesAvailable} from "../watchPartyApi.js";
+import useWatchPartyPlayback from "../hooks/useWatchPartyPlayback.js";
 import {attachBrowserMatroskaPlayer, isMatroskaVideo, mapDetectedSourceTracks, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
 
 /**
@@ -141,9 +144,11 @@ function raiseTextTrackCues(track) {
 
 const PLAYER_SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
-function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
+export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange, party = null, onPosition}) {
     const wrapRef = useRef(null);
     const videoRef = useRef(null);
+    const partyViewer = Boolean(party && !party.owner);
+    const {needsGesture, enablePlayback} = useWatchPartyPlayback(videoRef, party, active);
     const progressRef = useRef(null);
     const controlsTimerRef = useRef(null);
     const feedbackTimerRef = useRef(null);
@@ -224,7 +229,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const [holdSpeedActive, setHoldSpeedActive] = useState(false);
     const [activeSource, setActiveSource] = useState(streamUrl);
     const nativeBridge = useMemo(() => window.AndroidTransfers, []);
-    const isNativeMedia3 = typeof nativeBridge?.openNativeVideo === "function";
+    const isNativeMedia3 = !party && typeof nativeBridge?.openNativeVideo === "function";
     const matroskaSource = isMatroskaVideo(file?.name);
     const useBrowserShaka = Boolean(!isNativeMedia3 && matroskaSource && streamUrl && browserShakaFailedFor !== streamUrl);
     const playerTrackGroups = isNativeMedia3 ? nativeTracks : browserTracks;
@@ -1248,6 +1253,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     }, [isNativeMedia3, nativeBridge]);
 
     const handleSurfacePointerDown = useCallback((event) => {
+        if (partyViewer) return;
         if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
         if (event.pointerType !== "touch" || !event.isPrimary) return;
         surfaceTouchRef.current = {id: event.pointerId, x: event.clientX, y: event.clientY, moved: false};
@@ -1278,7 +1284,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             revealControls();
             longPressTimerRef.current = null;
         }, 500);
-    }, [isNativeMedia3, nativeBridge, playbackRate, playing, revealControls]);
+    }, [isNativeMedia3, nativeBridge, partyViewer, playbackRate, playing, revealControls]);
 
     // A release outside the video surface must still cancel the temporary speed.
     useEffect(() => {
@@ -1309,6 +1315,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     }, [restoreLongPressSpeed]);
 
     const handleSurfacePointerUp = useCallback((event) => {
+        if (partyViewer) return;
         if (event.pointerType !== "touch" || !event.isPrimary) return;
         const start = surfaceTouchRef.current;
         surfaceTouchRef.current = null;
@@ -1349,7 +1356,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             toggleSurfaceControls();
             lastTouchTapRef.current = {side, time: now};
         }
-    }, [isNativeMedia3, restoreLongPressSpeed, revealControls, seekBy, toggleSurfaceControls]);
+    }, [isNativeMedia3, partyViewer, restoreLongPressSpeed, revealControls, seekBy, toggleSurfaceControls]);
 
     const handleVideoClick = useCallback((event) => {
         if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
@@ -1435,7 +1442,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     }, [active, isNativeMedia3, nativeBridge, togglePlayback]);
 
     const handleKeyboardShortcut = useCallback((event) => {
-        if (!active) return;
+        if (!active || partyViewer) return;
         const target = event.target;
         const tagName = target?.tagName?.toLowerCase();
         if (tagName === "input" || tagName === "textarea" || tagName === "select" || target?.isContentEditable) return;
@@ -1559,7 +1566,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         if (key === "," && livePaused) { event.preventDefault(); seekBy(-1 / 30, false); return; }
         if (key === "." && livePaused) event.preventDefault(), seekBy(1 / 30, false);
     }, [
-        active, captionsOn, changeVolume, duration, fullscreen, isNativeMedia3, muted, trackMenuType,
+        active, captionsOn, changeVolume, duration, fullscreen, isNativeMedia3, muted, partyViewer, trackMenuType,
         nativeBridge, playbackRate, playing, revealControls, seekBy, seekTo, showShortcuts, showCenterFeedback,
         textTracks.length, toggleCaptions, toggleFullscreen, toggleMute, togglePlayback, volume,
     ]);
@@ -1784,7 +1791,8 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 preload="metadata"
                 playsInline
                 controls={false}
-                disablePictureInPicture={false}
+                disablePictureInPicture={partyViewer}
+                disableRemotePlayback={partyViewer}
                 aria-label={file?.name || "Video preview"}
                 onPointerDown={isNativeMedia3 ? undefined : handleSurfacePointerDown}
                 onPointerUp={isNativeMedia3 ? undefined : handleSurfacePointerUp}
@@ -1800,7 +1808,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                     if (Number.isFinite(event.currentTarget.duration)) setDuration(event.currentTarget.duration);
                     updateBuffered();
                 }}
-                onTimeUpdate={(event) => { setCurrentTime(event.currentTarget.currentTime || 0); updateBuffered(); }}
+                onTimeUpdate={(event) => { const position = event.currentTarget.currentTime || 0; setCurrentTime(position); onPosition?.(position); updateBuffered(); }}
                 onProgress={updateBuffered}
                 onPlay={() => { setPlaying(true); setBuffering(false); clearBufferWatchdog(); revealControls(); }}
                 onPause={() => {
@@ -1824,7 +1832,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 }}
                 onRateChange={(event) => {
                     // The temporary 2× hold must not overwrite the user's saved speed.
-                    if (!longPressActiveRef.current && !spaceHoldActiveRef.current) {
+                    if (!partyViewer && !longPressActiveRef.current && !spaceHoldActiveRef.current) {
                         setPlaybackRate(event.currentTarget.playbackRate);
                     }
                 }}
@@ -1836,7 +1844,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 <span className="material-symbols-outlined text-[38px] text-[#ff767d]" aria-hidden="true">play_disabled</span>
                 <p className="max-w-lg text-sm leading-6 text-white">{playbackError}</p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                    <button type="button" onClick={retryPlayback} className="rounded-md border border-[#3ecf8e]/50 bg-[#17643d] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d794a]">Retry playback</button>
+                    <button type="button" onClick={partyViewer ? () => window.location.reload() : retryPlayback} className="rounded-md border border-[#3ecf8e]/50 bg-[#17643d] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d794a]">{partyViewer ? "Reconnect player" : "Retry playback"}</button>
                     {typeof window.AndroidTransfers?.openVideoExternally === "function" && <button type="button" onClick={openWithAnotherPlayer} className="rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15">Open with another player</button>}
                 </div>
             </div>}
@@ -1844,12 +1852,12 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             {centerFeedback && <div key={centerFeedback.sequence} className="ytp-feedback" aria-live="polite">{icon(centerFeedback.kind === "play" ? "play" : centerFeedback.kind === "pause" ? "pause" : centerFeedback.kind === "muted" ? "muted" : centerFeedback.kind === "speed" ? "speed" : "volume", 32)}{centerFeedback.label && <span>{centerFeedback.label}</span>}</div>}
             {seekFeedback && <div className={"ytp-seek " + seekFeedback.side} aria-live="polite">{icon(seekFeedback.side === "left" ? "back" : "forward", 28)}<span>{seekFeedback.label}</span></div>}
 
-            <button type="button" className="ytp-center" inert={pausedCleanView} aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause (K)" : "Play (K)"} onClick={(event) => { event.stopPropagation(); togglePlayback(); }}>
+            {!partyViewer && <button type="button" className="ytp-center" inert={pausedCleanView} aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause (K)" : "Play (K)"} onClick={(event) => { event.stopPropagation(); togglePlayback(); }}>
                 {icon(playing ? "pause" : "play", 38)}
-            </button>
+            </button>}
 
             <div className="ytp-controls" inert={pausedCleanView} aria-label="Video controls">
-                <div
+                {!partyViewer && <div
                     ref={progressRef}
                     className="ytp-progress"
                     role="slider"
@@ -1869,10 +1877,13 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                     <div className="ytp-track"><div className="ytp-buffered" style={{width: bufferedWidth + "%"}} /><div className="ytp-played" style={{width: playedWidth + "%"}} /></div>
                     <div className="ytp-knob" style={{left: playedWidth + "%"}} />
                     {hoverProgress.visible && <div className="ytp-tooltip" style={{left: hoverProgress.x}}>{formatTime(hoverProgress.time)}</div>}
-                </div>
+                </div>}
 
                 <div className="ytp-controls-row">
-                    <button type="button" className="ytp-button" aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause (K)" : "Play (K)"} onClick={togglePlayback}>{icon(playing ? "pause" : "play")}</button>
+                    {!partyViewer && <button type="button" className="ytp-button" aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause (K)" : "Play (K)"} onClick={togglePlayback}>{icon(playing ? "pause" : "play")}</button>}
+                    {party?.owner && <><button type="button" className="ytp-button" aria-label="Rewind 10 seconds" title="Rewind 10 seconds" onClick={() => seekBy(-10)}>{icon("back")}</button>
+                        <button type="button" className="ytp-button" aria-label="Forward 10 seconds" title="Forward 10 seconds" onClick={() => seekBy(10)}>{icon("forward")}</button></>}
+                    {partyViewer && <span className="px-1 text-[10px] text-white/80">Host controls playback</span>}
                     <div className="ytp-volume">
                         <button type="button" className="ytp-button" aria-label={muted || volume === 0 ? "Unmute" : "Mute"} title={muted || volume === 0 ? "Unmute (M)" : "Mute (M)"} onClick={() => { toggleMute(); setVolumeExpanded((value) => !value); }}>{icon(muted || volume === 0 ? "muted" : "volume")}</button>
                         <input className="ytp-volume-slider" type="range" min={0} max={2} step={0.01} value={muted ? 0 : volume} aria-label="Volume" title={"Volume " + Math.round(volume * 100) + "%"} onChange={(event) => changeVolume(Number(event.target.value))} />
@@ -1889,6 +1900,9 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 </div>
             </div>
 
+            {partyViewer && needsGesture && party?.state?.playing && <div className="absolute inset-0 z-[35] flex items-center justify-center bg-black/50">
+                <button type="button" onClick={enablePlayback} className="rounded-lg bg-[#17643d] px-5 py-3 text-sm font-semibold text-white">Enable synchronized playback</button>
+            </div>}
             {trackMenuType && <div className="ytp-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setTrackMenuType(""); }}>
                 <div className="ytp-modal" role="dialog" aria-modal="true" aria-labelledby="ytp-track-title">
                     <div className="ytp-modal-header">
@@ -2023,6 +2037,9 @@ export default function ViewFile({active = true} = {}) {
     const [shareStatus, setShareStatus] = useState("");
     const [shareError, setShareError] = useState("");
     const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
+    const [inviteOpen, setInviteOpen] = useState(false);
+    const inviteRoomIdRef = useRef(null);
+    const invitePositionRef = useRef(0);
     const [previewActions, setPreviewActions] = useState(null);
     const shareCopyTimer = useRef(null);
     const mobileActionsRef = useRef(null);
@@ -2051,6 +2068,12 @@ export default function ViewFile({active = true} = {}) {
     const privateFile = privateFileMetadata?.routeId === String(fileId) ? privateFileMetadata : null;
     const name = searchParams.get("name") || publicFile?.name || privateFile?.name || "Untitled";
     const kind = searchParams.get("kind") || getFileKind(publicFile?.name || privateFile?.name || name);
+    const canInvite = watchPartiesAvailable() && Boolean(fileId && !publicToken && privateFile && kind === "video");
+    const createWatchParty = async (username) => {
+        const roomId = inviteRoomIdRef.current || (inviteRoomIdRef.current = partyId());
+        const data = await partyRequest("", {method: "POST", body: {room_id: roomId, file_id: Number(fileId), username, position: invitePositionRef.current}});
+        navigate("/watch-party/" + data.room_id);
+    };
     // Video previews reserve left/right arrows: they must not seek or switch files.
     // Other preview types keep the folder's previous/next-file keyboard navigation.
     useEffect(() => {
@@ -2531,7 +2554,7 @@ export default function ViewFile({active = true} = {}) {
                 </button>
             </div>}
 
-            <div className="hidden shrink-0 items-center gap-2 lg:flex">
+            <div className={canInvite ? "hidden" : "hidden shrink-0 items-center gap-2 lg:flex"}>
                 {previewActions?.saveError && <span role="alert" className="max-w-56 truncate text-xs text-[#ff7278]" title={previewActions.saveError}>{previewActions.saveError}</span>}
                 <button type="button" onClick={startBrowserDownload} disabled={downloadPending || !downloadUrl}
                         title={downloadError || (downloadPending ? "Preparing download" : "Download this file")}
@@ -2567,7 +2590,7 @@ export default function ViewFile({active = true} = {}) {
                 <ThemeToggle className="ml-1"/>
             </div>
 
-            <div className="relative shrink-0 lg:hidden" ref={mobileActionsRef}>
+            <div className={"relative shrink-0 " + (canInvite ? "" : "lg:hidden")} ref={mobileActionsRef}>
                 <button type="button" aria-label="More file actions" aria-haspopup="menu" aria-expanded={mobileActionsOpen}
                         onClick={() => setMobileActionsOpen((open) => !open)}
                         className="flex h-9 w-9 items-center justify-center rounded-md border border-[#344239] text-[#e7eee9] transition-colors hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]">
@@ -2594,6 +2617,10 @@ export default function ViewFile({active = true} = {}) {
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">content_copy</span>
                         {copyStatus || "Copy stream URL"}
                     </button>}
+                    {canInvite && <button role="menuitem" type="button" onClick={() => { setMobileActionsOpen(false); setInviteOpen(true); }}
+                        className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm text-[#e7eee9] hover:bg-white/5">
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">person_add</span>Invite
+                    </button>}
                     {previewActions?.canEdit && <div className="my-1 border-t border-[#344239]" />}
                     {previewActions?.canEdit && (previewActions.editing ? <>
                         <button role="menuitem" type="button" onClick={() => { setMobileActionsOpen(false); void previewActions.onSave(); }}
@@ -2616,9 +2643,10 @@ export default function ViewFile({active = true} = {}) {
                     {previewActions?.saveError && <div role="alert" className="border-t border-[#344239] px-3 py-2 text-xs text-[#ff7278]">{previewActions.saveError}</div>}
                 </div>}
             </div>
-            <ThemeToggle className="ml-auto lg:hidden"/>
+            <ThemeToggle className={canInvite ? "ml-auto" : "ml-auto lg:hidden"}/>
         </header>
 
+        {inviteOpen && canInvite && <InviteDialog onInvite={createWatchParty} onClose={() => setInviteOpen(false)}/>}
         <main className="min-h-0 flex-1 overflow-hidden p-0">
             {fileId && !publicToken && privateFilePending ? (
                 <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
@@ -2660,6 +2688,7 @@ export default function ViewFile({active = true} = {}) {
                                 heightClass="h-full"
                                 active={active}
                                 onFullscreenChange={handleVideoFullscreenChange}
+                                onPosition={position => { invitePositionRef.current = position; }}
                             />
                         </div>
                     </div>)}

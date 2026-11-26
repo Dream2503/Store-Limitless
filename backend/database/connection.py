@@ -28,38 +28,60 @@ else:
     )
 
 def _schema_ready(connection) -> bool:
-    """Check catalogs instead of locking and rewriting current tables on startup."""
+    """Read catalog rows without resolving or deparsing application relations.
+
+    information_schema.columns computes column_default via pg_get_expr(), which
+    can take a relation lock. A queued ALTER TABLE can therefore block even the
+    previous readiness check. Inspect attribute/default presence, types and
+    validated constraints directly instead; never open a user table here.
+    """
     row = connection.execute(
         """
+        WITH relations AS (
+            SELECT c.oid, c.relname
+            FROM pg_catalog.pg_class AS c
+            JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+              AND c.relname IN ('users', 'directories', 'files', 'public_links')
+        ), attributes AS (
+            SELECT r.relname, a.attname, t.typname, a.attnotnull, a.atthasdef
+            FROM relations AS r
+            JOIN pg_catalog.pg_attribute AS a ON a.attrelid = r.oid
+            JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
+            JOIN pg_catalog.pg_namespace AS tn ON tn.oid = t.typnamespace
+            WHERE a.attnum > 0 AND NOT a.attisdropped AND tn.nspname = 'pg_catalog'
+        )
         SELECT
-            to_regclass('public.users') IS NOT NULL
-            AND to_regclass('public.directories') IS NOT NULL
-            AND to_regclass('public.files') IS NOT NULL
-            AND to_regclass('public.public_links') IS NULL
+            3 = (SELECT count(*) FROM relations
+                 WHERE relname IN ('users', 'directories', 'files'))
+            AND NOT EXISTS (SELECT 1 FROM relations WHERE relname = 'public_links')
             AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'files'
-                  AND column_name = 'links' AND udt_name = 'jsonb'
-                  AND is_nullable = 'NO' AND column_default = '''[]''::jsonb'
+                SELECT 1 FROM attributes
+                WHERE relname = 'files' AND attname = 'links'
+                  AND typname = 'jsonb' AND attnotnull AND atthasdef
             )
             AND 2 = (
-                SELECT count(*) FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name IN ('files', 'directories')
-                  AND column_name = 'public_slug' AND udt_name = 'text'
-                  AND is_nullable = 'NO' AND column_default LIKE '%gen_random_uuid()%'
+                SELECT count(*) FROM attributes
+                WHERE relname IN ('files', 'directories') AND attname = 'public_slug'
+                  AND typname = 'text' AND attnotnull AND atthasdef
             )
             AND 2 = (
-                SELECT count(*) FROM pg_constraint
-                WHERE conrelid IN (to_regclass('public.files'), to_regclass('public.directories'))
-                  AND conname IN ('ck_files_public_slug_format', 'ck_directories_public_slug_format')
-                  AND contype = 'c' AND convalidated
+                SELECT count(*) FROM relations AS r
+                JOIN pg_catalog.pg_constraint AS c ON c.conrelid = r.oid
+                WHERE c.contype = 'c' AND c.convalidated AND (
+                    (r.relname = 'files' AND c.conname = 'ck_files_public_slug_format')
+                    OR (r.relname = 'directories' AND c.conname = 'ck_directories_public_slug_format')
+                )
             )
             AND 3 = (
-                SELECT count(*) FROM pg_index
-                WHERE indexrelid IN (to_regclass('public.uq_files_public_slug'),
-                                     to_regclass('public.uq_directories_public_slug'),
-                                     to_regclass('public.idx_files_active_name_lookup'))
-                  AND indisvalid AND indisready
+                SELECT count(*) FROM relations AS r
+                JOIN pg_catalog.pg_index AS i ON i.indrelid = r.oid
+                JOIN pg_catalog.pg_class AS ic ON ic.oid = i.indexrelid
+                WHERE i.indisvalid AND i.indisready AND (
+                    (r.relname = 'files' AND ic.relname = 'uq_files_public_slug' AND i.indisunique)
+                    OR (r.relname = 'directories' AND ic.relname = 'uq_directories_public_slug' AND i.indisunique)
+                    OR (r.relname = 'files' AND ic.relname = 'idx_files_active_name_lookup')
+                )
             ) AS ready;
         """
     ).fetchone()
@@ -70,6 +92,7 @@ try:
     with POOL.connection() as connection:
         connection.execute("SET LOCAL lock_timeout = '5s';")
         connection.execute("SET LOCAL statement_timeout = '30s';")
+        connection.execute("SET LOCAL idle_in_transaction_session_timeout = '60s';")
         if not _schema_ready(connection):
             connection.execute("SELECT pg_advisory_xact_lock(1968347102);")
             if not _schema_ready(connection):

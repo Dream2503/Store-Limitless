@@ -946,8 +946,11 @@ demand, caching them separately by file identity and modification timestamp for 
 one hour. Legacy cache entries remain readable; refresh or login replaces them with
 lightweight records. Metadata-only writes never overwrite durable chunk references.
 Concurrent account cache rebuilds coalesce within the backend process.
-Normal startup checks PostgreSQL catalogs and skips legacy DDL when the schema is
-already current; actual migrations use transaction-local lock and statement timeouts.
+Normal startup reads PostgreSQL catalog rows directly, without opening application
+tables or deparsing defaults, and skips legacy DDL when the schema is already current.
+Actual migrations retain transaction-local lock and statement timeouts. Startup and
+metadata reads also bound idle-in-transaction time; desktop shutdown closes the
+PostgreSQL pool. A genuine conflicting database lock still requires investigation.
 
 ### Authentication session storage
 

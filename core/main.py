@@ -20,6 +20,7 @@ from urllib.request import urlopen
 from fastapi.middleware.cors import CORSMiddleware
 from uvicorn import Config, Server
 
+from backend.database.connection import POOL
 from backend.database.redis_server import Redis
 from backend.ftp.server import StoreLimitlessFTPServer
 from backend.server.app import app
@@ -466,6 +467,16 @@ async def main() -> None:
             await wait_for(Redis.close(), timeout=2)
         except Exception:
             pass
+
+        # Release idle PostgreSQL sessions before exit/re-exec. Checked-out
+        # connections still finish/rollback in their own context managers.
+        close_database_pool = getattr(POOL, "close", None)
+        if callable(close_database_pool):
+            try:
+                await to_thread(close_database_pool, timeout=2)
+            except Exception as error:
+                write_log("WARNING", Database, "LIFECYCLE", "server",
+                          f"Database pool close failed: {type(error).__name__}")
 
         for process in cloudflare_processes:
             stop_process(process, timeout=2)

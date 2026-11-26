@@ -199,6 +199,7 @@ class Redis:
             def query() -> list[tuple[str, str | None]]:
                 with POOL.connection() as connection:
                     connection.execute("SET LOCAL statement_timeout = '30s';")
+                    connection.execute("SET LOCAL idle_in_transaction_session_timeout = '60s';")
                     row = connection.execute(
                         "SELECT links FROM files WHERE id = %s AND username = %s "
                         "AND public_slug = %s AND modified_at = %s;",
@@ -549,6 +550,7 @@ class Redis:
                 def load_metadata() -> tuple[list[DirectoryDict], list[FileDict]]:
                     with POOL.connection() as connection:
                         connection.execute("SET LOCAL statement_timeout = '30s';")
+                        connection.execute("SET LOCAL idle_in_transaction_session_timeout = '60s';")
                         directories: list[DirectoryDict] = connection.execute(
                             """
                             SELECT id, path, modified_at, deleted_at, public_slug, username

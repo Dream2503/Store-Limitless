@@ -6,6 +6,7 @@ import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.TextureView
@@ -13,6 +14,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.DataSpec
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -22,15 +24,24 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.ui.SubtitleView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.log10
 import kotlin.math.min
@@ -86,6 +97,7 @@ internal class NativeMedia3Controller(
     }
 
     fun open(streamUrl: String, filename: String) {
+        Log.i(TAG, "STREAM_METRIC event=playback_button_pressed")
         activity.runOnUiThread {
             if (!isAllowedStreamUrl(streamUrl)) {
                 dispatchEvent(EVENT_ERROR, JSONObject().put("message", "This video link cannot be played by StoreLimitless.").toString())
@@ -109,10 +121,69 @@ internal class NativeMedia3Controller(
             ensureSurface()
             updateVideoSurfaceLayout()
             activeUrl = streamUrl
+            val playbackStartedAtMs = SystemClock.elapsedRealtime()
+            val playbackSessionId = UUID.randomUUID().toString()
+            val transferredBytes = AtomicLong(0L)
+            val transferRequests = AtomicInteger(0)
+            val transferLogs = AtomicInteger(0)
+            var firstFrameReported = false
+            var hasReachedReady = false
+            var rebufferStartedAtMs: Long? = null
+            var rebufferCount = 0
+            var totalRebufferMs = 0L
+            var tracksDiscoveryReported = false
+
+            Log.i(
+                TAG,
+                "STREAM_METRIC event=native_player_initialization_started playbackId=" + playbackSessionId,
+            )
 
             try {
+                val transferListener = object : TransferListener {
+                    override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+                        // The transfer-start callback below records each opened request.
+                    }
+
+                    override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+                        val requestNumber = transferRequests.incrementAndGet()
+                        if (transferLogs.getAndIncrement() < 24) {
+                            val requestedLength = if (dataSpec.length == C.LENGTH_UNSET) {
+                                "open"
+                            } else {
+                                dataSpec.length.toString()
+                            }
+                            Log.d(
+                                TAG,
+                                "STREAM_METRIC event=http_request_started playbackId=" + playbackSessionId +
+                                    " request=" + requestNumber +
+                                    " position=" + dataSpec.position +
+                                    " length=" + requestedLength,
+                            )
+                        }
+                    }
+
+                    override fun onBytesTransferred(
+                        source: DataSource,
+                        dataSpec: DataSpec,
+                        isNetwork: Boolean,
+                        bytesTransferred: Int,
+                    ) {
+                        transferredBytes.addAndGet(bytesTransferred.toLong())
+                    }
+
+                    override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+                        // The cumulative counter is sampled when the first frame is rendered.
+                    }
+                }
+
                 val httpFactory = DefaultHttpDataSource.Factory()
-                    .setDefaultRequestProperties(mapOf("X-StoreLimitless-Player" to "Media3"))
+                    .setDefaultRequestProperties(
+                        mapOf(
+                            "X-StoreLimitless-Player" to "Media3",
+                            "X-StoreLimitless-Playback-Id" to playbackSessionId,
+                        ),
+                    )
+                    .setTransferListener(transferListener)
                     .setConnectTimeoutMs(20_000)
                     .setReadTimeoutMs(30_000)
                     .setAllowCrossProtocolRedirects(false)
@@ -125,11 +196,12 @@ internal class NativeMedia3Controller(
 
                 val loadControl = DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
-                        15_000,
-                        90_000,
-                        2_500,
-                        6_000,
+                        5_000,
+                        30_000,
+                        500,
+                        2_000,
                     )
+                    .setPrioritizeTimeOverSizeThresholdsForStreaming(true)
                     .build()
 
                 // Keep platform decoders first, then let the FFmpeg extension
@@ -146,17 +218,59 @@ internal class NativeMedia3Controller(
                     .setHandleAudioBecomingNoisy(true)
                     .build()
 
+                Log.i(
+                    TAG,
+                    "STREAM_METRIC event=native_player_initialized playbackId=" + playbackSessionId +
+                        " elapsedMs=" + (SystemClock.elapsedRealtime() - playbackStartedAtMs),
+                )
                 player = exo
                 textureView?.let(exo::setVideoTextureView)
                 exo.volume = if (muted) 0f else min(baseVolume, 1f)
                 exo.setPlaybackSpeed(playbackRate)
                 exo.addListener(object : Player.Listener {
                     override fun onTracksChanged(tracks: Tracks) {
+                        if (!tracksDiscoveryReported && tracks.groups.isNotEmpty()) {
+                            tracksDiscoveryReported = true
+                            val elapsedMs = SystemClock.elapsedRealtime() - playbackStartedAtMs
+                            Log.i(
+                                TAG,
+                                "STREAM_METRIC event=tracks_discovered playbackId=" + playbackSessionId +
+                                    " groups=" + tracks.groups.size +
+                                    " elapsedMs=" + elapsedMs,
+                            )
+                        }
                         publishTracks(tracks)
                         dispatchEvent(EVENT_STATE, buildState(exo))
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
+                        val now = SystemClock.elapsedRealtime()
+                        val elapsedMs = now - playbackStartedAtMs
+                        val stateName = when (playbackState) {
+                            Player.STATE_IDLE -> "IDLE"
+                            Player.STATE_BUFFERING -> "BUFFERING"
+                            Player.STATE_READY -> "READY"
+                            Player.STATE_ENDED -> "ENDED"
+                            else -> "UNKNOWN"
+                        }
+                        if (playbackState == Player.STATE_BUFFERING && hasReachedReady && rebufferStartedAtMs == null) {
+                            rebufferStartedAtMs = now
+                            rebufferCount += 1
+                        } else if (playbackState == Player.STATE_READY) {
+                            hasReachedReady = true
+                            rebufferStartedAtMs?.let { started ->
+                                totalRebufferMs += (now - started).coerceAtLeast(0L)
+                                rebufferStartedAtMs = null
+                            }
+                        }
+                        Log.d(
+                            TAG,
+                            "STREAM_METRIC event=playback_state playbackId=" + playbackSessionId +
+                                " state=" + stateName +
+                                " elapsedMs=" + elapsedMs +
+                                " rebufferCount=" + rebufferCount +
+                                " totalRebufferMs=" + totalRebufferMs,
+                        )
                         dispatchEvent(EVENT_STATE, buildState(exo))
                     }
 
@@ -171,11 +285,29 @@ internal class NativeMedia3Controller(
                     }
 
                     override fun onRenderedFirstFrame() {
-                        Log.i(
-                            TAG,
-                            "First video frame rendered; video=${exo.videoSize.width}x${exo.videoSize.height} " +
-                                "surface=${textureView?.width}x${textureView?.height}",
-                        )
+                        if (!firstFrameReported) {
+                            firstFrameReported = true
+                            val startupMs = SystemClock.elapsedRealtime() - playbackStartedAtMs
+                            val androidBytes = transferredBytes.get()
+                            val androidRequestCount = transferRequests.get()
+                            Log.i(
+                                TAG,
+                                "STREAM_METRIC event=first_frame playbackId=" + playbackSessionId +
+                                    " firstFrameMs=" + startupMs +
+                                    " androidBytesBeforeFirstFrame=" + androidBytes +
+                                    " androidRequestsBeforeFirstFrame=" + androidRequestCount +
+                                    " rebufferCount=" + rebufferCount +
+                                    " totalRebufferMs=" + totalRebufferMs +
+                                    " video=" + exo.videoSize.width + "x" + exo.videoSize.height,
+                            )
+                            reportFirstFrameMetrics(
+                                streamUrl,
+                                playbackSessionId,
+                                startupMs,
+                                androidBytes,
+                                androidRequestCount,
+                            )
+                        }
                     }
 
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -225,10 +357,21 @@ internal class NativeMedia3Controller(
                     }
                 })
 
-                val source = ProgressiveMediaSource.Factory(httpFactory).createMediaSource(mediaItem)
+                val extractorsFactory = DefaultExtractorsFactory()
+                if (DISABLE_MKV_CUE_SEEK_FOR_DIAGNOSTICS) {
+                    extractorsFactory.setMatroskaExtractorFlags(MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES)
+                }
+                val source = ProgressiveMediaSource.Factory(httpFactory, extractorsFactory)
+                    .createMediaSource(mediaItem)
                 exo.setMediaSource(source)
-                exo.prepare()
                 exo.playWhenReady = true
+                Log.i(
+                    TAG,
+                    "STREAM_METRIC event=prepare_called playbackId=" + playbackSessionId +
+                        " elapsedMs=" + (SystemClock.elapsedRealtime() - playbackStartedAtMs) +
+                        " mkvCueSeekDisabled=" + DISABLE_MKV_CUE_SEEK_FOR_DIAGNOSTICS,
+                )
+                exo.prepare()
                 updateSurfaceVisibility(true)
                 mainHandler.removeCallbacks(stateTicker)
                 mainHandler.post(stateTicker)
@@ -239,6 +382,55 @@ internal class NativeMedia3Controller(
                     JSONObject().put("message", error.message ?: error.javaClass.simpleName).toString(),
                 )
             }
+        }
+    }
+
+    private fun reportFirstFrameMetrics(
+        streamUrl: String,
+        playbackSessionId: String,
+        firstFrameMs: Long,
+        androidBytes: Long,
+        androidRequests: Int,
+    ) {
+        val metricsUrl = runCatching {
+            Uri.parse(streamUrl).buildUpon().appendPath("metrics").clearQuery().build().toString()
+        }.getOrNull() ?: return
+
+        Thread({
+            var connection: HttpURLConnection? = null
+            try {
+                connection = URL(metricsUrl).openConnection() as HttpURLConnection
+                connection.requestMethod = "POST"
+                connection.connectTimeout = 3_000
+                connection.readTimeout = 3_000
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                val payload = JSONObject()
+                    .put("playback_id", playbackSessionId)
+                    .put("first_frame_ms", firstFrameMs)
+                    .put("android_bytes_before_first_frame", androidBytes)
+                    .put("android_requests_before_first_frame", androidRequests)
+                    .toString()
+                    .toByteArray(Charsets.UTF_8)
+                connection.outputStream.use { output -> output.write(payload) }
+                val status = connection.responseCode
+                Log.d(
+                    TAG,
+                    "STREAM_METRIC event=backend_first_frame_report status=" + status +
+                        " playbackId=" + playbackSessionId,
+                )
+            } catch (error: Exception) {
+                Log.w(
+                    TAG,
+                    "STREAM_METRIC event=backend_first_frame_report_failed error=" +
+                        error.javaClass.simpleName,
+                )
+            } finally {
+                connection?.disconnect()
+            }
+        }, "StoreLimitlessPlaybackMetrics").apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -721,6 +913,9 @@ internal class NativeMedia3Controller(
 
     companion object {
         private const val TAG = "StoreLimitlessMedia3"
+        // Diagnostic-only A/B switch. Keep cue seeking enabled in normal playback,
+        // since disabling it makes some MKV files unseekable when cues follow a cluster.
+        private const val DISABLE_MKV_CUE_SEEK_FOR_DIAGNOSTICS = false
         private const val EVENT_STATE = "storelimitless:native-video-state"
         private const val EVENT_TRACKS = "storelimitless:native-video-tracks"
         private const val EVENT_CAPTIONS = "storelimitless:native-video-captions"

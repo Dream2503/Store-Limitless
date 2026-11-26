@@ -3,6 +3,7 @@ File model and persistence operations. File metadata is stored in PostgreSQL and
 """
 
 from asyncio import Lock, to_thread
+from collections.abc import AsyncGenerator, Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
@@ -253,6 +254,9 @@ class File(StoreLimitlessModel):
             self,
             part_index: int,
             expected_size: int | None = None,
+            *,
+            on_request_started: Callable[[], None] | None = None,
+            on_bytes_received: Callable[[int, int], None] | None = None,
     ) -> bytes:
         """Download and validate one Discord-backed chunk, refreshing an expired CDN URL."""
 
@@ -266,6 +270,8 @@ class File(StoreLimitlessModel):
             message_reference,
             cdn_url,
             expected_size,
+            on_request_started=on_request_started,
+            on_bytes_received=on_bytes_received,
         )
         if refreshed_cdn_url != cdn_url:
             await self.update_cdn_link(part_index, refreshed_cdn_url)
@@ -274,6 +280,55 @@ class File(StoreLimitlessModel):
             raise OSError(f"Downloaded {len(data)} bytes; expected {expected_size}")
 
         return data
+
+    async def stream_part(
+            self,
+            part_index: int,
+            expected_size: int,
+            range_start: int = 0,
+            range_end: int | None = None,
+            *,
+            on_request_started: Callable[[], None] | None = None,
+            on_bytes_received: Callable[[int, int], None] | None = None,
+    ) -> AsyncGenerator[bytes]:
+        """Yield a selected storage-part byte range directly from the Discord CDN."""
+
+        if part_index < 0 or part_index >= len(self.links):
+            raise IndexError(f"Chunk index {part_index} is outside file {self.id}'s link list")
+        if expected_size <= 0:
+            raise ValueError("Expected storage-part size must be positive")
+
+        from core.utils.discord_ import Discord
+
+        message_reference, cdn_url = self.links[part_index]
+        refreshed_urls: list[str] = []
+        iterator = Discord.stream_download_with_cdn(
+            message_reference,
+            cdn_url,
+            expected_size,
+            range_start,
+            range_end,
+            refreshed_url=refreshed_urls,
+            on_request_started=on_request_started,
+            on_bytes_received=on_bytes_received,
+        )
+        try:
+            async for data in iterator:
+                yield data
+        finally:
+            await iterator.aclose()
+            if refreshed_urls and refreshed_urls[0] != cdn_url:
+                try:
+                    await self.update_cdn_link(part_index, refreshed_urls[0])
+                except Exception as error:
+                    write_log(
+                        "WARNING",
+                        Database,
+                        "STREAM CDN LINK",
+                        self.username,
+                        f"Could not persist refreshed CDN link for file_id={self.id} "
+                        f"part={part_index}: {error.__class__.__name__}",
+                    )
 
     async def update_cdn_link(self, part_index: int, cdn_url: str | None) -> None:
         """Atomically refresh one chunk's cached CDN URL in PostgreSQL and Redis."""

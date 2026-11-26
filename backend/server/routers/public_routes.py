@@ -25,7 +25,7 @@ from backend.server.jwt_handler import get_current_user
 from backend.server.security import create_public_zip_token, resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
 from backend.server.zip_stream import VirtualZip64Archive, ZipStreamEntry, stream_zip64
 from core.storage import Database
-from core.stream import Stream
+from core.stream import Stream, get_playback_metrics
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.discord_ import Discord
 from core.utils.progress import Progress
@@ -116,7 +116,7 @@ def _public_cors_headers(request: Request) -> dict[str, str]:
     return {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Authorization, Content-Type, Range, If-Range, If-None-Match, If-Modified-Since, Accept, Origin, X-Requested-With",
+        "Access-Control-Allow-Headers": "Authorization, Content-Type, Range, If-Range, If-None-Match, If-Modified-Since, Accept, Origin, X-Requested-With, X-StoreLimitless-Player, X-StoreLimitless-Playback-Id",
         "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length, Content-Disposition, ETag, X-StoreLimitless-Audio-Cache-Ready",
         "Vary": "Origin",
     }
@@ -152,6 +152,8 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
     cors_headers: dict[str, str] = _public_cors_headers(request)
     range_header = request.headers.get("range")
     if_range = request.headers.get("if-range")
+    is_media3 = request.headers.get("x-storelimitless-player", "").strip().casefold() == "media3"
+    playback_id = request.headers.get("x-storelimitless-playback-id", "").strip()
     if not file.links and int(file.size) == 0:
         content_type = get_file_mime_type(file.name, file.type or "application/octet-stream")
         headers = {
@@ -168,7 +170,12 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
         return Response(content=b"", status_code=200, headers=headers, media_type=content_type)
 
     try:
-        stream = await Stream.prepare(file, range_header)
+        stream = await Stream.prepare(
+            file,
+            range_header,
+            is_media3=is_media3,
+            playback_id=playback_id,
+        )
 
     except ValueError as error:
         size = max(0, int(file.size))
@@ -198,7 +205,7 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
 
     if range_header and if_range and if_range.strip() != etag:
         range_header = None
-        stream = Stream(file, None)
+        stream = Stream(file, None, is_media3=is_media3, playback_id=playback_id)
 
     content_type = get_file_mime_type(file.name, file.type or "application/octet-stream")
     headers: dict[str, str] = {
@@ -222,7 +229,7 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
     # errors on that normal preload/seek cancellation. Native Media3 opts in to
     # the full length because its progressive extractor uses it for seekability;
     # explicit byte ranges and attachment downloads are length-delimited too.
-    native_media_player = request.headers.get("x-storelimitless-player", "").casefold() == "media3"
+    native_media_player = is_media3
     if partial or attachment or head_only or native_media_player:
         headers["Content-Length"] = str(length)
 
@@ -466,6 +473,60 @@ async def public_stream_head(token: str, request: Request) -> Response:
 
     file = await _owned_public_file(token, request)
     return await _file_response(file, request, attachment=False, head_only=True)
+
+
+
+
+@router.post("/stream/{token}/metrics")
+async def public_stream_metrics(token: str, request: Request) -> JSONResponse:
+    """Record Android's first-frame timing and byte counters for this signed stream."""
+
+    file = await _owned_public_file(token, request)
+    body = bytearray()
+    async for part in request.stream():
+        body.extend(part)
+        if len(body) > 4096:
+            raise HTTPException(status_code=413, detail="Playback metrics payload is too large")
+
+    try:
+        payload = json.loads(bytes(body))
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise HTTPException(status_code=400, detail="Invalid playback metrics payload") from error
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid playback metrics payload")
+
+    playback_id = str(payload.get("playback_id", "")).strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", playback_id) is None:
+        raise HTTPException(status_code=400, detail="Invalid playback session identifier")
+
+    def counter(name: str, maximum: int) -> int:
+        value = payload.get(name)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > maximum:
+            raise HTTPException(status_code=400, detail=f"Invalid {name} counter")
+        return value
+
+    first_frame_ms = counter("first_frame_ms", 86_400_000)
+    android_bytes = counter("android_bytes_before_first_frame", 10**12)
+    android_requests = counter("android_requests_before_first_frame", 100_000)
+    backend = get_playback_metrics(playback_id, int(file.id or 0)) or {}
+
+    write_log(
+        "INFO",
+        Database,
+        "STREAM METRIC",
+        file.username,
+        f"event=first_frame_reported file_id={file.id} playback_id={playback_id} "
+        f"first_frame_ms={first_frame_ms} "
+        f"android_bytes_before_first_frame={android_bytes} "
+        f"android_requests_before_first_frame={android_requests} "
+        f"backend_remote_bytes_before_first_frame={backend.get('remote_bytes', 0)} "
+        f"backend_remote_unique_bytes_before_first_frame={backend.get('remote_unique_bytes', 0)} "
+        f"backend_cdn_requests_before_first_frame={backend.get('cdn_requests', 0)} "
+        f"backend_cache_hits={backend.get('cache_hits', 0)} "
+        f"backend_cache_misses={backend.get('cache_misses', 0)} "
+        f"backend_delivered_bytes_before_first_frame={backend.get('delivered_bytes', 0)}",
+    )
+    return JSONResponse({"accepted": True})
 
 
 @router.get("/download/{token}")

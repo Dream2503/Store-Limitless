@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from "react";
+import {useCallback, useEffect, useEffectEvent, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
 import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
 import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
@@ -407,6 +407,14 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         }
     }, [streamUrl]);
 
+    // Apply current settings on session open without restarting playback when
+    // the user changes volume, mute, or speed. The reactive effects below
+    // continue to synchronize subsequent settings changes.
+    const applyInitialNativeSettings = useEffectEvent(() => {
+        nativeBridge.setNativeVideoVolume?.(volume, muted);
+        nativeBridge.setNativeVideoPlaybackRate?.(playbackRate);
+    });
+
     // The Android Media3 engine supplies video frames and the timeline. React
     // remains responsible for the visible player controls and track menus.
     useEffect(() => {
@@ -461,8 +469,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         window.addEventListener("storelimitless:native-video-captions", handleNativeCaptions);
         window.addEventListener("storelimitless:native-video-error", handleNativeError);
         nativeBridge.openNativeVideo(streamUrl, file?.name || "Video");
-        nativeBridge.setNativeVideoVolume?.(volume, muted);
-        nativeBridge.setNativeVideoPlaybackRate?.(playbackRate);
+        applyInitialNativeSettings();
 
         return () => {
             window.removeEventListener("storelimitless:native-video-state", handleNativeState);
@@ -471,7 +478,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             window.removeEventListener("storelimitless:native-video-error", handleNativeError);
             nativeBridge.closeNativeVideo?.();
         };
-    }, [active, file?.name, isNativeMedia3, streamUrl]);
+    }, [active, file?.name, isNativeMedia3, nativeBridge, streamUrl]);
 
     useEffect(() => {
         if (!isNativeMedia3) return;
@@ -805,7 +812,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             showCenterFeedback("pause");
         }
         revealControls();
-    }, [armBufferWatchdog, browserAudioChannelCount, ensureBrowserAudioGraph, isNativeMedia3, muted, nativeBridge, playing, revealControls, showCenterFeedback, volumeRef]);
+    }, [armBufferWatchdog, browserAudioChannelCount, clearBufferWatchdog, ensureBrowserAudioGraph, isNativeMedia3, muted, nativeBridge, playing, revealControls, showCenterFeedback, volumeRef]);
 
     // Keep hidden persistent viewers silent while the dashboard view is active.
     useEffect(() => {
@@ -922,7 +929,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
 
         const direction = event.deltaY < 0 ? 1 : -1;
         const magnitude = Math.abs(event.deltaY);
-        let steps = 0;
+        let steps;
 
         if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) {
             // A standard wheel notch reports roughly three lines.
@@ -1147,7 +1154,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         setBuffering(false);
         setPlaying(false);
         setPlaybackError(message);
-    }, [activeSource, clearBufferWatchdog]);
+    }, [activeSource, clearBufferWatchdog, isNativeMedia3, matroskaSource]);
 
     const retryPlayback = useCallback(() => {
         if (isNativeMedia3) {
@@ -1194,7 +1201,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             setBuffering(false);
             setPlaybackError(`Playback could not restart: ${error?.message || "unknown media error"}`);
         }
-    }, [armBufferWatchdog, browserShakaFailedFor, clearBufferWatchdog, currentTime, isNativeMedia3, matroskaSource, nativeBridge, streamUrl]);
+    }, [armBufferWatchdog, clearBufferWatchdog, currentTime, isNativeMedia3, matroskaSource, nativeBridge]);
 
     const openWithAnotherPlayer = useCallback(() => {
         const bridge = window.AndroidTransfers;

@@ -33,6 +33,8 @@ class File(StoreLimitlessModel):
     modified_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     deleted_at: datetime | None = None
     links: list[tuple[str, str | None]]
+    links_loaded: bool = Field(default=True, exclude=True)
+    cached_part_count: int = Field(default=0, exclude=True)
     username: str
     public_slug: str = ""
 
@@ -47,14 +49,26 @@ class File(StoreLimitlessModel):
             f"size={self.size}, "
             f"modified_at={self.modified_at}, "
             f"deleted_at={self.deleted_at}, "
-            f"link_parts={len(self.links)}, "
+            f"link_parts={self.part_count}, "
             f"username={self.username!r}, "
             f"public_slug={self.public_slug!r})"
         )
 
+    @property
+    def part_count(self) -> int:
+        return len(self.links) if self.links_loaded else self.cached_part_count
+
+    async def ensure_links(self) -> None:
+        """Hydrate a lightweight cached file before reading its content."""
+        if not self.links_loaded:
+            self.links = await Redis.load_file_links(self)
+            self.links_loaded = True
+
     def _save_to_database(self) -> None:
         """Choose an available active filename and insert its metadata in one synchronous PostgreSQL transaction."""
 
+        if not self.links_loaded:
+            raise ValueError("Cannot save a file without its complete chunk references")
         with POOL.connection() as connection:
             try:
                 existing = connection.execute(
@@ -151,7 +165,8 @@ class File(StoreLimitlessModel):
             fid: int | None = None,
             did: int | None = None,
             name: str | None = None,
-            trash: bool = False
+            trash: bool = False,
+            load_links: bool = True,
     ) -> "File | None":
         """Retrieve one file by ID or by directory ID and name, respecting the requested trash state. Return None when no matching file exists."""
 
@@ -165,6 +180,8 @@ class File(StoreLimitlessModel):
             if trash != (file.deleted_at is not None):
                 return None
 
+            if load_links:
+                await file.ensure_links()
             return file
 
         elif did is not None and name is not None:
@@ -174,6 +191,8 @@ class File(StoreLimitlessModel):
                 if file.directory_id != did or file.name != name or trash != (file.deleted_at is not None):
                     continue
 
+                if load_links:
+                    await file.ensure_links()
                 return file
 
         return None
@@ -206,49 +225,51 @@ class File(StoreLimitlessModel):
         result.sort(key=lambda file: file.name.casefold())
         return result
 
-    async def update(self) -> None:
-        """Persist the file’s mutable metadata to PostgreSQL and update its Redis cache entry. Raise ValueError if the file has no ID."""
-
+    async def update(self, *, include_links: bool = True) -> None:
+        """Persist mutable metadata and only explicitly loaded chunk references."""
         if self.id is None:
             raise ValueError("File has no ID")
+        if include_links and not self.links_loaded:
+            raise ValueError("Cannot update content without loading chunk references")
+
+        link_assignment = ", links = %s" if include_links else ""
+        params = (self.directory_id, self.name, self.type, self.size,
+                  self.modified_at, self.deleted_at)
+        if include_links:
+            params += (Jsonb(self.links),)
+        params += (self.id, self.username)
 
         with POOL.connection() as connection:
             try:
                 updated = connection.execute(
-                    """
+                    f"""
                     UPDATE files
                     SET directory_id = %s,
-                        name         = %s,
-                        type         = %s,
-                        size          = %s,
-                        modified_at  = %s,
-                        deleted_at   = %s,
-                        links        = %s
-                    WHERE id = %s
-                    RETURNING public_slug;
+                        name = %s,
+                        type = %s,
+                        size = %s,
+                        modified_at = %s,
+                        deleted_at = %s
+                        {link_assignment}
+                    WHERE id = %s AND username = %s
+                    RETURNING public_slug, jsonb_array_length(links) AS total_parts;
                     """,
-                    (
-                        self.directory_id,
-                        self.name,
-                        self.type,
-                        self.size,
-                        self.modified_at,
-                        self.deleted_at,
-                        Jsonb(self.links),
-                        self.id,
-                    ),
+                    params,
                 ).fetchone()
-
-                if updated is not None:
-                    self.public_slug = str(updated["public_slug"])
-
+                if updated is None:
+                    raise ValueError("File no longer exists for this user")
+                self.public_slug = str(updated["public_slug"])
                 connection.commit()
-                await Redis.set(f"user:{self.username}:files", self)
-
             except Exception as e:
                 connection.rollback()
                 write_log("ERROR", Database, "UPDATE FILE", self.username, f"Failed to update file: {e}")
                 raise
+
+        if not include_links:
+            self.cached_part_count = int(updated["total_parts"])
+            self.links_loaded = False
+            self.links = []
+        await Redis.set(f"user:{self.username}:files", self)
 
     async def download_part(
             self,
@@ -260,6 +281,7 @@ class File(StoreLimitlessModel):
     ) -> bytes:
         """Download and validate one Discord-backed chunk, refreshing an expired CDN URL."""
 
+        await self.ensure_links()
         if part_index < 0 or part_index >= len(self.links):
             raise IndexError(f"Chunk index {part_index} is outside file {self.id}'s link list")
 
@@ -293,6 +315,7 @@ class File(StoreLimitlessModel):
     ) -> AsyncGenerator[bytes]:
         """Yield a selected storage-part byte range directly from the Discord CDN."""
 
+        await self.ensure_links()
         if part_index < 0 or part_index >= len(self.links):
             raise IndexError(f"Chunk index {part_index} is outside file {self.id}'s link list")
         if expected_size <= 0:
@@ -333,6 +356,7 @@ class File(StoreLimitlessModel):
     async def update_cdn_link(self, part_index: int, cdn_url: str | None) -> None:
         """Atomically refresh one chunk's cached CDN URL in PostgreSQL and Redis."""
 
+        await self.ensure_links()
         if self.id is None:
             raise ValueError("File has no ID")
         if part_index < 0 or part_index >= len(self.links):
@@ -385,7 +409,7 @@ class File(StoreLimitlessModel):
 
         self.modified_at = datetime.now(timezone.utc)
         self.deleted_at = self.modified_at
-        await self.update()
+        await self.update(include_links=False)
 
     async def delete(self) -> None:
         """Permanently delete the file record from PostgreSQL and remove its individual Redis cache entry."""
@@ -419,7 +443,7 @@ class File(StoreLimitlessModel):
 
         self.deleted_at = None
         self.modified_at = datetime.now(timezone.utc)
-        await self.update()
+        await self.update(include_links=False)
 
     @classmethod
     async def purge_expired(cls, username: str, older_than_days: int = 30) -> None:

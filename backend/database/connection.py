@@ -24,12 +24,56 @@ else:
 
     POOL: ConnectionPool[Connection[dict[str, int | str | datetime | FileLinkDict | None]]] = ConnectionPool(
         DATABASE_URL,
-        kwargs={"row_factory": dict_row},
+        kwargs={"row_factory": dict_row, "connect_timeout": 10},
     )
+
+def _schema_ready(connection) -> bool:
+    """Check catalogs instead of locking and rewriting current tables on startup."""
+    row = connection.execute(
+        """
+        SELECT
+            to_regclass('public.users') IS NOT NULL
+            AND to_regclass('public.directories') IS NOT NULL
+            AND to_regclass('public.files') IS NOT NULL
+            AND to_regclass('public.public_links') IS NULL
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'files'
+                  AND column_name = 'links' AND udt_name = 'jsonb'
+                  AND is_nullable = 'NO' AND column_default = '''[]''::jsonb'
+            )
+            AND 2 = (
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name IN ('files', 'directories')
+                  AND column_name = 'public_slug' AND udt_name = 'text'
+                  AND is_nullable = 'NO' AND column_default LIKE '%gen_random_uuid()%'
+            )
+            AND 2 = (
+                SELECT count(*) FROM pg_constraint
+                WHERE conrelid IN (to_regclass('public.files'), to_regclass('public.directories'))
+                  AND conname IN ('ck_files_public_slug_format', 'ck_directories_public_slug_format')
+                  AND contype = 'c' AND convalidated
+            )
+            AND 3 = (
+                SELECT count(*) FROM pg_index
+                WHERE indexrelid IN (to_regclass('public.uq_files_public_slug'),
+                                     to_regclass('public.uq_directories_public_slug'),
+                                     to_regclass('public.idx_files_active_name_lookup'))
+                  AND indisvalid AND indisready
+            ) AS ready;
+        """
+    ).fetchone()
+    return bool(row and row["ready"])
+
 
 try:
     with POOL.connection() as connection:
-        connection.execute(
+        connection.execute("SET LOCAL lock_timeout = '5s';")
+        connection.execute("SET LOCAL statement_timeout = '30s';")
+        if not _schema_ready(connection):
+            connection.execute("SELECT pg_advisory_xact_lock(1968347102);")
+            if not _schema_ready(connection):
+                connection.execute(
             """
             CREATE TABLE IF NOT EXISTS users (
                 username   TEXT PRIMARY KEY,
@@ -189,7 +233,7 @@ try:
 
 
             """
-        )
+                )
         connection.commit()
 
 

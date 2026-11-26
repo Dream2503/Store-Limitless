@@ -1352,6 +1352,7 @@ async def public_zip_download(
             relative_parent = parent_path.relative_to(root_path)
             file_name = Path(str(file.name).replace("\\", "/")).name or "download"
             entry_name = "/".join([root_name, *relative_parent.parts, file_name])
+            await file.ensure_links()
             _record_zip_file_identity(archive_identity, entry_name, file)
             _append_zip_file_entry(entries, entry_files, entry_name, file)
 

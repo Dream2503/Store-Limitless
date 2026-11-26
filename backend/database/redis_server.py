@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from asyncio import to_thread
+from hashlib import sha256
 from datetime import datetime
 from time import monotonic, time
 from json import dumps, loads
@@ -14,6 +15,7 @@ from typing import Any, Literal, cast, TYPE_CHECKING
 from backend.database.connection import POOL, DirectoryDict, FileDict
 from core.utils import JsonObject, write_log
 from core.utils.progress import Progress
+from core.utils.single_flight import SingleFlight
 
 if TYPE_CHECKING:
     from backend.database.models import User, Directory, File
@@ -104,6 +106,9 @@ class Redis:
     ValueTypes = Literal["Progress", "Directory", "File", "User"]
     redis: Any
     auth_epoch: str = token_urlsafe(16)
+    _metadata_flights = SingleFlight[None]()
+    _link_flights = SingleFlight[list[tuple[str, str | None]]]()
+    FILE_LINK_TTL_SECONDS = 3600
 
     @classmethod
     async def initialize(cls) -> None:
@@ -173,6 +178,45 @@ class Redis:
         """Delete a raw Redis key regardless of its stored value type."""
 
         await cls.redis.delete(key)
+
+    @staticmethod
+    def _file_links_key(file: File) -> str:
+        identity = dumps([file.username, file.id, file.public_slug, file.modified_at.isoformat()])
+        return "file-links:v1:" + sha256(identity.encode("utf-8")).hexdigest()
+
+    @classmethod
+    async def load_file_links(cls, file: File) -> list[tuple[str, str | None]]:
+        """Hydrate only a previously resolved, owned file; cache by content version."""
+        if file.id is None:
+            raise ValueError("File has no ID")
+        key = cls._file_links_key(file)
+
+        async def load() -> list[tuple[str, str | None]]:
+            cached = await cls.get_json(key)
+            if isinstance(cached, list) and len(cached) == file.part_count:
+                return _normalize_file_links(cached)
+
+            def query() -> list[tuple[str, str | None]]:
+                with POOL.connection() as connection:
+                    connection.execute("SET LOCAL statement_timeout = '30s';")
+                    row = connection.execute(
+                        "SELECT links FROM files WHERE id = %s AND username = %s "
+                        "AND public_slug = %s AND modified_at = %s;",
+                        (file.id, file.username, file.public_slug, file.modified_at),
+                    ).fetchone()
+                    if row is None:
+                        raise ValueError("File metadata changed or file no longer exists; refresh and retry")
+                    links = _normalize_file_links(row["links"])
+                    connection.commit()
+                return links
+
+            links = await to_thread(query)
+            if len(links) != file.part_count:
+                raise ValueError("File part count changed; refresh and retry")
+            await cls.set_json(key, links, ex=cls.FILE_LINK_TTL_SECONDS)
+            return links
+
+        return list(await cls._link_flights.run(key, load))
 
     @classmethod
     async def exists(cls, key: str, type: ValueTypes) -> bool:
@@ -265,7 +309,8 @@ class Redis:
                 else:
                     items = []
                     for record in records:
-                        links = _normalize_file_links(record.get("links", []))
+                        legacy_links = record.get("links")
+                        count = int(record.get("total_parts", len(legacy_links) if isinstance(legacy_links, list) else 0))
                         file = File(
                             id=cast("int", record["id"]),
                             directory_id=cast("int", record["directory_id"]),
@@ -274,18 +319,14 @@ class Redis:
                             size=cast("int", record["size"]),
                             modified_at=datetime.fromisoformat(cast("str", record["modified_at"])),
                             deleted_at=datetime.fromisoformat(cast("str", record["deleted_at"])) if record["deleted_at"] else None,
-                            links=links,
+                            links=[],
+                            links_loaded=False,
+                            cached_part_count=count,
                             username=cast("str", record["username"]),
                             public_slug=str(record.get("public_slug") or ""),
                         )
                         items.append(file)
 
-                        # Existing Redis hashes may outlive the PostgreSQL migration.
-                        # Rewrite legacy string-only records lazily, so a logged-in
-                        # session also transitions to the new pair representation.
-                        canonical_links = [[message_reference, cdn_url] for message_reference, cdn_url in links]
-                        if record.get("links") != canonical_links:
-                            await cls.set(key, file)
 
                 return items[0] if single else items
 
@@ -368,7 +409,7 @@ class Redis:
                 "deleted_at": record.get("deleted_at"),
                 "username": str(record.get("username") or username),
                 "public_slug": str(record.get("public_slug") or ""),
-                "total_parts": len(links) if isinstance(links, list) else 0,
+                "total_parts": int(record.get("total_parts", len(links) if isinstance(links, list) else 0)),
                 "is_deleted": bool(record.get("deleted_at")),
             })
 
@@ -501,72 +542,84 @@ class Redis:
             })
 
         elif isinstance(value, User):
-            def load_metadata() -> tuple[list[DirectoryDict], list[FileDict]]:
-                with POOL.connection() as connection:
-                    directories: list[DirectoryDict] = connection.execute(
-                        """
-                        SELECT id, path, modified_at, deleted_at, public_slug, username
-                        FROM directories
-                        WHERE username = %s;
-                        """,
-                        (value.username,),
-                    ).fetchall()
+            from core.storage import Database
 
-                    files: list[FileDict] = connection.execute(
-                        """
-                        SELECT id,
-                               directory_id,
-                               name,
-                               type,
-                               size,
-                               modified_at,
-                               links,
-                               deleted_at,
-                               username,
-                               public_slug
-                        FROM files
-                        WHERE username = %s;
-                        """,
-                        (value.username,),
-                    ).fetchall()
+            async def rebuild() -> None:
+                started = monotonic()
+                def load_metadata() -> tuple[list[DirectoryDict], list[FileDict]]:
+                    with POOL.connection() as connection:
+                        connection.execute("SET LOCAL statement_timeout = '30s';")
+                        directories: list[DirectoryDict] = connection.execute(
+                            """
+                            SELECT id, path, modified_at, deleted_at, public_slug, username
+                            FROM directories
+                            WHERE username = %s;
+                            """,
+                            (value.username,),
+                        ).fetchall()
 
-                return directories, files
+                        files: list[FileDict] = connection.execute(
+                            """
+                            SELECT id,
+                                   directory_id,
+                                   name,
+                                   type,
+                                   size,
+                                   modified_at,
+                                   jsonb_array_length(links) AS total_parts,
+                                   deleted_at,
+                                   username,
+                                   public_slug
+                            FROM files
+                            WHERE username = %s;
+                            """,
+                            (value.username,),
+                        ).fetchall()
+                        connection.commit()
 
-            # Synchronous PostgreSQL work must never block Android's embedded
-            # FastAPI event loop while the local metadata snapshot is rebuilt.
-            directories, files = await to_thread(load_metadata)
-            user_mapping = {
-                "username": value.username,
-                "password": value.password,
-                "first_name": value.first_name,
-                "last_name": value.last_name,
-                "created_at": value.created_at.isoformat(),
-            }
-            directory_mapping = {
-                str(directory["id"]): dumps(directory, default=str)
-                for directory in directories
-            }
-            file_mapping = {
-                str(file["id"]): dumps(file, default=str)
-                for file in files
-            }
+                    return directories, files
 
-            replace_hashes = getattr(cls.redis, "replace_hashes", None)
-            if callable(replace_hashes):
-                # SQLite can replace all three account metadata hashes in one
-                # transaction instead of issuing thousands of individual writes.
-                await replace_hashes({
-                    key: user_mapping,
-                    f"{key}:directories": directory_mapping,
-                    f"{key}:files": file_mapping,
-                })
-            else:
-                await cls.redis.hset(key, mapping=user_mapping)
-                await cls.redis.delete(f"{key}:directories", f"{key}:files")
-                if directory_mapping:
-                    await cls.redis.hset(f"{key}:directories", mapping=directory_mapping)
-                if file_mapping:
-                    await cls.redis.hset(f"{key}:files", mapping=file_mapping)
+                # Synchronous PostgreSQL work must never block Android's embedded
+                # FastAPI event loop while the local metadata snapshot is rebuilt.
+                directories, files = await to_thread(load_metadata)
+                user_mapping = {
+                    "username": value.username,
+                    "password": value.password,
+                    "first_name": value.first_name,
+                    "last_name": value.last_name,
+                    "created_at": value.created_at.isoformat(),
+                }
+                directory_mapping = {
+                    str(directory["id"]): dumps(directory, default=str)
+                    for directory in directories
+                }
+                file_mapping = {
+                    str(file["id"]): dumps(file, default=str)
+                    for file in files
+                }
+
+                replace_hashes = getattr(cls.redis, "replace_hashes", None)
+                if callable(replace_hashes):
+                    # SQLite can replace all three account metadata hashes in one
+                    # transaction instead of issuing thousands of individual writes.
+                    await replace_hashes({
+                        key: user_mapping,
+                        f"{key}:directories": directory_mapping,
+                        f"{key}:files": file_mapping,
+                    })
+                else:
+                    pipeline = cls.redis.pipeline(transaction=True)
+                    pipeline.delete(key, f"{key}:directories", f"{key}:files")
+                    pipeline.hset(key, mapping=user_mapping)
+                    if directory_mapping:
+                        pipeline.hset(f"{key}:directories", mapping=directory_mapping)
+                    if file_mapping:
+                        pipeline.hset(f"{key}:files", mapping=file_mapping)
+                    await pipeline.execute()
+                write_log("INFO", Database, "METADATA CACHE", value.username,
+                          f"Rebuilt {len(directories)} directories and {len(files)} files in {monotonic() - started:.3f}s")
+
+            await cls._metadata_flights.run(value.username, rebuild)
 
         elif isinstance(value, Directory):
             if value.id is None:
@@ -592,6 +645,9 @@ class Redis:
             if value.id is None:
                 raise ValueError("File has no ID")
 
+            if value.links_loaded:
+                await cls.set_json(cls._file_links_key(value), value.links, ex=cls.FILE_LINK_TTL_SECONDS)
+
             await cls.redis.hset(
                 key,
                 str(value.id),
@@ -604,7 +660,7 @@ class Redis:
                         "size": value.size,
                         "modified_at": value.modified_at,
                         "deleted_at": value.deleted_at,
-                        "links": value.links,
+                        "total_parts": value.part_count,
                         "username": value.username,
                         "public_slug": value.public_slug,
                     },

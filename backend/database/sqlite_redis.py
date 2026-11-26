@@ -357,7 +357,7 @@ class SQLiteRedisClient:
                        json_extract(value, '$.deleted_at') AS deleted_at,
                        json_extract(value, '$.username') AS username,
                        json_extract(value, '$.public_slug') AS public_slug,
-                       COALESCE(json_array_length(value, '$.links'), 0) AS total_parts
+                       COALESCE(json_extract(value, '$.total_parts'), json_array_length(value, '$.links'), 0) AS total_parts
                 FROM redis_hashes
                 WHERE key IN (?, ?)
                 """,

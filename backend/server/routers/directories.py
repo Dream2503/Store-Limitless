@@ -41,7 +41,7 @@ def _file_record(file: File) -> dict[str, object]:
     """Serialize file metadata without provider URLs, exposing only the link count."""
 
     record: dict[str, object] = file.model_dump(mode="json", exclude={"links"})
-    record["total_parts"] = len(file.links or [])
+    record["total_parts"] = file.part_count
     return record
 
 
@@ -250,7 +250,7 @@ async def _update_file_fields(file: File, *, name: str | None = None, directory_
     if directory_id is not None:
         file.directory_id = directory_id
 
-    await file.update()
+    await file.update(include_links=False)
 
 
 async def _rewrite_directory_tree_path(user: User, directory: Directory, new_path: Path) -> None:
@@ -289,7 +289,7 @@ async def _rewrite_directory_tree_path(user: User, directory: Directory, new_pat
 async def rename_file(fid: int, name: str = Query(..., min_length=1, max_length=255), user: User = Depends(get_current_user)) -> JSONResponse:
     """Rename a file owned by the authenticated user."""
 
-    file: File | None = await File.get(user.username, fid=fid)
+    file: File | None = await File.get(user.username, fid=fid, load_links=False)
 
     if file is None or file.username != user.username:
         raise HTTPException(status_code=404, detail="File not found")
@@ -363,7 +363,7 @@ async def _resolve_move_destination(user: User, directory_path: str) -> Director
 async def _move_file_to_directory(user: User, fid: int, destination: Directory) -> dict[str, object]:
     """Move one owned file to a destination, shared by single and bulk routes."""
 
-    file: File | None = await File.get(user.username, fid=fid)
+    file: File | None = await File.get(user.username, fid=fid, load_links=False)
 
     if file is None or file.username != user.username:
         raise HTTPException(status_code=404, detail="File not found")
@@ -549,7 +549,7 @@ async def move_items(directory: str = Body(...), items: list[dict[str, object]] 
 async def file_delete(fid: int, user: User = Depends(get_current_user)) -> JSONResponse:
     """Move an owned file to the user’s trash."""
 
-    file: File | None = await File.get(user.username, fid=fid)
+    file: File | None = await File.get(user.username, fid=fid, load_links=False)
 
     if file is None:
         raise HTTPException(status_code=404, detail="File not found")
@@ -583,7 +583,7 @@ async def directory_delete(did: int, user: User = Depends(get_current_user)) -> 
 async def permanently_delete(fid: int, user: User = Depends(get_current_user)) -> JSONResponse:
     """Permanently delete a file already in the user’s trash."""
 
-    file: File | None = await File.get(user.username, fid=fid, trash=True)
+    file: File | None = await File.get(user.username, fid=fid, trash=True, load_links=False)
 
     if file is None or file.username != user.username:
         raise HTTPException(status_code=404, detail="File not found")
@@ -635,7 +635,7 @@ async def permanently_delete_directory(did: int, user: User = Depends(get_curren
 async def restore_file(fid: int, user: User = Depends(get_current_user)) -> JSONResponse:
     """Restore a file from the user’s trash."""
 
-    file: File | None = await File.get(user.username, fid=fid, trash=True)
+    file: File | None = await File.get(user.username, fid=fid, trash=True, load_links=False)
 
     if file is None or file.username != user.username:
         raise HTTPException(status_code=404, detail="File not found")
@@ -663,7 +663,7 @@ async def restore_directory(did: int, user: User = Depends(get_current_user)) ->
 async def get_file_metadata(fid: int, user: User = Depends(get_current_user)) -> dict[str, object]:
     """Return minimal metadata for an owned file opened directly by its ID."""
 
-    file: File | None = await File.get(user.username, fid=fid)
+    file: File | None = await File.get(user.username, fid=fid, load_links=False)
 
     if file is None:
         raise HTTPException(status_code=404, detail="File not found")
@@ -773,7 +773,7 @@ async def replace_text_file_content(
 async def create_public_link(fid: int, user: User = Depends(get_current_user)) -> dict[str, str]:
     """Create or reuse a short public share ID for an owned file."""
 
-    file: File | None = await File.get(user.username, fid=fid)
+    file: File | None = await File.get(user.username, fid=fid, load_links=False)
 
     if file is None:
         raise HTTPException(status_code=404, detail="File not found")
@@ -823,7 +823,7 @@ async def create_private_stream_link(
 ) -> dict[str, object]:
     """Create a stream URL bound to the current login session, not a public share."""
 
-    file: File | None = await File.get(user.username, fid=fid)
+    file: File | None = await File.get(user.username, fid=fid, load_links=False)
     if file is None or file.username != user.username:
         raise HTTPException(status_code=404, detail="File not found")
 
@@ -843,7 +843,7 @@ async def create_private_download_link(
 ) -> dict[str, object]:
     """Create a download URL that is revoked when the issuing login session ends."""
 
-    file: File | None = await File.get(user.username, fid=fid)
+    file: File | None = await File.get(user.username, fid=fid, load_links=False)
     if file is None or file.username != user.username:
         raise HTTPException(status_code=404, detail="File not found")
 

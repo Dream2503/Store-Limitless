@@ -920,7 +920,7 @@ to the current account token.
   existing Redis cache, or SQLite-backed Redis facade on Android. A browser reload, Android pull-to-refresh, dashboard reactivation, and ordinary retry
   do not rebuild the cache from PostgreSQL.
 - **Successful login:** `POST /auth/login` reads the account row to verify the password. Only after the password is accepted does
-  `Redis.set(User)` query PostgreSQL for that account's complete directory/file metadata and replace its cache hashes. Successful FTP authentication
+  `Redis.set(User)` query PostgreSQL for that account's lightweight directory/file metadata and part counts, then atomically replace its cache hashes. Successful FTP authentication
   follows the same rule.
 - **Explicit refresh:** the refresh icon beside the clipboard and theme controls requests `GET /auth/tree?refresh=true`. This route validates the
   active session, reloads the account row from PostgreSQL, and rebuilds that account's directory/file metadata hashes before returning the tree.
@@ -939,6 +939,15 @@ to the current account token.
 The single-tree endpoint reduces request count during initial/full loading, but does not eliminate other application requests such as upload-job
 polling. PostgreSQL remains the source of truth for account and filesystem metadata; Redis/SQLite store rebuildable metadata caches and transient
 coordination/job state.
+
+File listings store `total_parts` without transferring the `links` JSONB arrays.
+Content operations resolve owned files and load their ordered chunk references on
+demand, caching them separately by file identity and modification timestamp for up to
+one hour. Legacy cache entries remain readable; refresh or login replaces them with
+lightweight records. Metadata-only writes never overwrite durable chunk references.
+Concurrent account cache rebuilds coalesce within the backend process.
+Normal startup checks PostgreSQL catalogs and skips legacy DDL when the schema is
+already current; actual migrations use transaction-local lock and statement timeouts.
 
 ### Authentication session storage
 

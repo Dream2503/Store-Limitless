@@ -20,6 +20,19 @@ Select a different interpreter with PYTHON=/path/to/python and an installed Grad
 
 All selected stages report PASS or FAIL. A failing stage, skipped Python test, missing dependency or empty test suite produces a nonzero status. A successful run covers only the selected checks. The script does not invoke build.sh.
 
+The runner reports the selected Python executable and version and stops immediately if Python is older than 3.12.
+
+## Developer utilities
+
+From the repository root:
+
+```bash
+python -m scripts.tools.apply_stream_integration .
+python -m scripts.benchmarks.benchmark_diskless
+```
+
+The integration utility defaults to a dry run; applying its candidate patch requires `--apply` and the audited source blob. The benchmark is synthetic and uses mock storage. Neither utility publishes releases. Both are included in the Python syntax scan.
+
 ## Automated coverage
 
 | Suite | Covered behaviour |

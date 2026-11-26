@@ -8,6 +8,12 @@ import resource
 import sys
 import time
 import tracemalloc
+from pathlib import Path
+
+# Support both module invocation and direct execution from any working directory.
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from core.utils.streaming_upload import ByteBudget, UploadCounters, upload_binary_stream
 
 MIB = 1024 * 1024

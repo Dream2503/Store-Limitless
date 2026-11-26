@@ -14,3 +14,5 @@ A generated 10 GiB stream sent 1,024 mock parts with matching SHA-256, zero appl
 Before activating: migrate browser/API/SDK/Android/HTTP/Drive/FTP routes, implement durable journal and orphan reconciliation, integrate and verify actual libtorrent piece storage, and validate Android playback and full application regression tests. Preserve the existing YouTube processing exception. Do not claim these features are deployed or fully implemented until those checks pass.
 
 Base audit: 372932f70d63ebc1cfde7ac63975deb7a103474f.
+
+Developer utilities now live under `scripts/`: run `python -m scripts.benchmarks.benchmark_diskless` for the synthetic benchmark and `python -m scripts.tools.apply_stream_integration .` for the source-guarded integration dry run. The integration tool only writes local changes when explicitly passed `--apply`.

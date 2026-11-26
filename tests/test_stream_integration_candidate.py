@@ -2,7 +2,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 from types import SimpleNamespace
-from apply_stream_integration import IMPORT_ANCHOR, METHOD_ANCHOR, rewrite_stream_source
+from scripts.tools.apply_stream_integration import IMPORT_ANCHOR, METHOD_ANCHOR, rewrite_stream_source
 
 
 class IntegrationAnchorTests(unittest.IsolatedAsyncioTestCase):

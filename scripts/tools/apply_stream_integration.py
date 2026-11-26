@@ -74,7 +74,7 @@ def main():
     original = stream_path.read_bytes()
     if git_blob_sha(original) != BASE_BLOB:
         raise SystemExit("Refusing to change core/stream.py: audited blob SHA does not match.")
-    helper = (Path(__file__).parent / "core/utils/single_flight.py").read_bytes()
+    helper = (Path(__file__).resolve().parents[2] / "core/utils/single_flight.py").read_bytes()
     if helper_path.exists() and helper_path.read_bytes() != helper:
         raise SystemExit("Refusing to overwrite an existing single_flight.py")
     updated = rewrite_stream_source(original.decode("utf-8")).encode("utf-8")

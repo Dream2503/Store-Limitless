@@ -74,7 +74,7 @@ syntax_python() {
 from pathlib import Path
 import os
 import sys
-roots = [Path(name) for name in ('core', 'backend', 'tests', 'android')]
+roots = [Path(name) for name in ('core', 'backend', 'tests', 'android', 'scripts')]
 excluded = {'node_modules', '__pycache__', '.git', '.gradle', 'build', 'dist', '.venv', 'venv'}
 files = []
 for root in roots:
@@ -144,7 +144,11 @@ android_check() {
     "$gradle" -p "$ROOT/android" :app:compileDebugKotlin :app:testDebugUnitTest
 }
 
-check 'Python 3.12+ runtime' "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 12))'
+check 'Python 3.12+ runtime' "$PY" -c 'import sys; print(sys.executable, sys.version.split()[0]); sys.exit(sys.version_info < (3, 12))'
+if (( failures )); then
+    echo 'Python 3.12+ is required. Activate a compatible virtual environment or set PYTHON to its interpreter.' >&2
+    exit 1
+fi
 check 'Python syntax' syntax_python
 check 'Shell syntax' syntax_shell
 check 'Python unit and regression tests' unit_tests

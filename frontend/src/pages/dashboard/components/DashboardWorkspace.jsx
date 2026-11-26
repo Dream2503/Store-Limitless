@@ -1,3 +1,4 @@
+import {useRef} from "react";
 import {iconBtn} from "../constants.js";
 import {formatDate, formatFileSize, getFileIcon} from "../utils.js";
 import DashboardHeaderActions from "./DashboardHeaderActions.jsx";
@@ -7,6 +8,7 @@ import DashboardHeaderActions from "./DashboardHeaderActions.jsx";
  * State and interaction handlers remain owned by DashboardPage.
  */
 export default function DashboardWorkspace(props) {
+    const sortPointerRef = useRef(false);
     const {
         active,
         setSidebarOpen,
@@ -264,13 +266,19 @@ export default function DashboardWorkspace(props) {
                                 <span className="material-symbols-outlined text-[18px] text-[#898989]" aria-hidden="true">description</span>
                                 Files
                             </h3>
-                            <label data-selection-ignore className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-[#343434] bg-[#202020] px-2 text-[#a8b5ad] sm:hidden">
+                            <label data-selection-ignore onPointerDown={() => { sortPointerRef.current = true; }} className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-[#343434] bg-[#202020] px-2 text-[#a8b5ad] sm:hidden">
                                 <span className="material-symbols-outlined shrink-0 text-[18px]" aria-hidden="true">sort</span>
                                 <span className="shrink-0 text-xs">Sort:</span>
                                 <select aria-label="Sort files" value={`${fileSort?.key || "name"}:${fileSort?.direction || "asc"}`}
+                                    onKeyDown={() => { sortPointerRef.current = false; }}
+                                    onBlur={() => { sortPointerRef.current = false; }}
                                     onChange={(event) => {
-                                        const [key, direction] = event.target.value.split(":");
+                                        const select = event.currentTarget;
+                                        const [key, direction] = select.value.split(":");
                                         onSortFiles?.(key, direction);
+                                        // Native mobile pickers can leave the select focused after closing.
+                                        // Release pointer focus without interrupting keyboard navigation.
+                                        if (sortPointerRef.current) select.blur();
                                     }}
                                     className="min-h-10 min-w-0 max-w-full cursor-pointer rounded bg-[#202020] py-2 pr-1 text-xs text-[#fafafa] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#3ecf8e]">
                                     <option value="name:asc">Name (A–Z)</option>

@@ -8,6 +8,7 @@ import {ThemeToggle} from "../../../ThemeContext.jsx";
 import InviteDialog from "./InviteDialog.jsx";
 import {partyId, partyRequest, watchPartiesAvailable} from "../watchPartyApi.js";
 import useWatchPartyPlayback from "../hooks/useWatchPartyPlayback.js";
+import {describeVideoError} from "./videoPlaybackErrors.js";
 import {attachBrowserMatroskaPlayer, isMatroskaVideo, mapDetectedSourceTracks, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
 
 /**
@@ -230,6 +231,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const [activeSource, setActiveSource] = useState(streamUrl);
     const nativeBridge = useMemo(() => window.AndroidTransfers, []);
     const isNativeMedia3 = !party && typeof nativeBridge?.openNativeVideo === "function";
+    const isAndroidWebView = Boolean(nativeBridge && typeof nativeBridge.downloadFile === "function");
     const matroskaSource = isMatroskaVideo(file?.name);
     const useBrowserShaka = Boolean(!isNativeMedia3 && matroskaSource && streamUrl && browserShakaFailedFor !== streamUrl);
     const playerTrackGroups = isNativeMedia3 ? nativeTracks : browserTracks;
@@ -344,18 +346,26 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 setBuffering(false);
             } catch (error) {
                 if (cancelled) return;
-                if (Number(error?.code) === 4032) {
-                    const failure = {streamUrl, tracks: null};
-                    browserMatroskaFailureRef.current = failure;
+                const failure = {streamUrl, code: Number(error?.code) || 0, tracks: null};
+                browserMatroskaFailureRef.current = failure;
+                if (failure.code === 4032) {
                     const diagnosticsPromise = error?.trackDiagnosticsPromise;
                     if (diagnosticsPromise && typeof diagnosticsPromise.then === "function") {
                         void diagnosticsPromise.then((tracks) => {
-                            if (cancelled || browserMatroskaFailureRef.current !== failure) return;
+                            // Switching to native fallback intentionally cleans up the Shaka effect.
+                            // The separate source lifetime guard still permits its diagnostic result.
+                            if (browserMatroskaFailureRef.current !== failure) return;
                             failure.tracks = Array.isArray(tracks) ? tracks : [];
                             const inventory = mapDetectedSourceTracks(failure.tracks);
                             setBrowserTracks(inventory);
                             setTextTracks(inventory.text);
                             setCaptionsOn(inventory.text.some((track) => track.selected));
+                            const mediaErrorCode = videoRef.current?.error?.code;
+                            if (mediaErrorCode === 3 || mediaErrorCode === 4) {
+                                setPlaybackError(current => current ? describeVideoError(mediaErrorCode, {
+                                    androidWebView: isAndroidWebView, matroska: true, failure,
+                                }) : current);
+                            }
                             console.warn("StoreLimitless MKV browser codec compatibility:", failure.tracks.map((track) => ({
                                 kind: track.kind,
                                 codec: track.codecs || track.codecId || "unknown",
@@ -398,7 +408,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 console.warn("Could not release the browser MKV player:", error);
             });
         };
-    }, [active, clearBufferWatchdog, streamUrl, useBrowserShaka]);
+    }, [active, clearBufferWatchdog, isAndroidWebView, streamUrl, useBrowserShaka]);
 
     // When Shaka rejects a Matroska codec (4032), let the browser's native
     // demuxer try the original range-stream URL instead of leaving the video
@@ -412,10 +422,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [active, browserShakaFailedFor, isNativeMedia3, matroskaSource, streamUrl]);
 
     useEffect(() => {
-        if (browserMatroskaFailureRef.current?.streamUrl !== streamUrl) {
-            browserMatroskaFailureRef.current = null;
-        }
-    }, [streamUrl]);
+        // Diagnostics may outlive the Shaka engine, but never the source or
+        // mounted player that initiated them.
+        return () => { browserMatroskaFailureRef.current = null; };
+    }, [streamUrl, active]);
 
     // Apply current settings on session open without restarting playback when
     // the user changes volume, mute, or speed. The reactive effects below
@@ -828,7 +838,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                     setBuffering(false);
                     setPlaybackError(
                         error?.name === "NotAllowedError"
-                            ? "Android blocked playback. Tap Retry to start the video again."
+                            ? "The browser blocked playback. Tap Retry to start the video again."
                             : `Playback could not start: ${error?.message || error?.name || "unknown media error"}`
                     );
                 });
@@ -1139,37 +1149,23 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [applyBrowserVolume, muted, playbackRate, updateBuffered, updateTrackState, volume]);
 
     const handleVideoError = useCallback((event) => {
+        // Shaka initialization can emit temporary media-element errors as
+        // it attaches/detaches its MediaSource. Its own load result selects
+        // the fallback and is the authoritative error during initialization.
+        if (isNativeMedia3 || (useBrowserShaka && !browserShakaRef.current)) return;
         const video = event.currentTarget;
         const code = video.error?.code || 0;
-        const messages = {
-            1: "Video playback was interrupted before it finished loading.",
-            2: "The video stream could not be downloaded. Check the connection and try again.",
-            3: "This device could not decode the video stream. Its hardware codecs may not support this file.",
-            4: "This Android WebView does not support this video's container or codec.",
-        };
-        let message = messages[code] || "The video could not be played on this device.";
-        const matroskaFailure = browserMatroskaFailureRef.current;
-        if (
-            !isNativeMedia3
-            && matroskaSource
-            && code === 4
-            && matroskaFailure?.streamUrl === activeSource
-        ) {
-            const unsupportedTracks = (matroskaFailure.tracks || [])
-                .filter((track) => ["audio", "video"].includes(track.kind))
-                .filter((track) => !track.mseSupported || !track.codecs || track.unsupportedEncoding)
-                .map((track) => {
-                    const label = track.name ? track.name + " " : "";
-                    return label + (track.codecs || track.codecId || "unknown codec");
-                });
-            message = unsupportedTracks.length
-                ? "This browser's native fallback also cannot decode this MKV. Tracks not supported by MediaSource: " + unsupportedTracks.slice(0, 4).join(", ") + ". Try a browser/device with matching codec support or play the original stream in VLC."
-                : "This browser's native fallback also cannot decode this MKV. Shaka reported that none of its Matroska codecs were supported (error 4032). Try a browser/device with matching codec support or play the original stream in VLC.";
-        }
+        const failure = browserMatroskaFailureRef.current;
+        const message = describeVideoError(code, {
+            androidWebView: isAndroidWebView,
+            matroska: matroskaSource,
+            failure: failure?.streamUrl === activeSource ? failure : null,
+        });
         const diagnostic = {
             code,
             message: video.error?.message || "",
-            source: video.currentSrc || activeSource,
+            sourceType: matroskaSource ? "matroska" : "html-video",
+            shakaErrorCode: failure?.code || null,
             readyState: video.readyState,
             networkState: video.networkState,
             userAgent: navigator.userAgent,
@@ -1179,13 +1175,24 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         setBuffering(false);
         setPlaying(false);
         setPlaybackError(message);
-    }, [activeSource, clearBufferWatchdog, isNativeMedia3, matroskaSource]);
+    }, [activeSource, clearBufferWatchdog, isAndroidWebView, isNativeMedia3, matroskaSource, useBrowserShaka]);
 
     const retryPlayback = useCallback(() => {
         if (isNativeMedia3) {
             setPlaybackError("");
             setBuffering(true);
             nativeBridge.retryNativeVideo?.();
+            return;
+        }
+        if (matroskaSource && browserShakaFailedFor === streamUrl) {
+            const video = videoRef.current;
+            // Re-run the browser MKV engine after a failed CDN/manifest/network
+            // load instead of permanently retrying an unsupported native src.
+            restorePlaybackRef.current = {time: video?.currentTime || currentTime, playing: true};
+            browserMatroskaFailureRef.current = null;
+            setPlaybackError("");
+            setBuffering(true);
+            setBrowserShakaFailedFor("");
             return;
         }
         if (matroskaSource && browserShakaRef.current && browserShakaReloadRef.current) {
@@ -1217,7 +1224,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 setBuffering(false);
                 setPlaybackError(
                     error?.name === "NotAllowedError"
-                        ? "Android blocked playback. Tap Play to start the video."
+                        ? "The browser blocked playback. Tap Play to start the video."
                         : `Playback could not start: ${error?.message || error?.name || "unknown media error"}`
                 );
             });
@@ -1226,7 +1233,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             setBuffering(false);
             setPlaybackError(`Playback could not restart: ${error?.message || "unknown media error"}`);
         }
-    }, [armBufferWatchdog, clearBufferWatchdog, currentTime, isNativeMedia3, matroskaSource, nativeBridge]);
+    }, [armBufferWatchdog, browserShakaFailedFor, clearBufferWatchdog, currentTime, isNativeMedia3, matroskaSource, nativeBridge, streamUrl]);
 
     const openWithAnotherPlayer = useCallback(() => {
         const bridge = window.AndroidTransfers;

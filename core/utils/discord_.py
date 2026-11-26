@@ -265,7 +265,7 @@ class Discord(Storage, metaclass=ConfigMeta):
                     response_is_partial = response.status == 206
                     if response_is_partial:
                         match = re.fullmatch(
-                            r"bytes (d+)-(d+)/(d+|*)",
+                            r"bytes (\d+)-(\d+)/(\d+|\*)",
                             response.headers.get("Content-Range", ""),
                         )
                         if (

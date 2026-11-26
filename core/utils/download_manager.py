@@ -119,6 +119,33 @@ async def download_with_slot(
         return await operation()
 
 
+async def iter_with_download_slot(
+    source: AsyncGenerator[T, None],
+    *,
+    concurrency: int = DOWNLOAD_CONCURRENCY,
+    priority: int = PRIORITY_BACKGROUND_PREFETCH,
+) -> AsyncGenerator[T, None]:
+    """Advance a remote byte stream under priority, releasing before downstream delivery.
+
+    A slot is held while waiting for each source fragment, so active CDN reads remain
+    bounded and foreground requests can jump queued prefetch work. The slot is released
+    before yielding the fragment to the HTTP response writer; a slow client therefore
+    cannot monopolize a remote-download slot.
+    """
+
+    iterator = source.__aiter__()
+    try:
+        while True:
+            try:
+                async with download_slot(concurrency=concurrency, priority=priority):
+                    item = await anext(iterator)
+            except StopAsyncIteration:
+                return
+            yield item
+    finally:
+        await iterator.aclose()
+
+
 async def ordered_parallel_downloads(
     indices: range,
     operation: Callable[[int], Awaitable[T]],

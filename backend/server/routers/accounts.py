@@ -8,7 +8,6 @@ import json
 from asyncio import to_thread
 from contextlib import aclosing
 from datetime import datetime, timezone
-from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -102,7 +101,7 @@ async def login(credentials: LoginRequest) -> tuple[dict[str, str], dict[str, st
     access_token = create_access_token(data={"sub": user.username})
     await register_session(access_token, user.username)
 
-    write_log("INFO", Database, "AUTH", user.username, "Login successful; persistent session created")
+    write_log("INFO", Database, "AUTH", user.username, "Login successful; Redis session created")
     return (
         {
             "message": "Login successful",
@@ -126,11 +125,6 @@ async def logout(token: str = Depends(OAuth2_scheme)) -> JSONResponse:
         return JSONResponse({"message": "Session already expired"})
 
     await revoke_session(token, username)
-    session_hash = sha256(token.encode("utf-8")).hexdigest()
-    await Redis.set_json(
-        f"auth:revoked:{session_hash}",
-        {"username": username, "revoked": True},
-    )
     write_log("INFO", Database, "AUTH", username, "Session revoked; signed out")
     return JSONResponse({"message": "Signed out"})
 

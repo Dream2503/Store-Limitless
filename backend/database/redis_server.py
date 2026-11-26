@@ -8,6 +8,7 @@ from time import monotonic, time
 from json import dumps, loads
 from pathlib import Path
 from os import environ
+from secrets import token_urlsafe
 from typing import Any, Literal, cast, TYPE_CHECKING
 
 from backend.database.connection import POOL, DirectoryDict, FileDict
@@ -102,12 +103,17 @@ class Redis:
 
     ValueTypes = Literal["Progress", "Directory", "File", "User"]
     redis: Any
+    auth_epoch: str = token_urlsafe(16)
 
     @classmethod
     async def initialize(cls) -> None:
         """Create the asynchronous Redis client and verify connectivity with PING. Existing Redis data is intentionally preserved."""
 
         from core.storage import Database
+
+        # Auth state belongs to this backend lifetime, not to the Redis process.
+        # Previous epoch keys expire naturally; never flush shared Redis state.
+        cls.auth_epoch = token_urlsafe(16)
 
         if environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android":
             from backend.database.sqlite_redis import SQLiteRedisClient

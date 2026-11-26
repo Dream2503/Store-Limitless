@@ -940,6 +940,18 @@ The single-tree endpoint reduces request count during initial/full loading, but 
 polling. PostgreSQL remains the source of truth for account and filesystem metadata; Redis/SQLite store rebuildable metadata caches and transient
 coordination/job state.
 
+### Authentication session storage
+
+HTTP bearer sessions are transient Redis keys (the SQLite Redis facade on Android),
+scoped to a randomly generated backend-startup epoch and expiring after 24 hours.
+The key uses a SHA-256 digest of the signed bearer token, not the raw credential.
+Logout deletes the active key; missing, expired, revoked or previous-epoch sessions
+require a new login. Private download/stream/ZIP links and watch-party stream tickets
+require the same live session. Intentional public shares are unaffected.
+PostgreSQL still owns users, directories and files. Existing installations can run
+`DROP TABLE IF EXISTS public.auth_sessions;` after all old backend instances have
+stopped and the updated backend has been deployed; no historical sessions are migrated.
+
 ### Upload progress and job behavior
 
 The upload tray is account-synchronized rather than being backed by a browser-local job list. `useUploadJobs.js` polls `GET /auth/upload-batches`

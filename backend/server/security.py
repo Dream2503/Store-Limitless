@@ -38,9 +38,8 @@ def create_public_zip_token(
 ) -> str:
     """Create a short-lived signed token for downloading selected files and folders."""
 
-    # Login JWTs intentionally have no exp claim: durable auth_sessions rows
-    # control their lifetime. Keep this public download token short-lived on its
-    # own, and bind it to the login token hash so logout still revokes it.
+    # Login JWT lifetime is controlled by the live Redis session. Keep the ZIP
+    # token short-lived on its own and bind it to the login token hash.
     expires_at = int(time()) + max(60, int(expires_in))
 
     payload = {

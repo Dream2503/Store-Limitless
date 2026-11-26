@@ -1,6 +1,6 @@
 # Live integration testing
 
-The default release gate runs all nine live service checks after the offline regression and web-build stages pass. Use `--offline` or `--python-only` for development without provider access. The live checks in `tests/integration/live_checks.py` use the running StoreLimitless API and FTP server rather than mock provider adapters. They do not start, build, deploy or publish the app.
+The full release gate (`./run_tests.sh --all`) runs all nine live service checks after the offline regression and web-build stages pass. Use `--offline` or `--python-only` for development without provider access. The live checks in `tests/integration/live_checks.py` use the running StoreLimitless API and FTP server rather than mock provider adapters. They do not start, build, deploy or publish the app.
 
 ## Prepare a disposable environment first
 
@@ -42,12 +42,13 @@ export STORELIMITLESS_TEST_CONFIG="$HOME/.config/storelimitless/integration.json
 ./run_tests.sh --python-only --integration=discord
 ./run_tests.sh --python-only --integration=drive
 ./run_tests.sh --python-only --integration=database
-./run_tests.sh
+./run_tests.sh --select=unit,discord,ftp,database
+./run_tests.sh --all
 ./run_tests.sh --offline
 ./run_tests.sh --android --device
 ```
 
-The plain command runs all nine live service checks alongside the existing default checks. The final command additionally selects Android compilation and the physical launch smoke test. The `--offline` command is development-only and cannot be combined with explicit live or device flags. `--device` alone can be used with `--python-only` and a device-only configuration (disposable acknowledgement, ADB serial and optionally package). If a prerequisite check fails, live stages are not started. A selected live check failing or timing out makes the release gate nonzero. No mode invokes build.sh. Integration stage totals are reported separately from Python unittest counts.
+The bare command opens a test-selection menu in an interactive terminal; choose the desired services or Select full release gate. For the full gate without a menu, use `--all`. Non-interactive/CI bare invocations preserve the full gate. `--select=unit,discord,ftp,database` runs only these checks plus Python runtime validation; the selected live services share one account setup/cleanup cycle and require only their corresponding fixtures. A targeted pass is not a full release pass. The final command additionally selects Android compilation and the physical launch smoke test. The `--offline` command is development-only and cannot be combined with explicit live or device flags. `--device` alone can be used with `--python-only` and a device-only configuration (disposable acknowledgement, ADB serial and optionally package). If a prerequisite check fails, live stages are not started. A selected live check failing or timing out makes the release gate nonzero. No mode invokes build.sh. Integration stage totals are reported separately from Python unittest counts.
 
 ## Assertions
 
@@ -96,7 +97,7 @@ Still not covered by this suite: physical UI automation and native media asserti
 
 ## Validation
 
-The six new offline harness tests and all 74 existing unit/regression tests passed (80 total) in the reconstructed local Python checkout. The updated runner's Python-only path passed and selecting integration without configuration failed as intended. Eight subsequent release-gate dispatch regressions also passed (88 offline tests total), checking that the plain command selects all live services, missing configuration is a failure and offline modes do not contact services. The actual live fixtures, disposable service configuration and authorized ADB device are not available in the coding environment, so none of the nine live checks or the physical launch check has been executed against real services/device here. Run them in the configured test environment to obtain actual results.
+The six new offline harness tests and all 74 existing unit/regression tests passed (80 total) in the reconstructed local Python checkout. The updated runner's Python-only path passed and selecting integration without configuration failed as intended. Eight subsequent release-gate dispatch regressions also passed (88 offline tests total), checking that the non-interactive plain command selects all live services, missing configuration is a failure and offline modes do not contact services. The actual live fixtures, disposable service configuration and authorized ADB device are not available in the coding environment, so none of the nine live checks or the physical launch check has been executed against real services/device here. Run them in the configured test environment to obtain actual results.
 
 ## Registration and cleanup validation
 

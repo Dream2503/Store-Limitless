@@ -3,7 +3,7 @@
 Run the root script from any working directory before building a release:
 
 ```bash
-./run_tests.sh && ./build.sh
+./run_tests.sh --all && ./build.sh
 ```
 
 For Android release preparation, use `./run_tests.sh --android && ./build.sh android`.
@@ -13,7 +13,9 @@ The Android option requires the configured SDK, JDK, Gradle, Chaquopy host Pytho
 
 The default release gate now requires all nine live service checks. Prepare the dedicated test backend and private fixtures in [Live integration testing](INTEGRATION_TESTS.md). Missing configuration or a failed live check blocks the release. `--offline` explicitly runs the former offline gate for development only; `--device` remains optional.
 
-- `./run_tests.sh`: Python 3.12+ runtime, Python source syntax, shell syntax, all unittest files under tests/, React lint/build, Next.js proxy lint/build and all nine live service checks.
+- `./run_tests.sh --all`: Python 3.12+ runtime, Python source syntax, shell syntax, all unittest files under tests/, React lint/build, Next.js proxy lint/build and all nine live service checks.
+- `./run_tests.sh`: interactive test selection in a terminal; offline checks are initially selected. Non-interactive/CI invocation retains the full gate.
+- `./run_tests.sh --select=unit,discord,ftp,database`: run only those checks plus the mandatory Python runtime check. A targeted pass does not certify the full gate.
 - `./run_tests.sh --offline`: previous offline regression and web-build gate; not a live release certification.
 - `./run_tests.sh --python-only --integration=SERVICE`: Python regressions plus a selected live service.
 - `./run_tests.sh --python-only`: fast Python and shell checks; does not run web or Android checks.
@@ -106,3 +108,9 @@ Live setup now registers missing configured sltest_ accounts through the API and
 ## Local database defaults
 
 The live harness automatically reuses local `DATABASE_URL` for PostgreSQL assertions and account cleanup, unless explicit private overrides are supplied. Redis defaults to `redis://localhost:6379`. Database assertions retain read-only transaction settings. No secrets are loaded during offline checks. Seven new regression tests passed, making 121 offline tests in the reconstructed checkout. See [Live integration testing](INTEGRATION_TESTS.md) for disposable configuration requirements.
+
+## Interactive test selection
+
+Run `./run_tests.sh` in a real terminal to open the dependency-free Python curses menu. Up/Down moves the highlight, Enter or Space toggles checks, Home/End jumps to the top/bottom, and Esc/q cancels without running any tests. Scroll to **Run selected tests** and press Enter. The initial selection is offline syntax, Python unit tests and both web projects' lint/build checks. Live Discord, HTTP file/directory, Drive file/folder, YouTube, torrent, FTP and database checks can be selected independently. Android compilation, physical Android launch and Python coverage are optional; selecting coverage also selects unit tests. Python runtime validation always runs. Clear selection, Select full release gate and Select everything are available at the bottom. The full release selection maps to `--all`; use `--all` explicitly in unattended release commands. A partial selection is a development result only, even when successful.
+
+Example targeted command without the menu: `./run_tests.sh --select=unit,discord,ftp,database`. Selected live services execute in one harness invocation, validating only their fixtures and sharing account setup/cleanup. Existing flags and non-interactive default behavior are retained. No npm package installation is needed for the menu; platforms lacking curses can use explicit flags. The suite passed 134 offline Python tests (13 new), including selection, dispatch and multi-service validation; actual curses keyboard dispatch and cancellation were also verified with a Linux pseudo-terminal and harmless stub runner. Live providers, Android hardware and full web builds were not exercised by this change.

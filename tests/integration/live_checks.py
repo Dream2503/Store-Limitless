@@ -460,18 +460,21 @@ def run_service(config, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("service", choices=("all", *SERVICES, "device"))
+    parser.add_argument("service", nargs="+", choices=("all", *SERVICES, "device"))
     args = parser.parse_args()
+    if len(set(args.service)) != len(args.service) or (len(args.service) > 1 and any(name in {"all", "device"} for name in args.service)):
+        parser.error("Select distinct live services; all and device must be used alone")
+    device_only = args.service == ["device"]
     try:
         config = load_config()
-        names = SERVICES if args.service == "all" else (args.service,)
-        if args.service != "device":
+        names = SERVICES if args.service == ["all"] else tuple(args.service)
+        if not device_only:
             validate(config, names)
     except Exception as error:
         print("Integration configuration failed:", str(error) if isinstance(error, CheckFailed) else type(error).__name__, file=sys.stderr)
         return 1
     created_accounts = []
-    if args.service != "device":
+    if not device_only:
         try:
             dsn = resolve_database_settings(config)
             created_accounts = prepare_accounts(config, names)

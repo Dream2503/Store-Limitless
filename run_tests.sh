@@ -6,9 +6,15 @@ cd "$ROOT"
 
 usage() {
     cat <<'EOF'
-Usage: ./run_tests.sh [--python-only] [--android] [--coverage] [--integration[=SERVICE] | --offline] [--device]
+Usage: ./run_tests.sh [--all | --select=CHECKS] [--python-only] [--android] [--coverage] [--integration[=SERVICE] | --offline] [--device]
 
-Default: Python unit tests, Python/shell syntax, React lint/build,
+Interactive terminal with no arguments: arrow-key test selection menu.
+--all          Run the full default release gate without a menu.
+--select=CHECKS Run comma-separated check IDs (see below); runtime always runs.
+  python-syntax,shell-syntax,unit,react-lint,react-build,next-lint,next-build,
+  discord,http,http_directory,drive,drive_folder,youtube,torrent,ftp,database,
+  android,device,coverage (coverage requires unit).
+Non-interactive default: Python unit tests, Python/shell syntax, React lint/build,
          Next.js proxy lint/build, and all nine live service checks.
          Requires a disposable configured test backend. No release publishing.
 --python-only  Run Python tests and source/shell syntax checks only, unless
@@ -29,6 +35,8 @@ Exit status: 0 only when every selected check passes; otherwise nonzero.
 EOF
 }
 
+SELECT=""
+ALL=0
 PYTHON_ONLY=0
 ANDROID=0
 COVERAGE=0
@@ -37,6 +45,8 @@ OFFLINE=0
 DEVICE=0
 for arg in "$@"; do
     case "$arg" in
+        --all) ALL=1 ;;
+        --select=*) SELECT="${arg#*=}"; [[ -n "$SELECT" ]] || { echo "Empty test selection" >&2; exit 2; } ;;
         --python-only) PYTHON_ONLY=1 ;;
         --android) ANDROID=1 ;;
         --coverage) COVERAGE=1 ;;
@@ -48,6 +58,12 @@ for arg in "$@"; do
         *) printf 'Unknown option: %s\n' "$arg" >&2; usage >&2; exit 2 ;;
     esac
 done
+if [[ -n "$SELECT" ]] && { (( ALL || PYTHON_ONLY || ANDROID || COVERAGE || OFFLINE || DEVICE )) || [[ -n "$INTEGRATION" ]]; }; then
+    echo "--select cannot be combined with other test flags." >&2; exit 2
+fi
+if (( ALL && (PYTHON_ONLY || OFFLINE) )) || { (( ALL )) && [[ -n "$INTEGRATION" && "$INTEGRATION" != all ]]; }; then
+    echo "--all cannot be combined with a partial gate." >&2; exit 2
+fi
 if (( PYTHON_ONLY && ANDROID )); then
     printf '%s\n' '--python-only and --android cannot be combined.' >&2
     exit 2
@@ -57,7 +73,7 @@ if (( OFFLINE )) && { [[ -n "$INTEGRATION" ]] || (( DEVICE )); }; then
     printf '%s\n' '--offline cannot be combined with --integration or --device.' >&2
     exit 2
 fi
-if (( ! OFFLINE && ! PYTHON_ONLY )) && [[ -z "$INTEGRATION" ]]; then
+if (( ! OFFLINE && ! PYTHON_ONLY )) && [[ -z "$INTEGRATION" && -z "$SELECT" ]]; then
     INTEGRATION=all
 fi
 
@@ -79,6 +95,47 @@ else
     PY=python
 fi
 command -v "$PY" >/dev/null 2>&1 || { echo "Python executable not found: $PY" >&2; exit 1; }
+
+# A bare invocation in a terminal opens the menu. Piped/CI runs retain the
+# historical strict default, and explicit flags never open an interactive UI.
+if (( $# == 0 )) && [[ -t 0 && -t 1 && -z "${CI:-}" ]]; then
+    exec "$PY" "$ROOT/scripts/tools/test_menu.py"
+fi
+
+SELECTED=()
+LIVE_SELECTED=()
+selected() {
+    local item
+    for item in "${SELECTED[@]}"; do [[ "$item" == "$1" ]] && return 0; done
+    return 1
+}
+if [[ -n "$SELECT" ]]; then
+    if [[ "$SELECT" == ,* || "$SELECT" == *, || "$SELECT" == *,,* ]]; then
+        echo 'Invalid empty check ID.' >&2; exit 2
+    fi
+    IFS=, read -r -a SELECTED <<< "$SELECT"
+    SEEN=,
+    for item in "${SELECTED[@]}"; do
+        if [[ "$SEEN" == *",$item,"* ]]; then
+            printf 'Duplicate check ID: %s\n' "$item" >&2; exit 2
+        fi
+        SEEN+="$item,"
+        case "$item" in
+            python-syntax|shell-syntax|unit|react-lint|react-build|next-lint|next-build) ;;
+            discord|http|http_directory|drive|drive_folder|youtube|torrent|ftp|database) LIVE_SELECTED+=("$item") ;;
+            android) ANDROID=1 ;;
+            device) DEVICE=1 ;;
+            coverage) COVERAGE=1 ;;
+            *) printf 'Unknown check ID: %s\n' "$item" >&2; exit 2 ;;
+        esac
+    done
+    if (( COVERAGE )) && ! selected unit; then
+        echo 'Coverage requires the Python unit test selection.' >&2; exit 2
+    fi
+    if (( ${#LIVE_SELECTED[@]} )); then
+        INTEGRATION="$(IFS=,; echo "${LIVE_SELECTED[*]}")"
+    fi
+fi
 
 failures=0
 checks=0
@@ -198,13 +255,12 @@ android_check() {
 }
 
 live_check() {
-    local service="$1"
     local config="${STORELIMITLESS_TEST_CONFIG:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/storelimitless/integration.json}"
     if [[ ! -f "$config" || ! -r "$config" ]]; then
         printf '%s\n' 'Live test configuration missing or unreadable. Set STORELIMITLESS_TEST_CONFIG or create the default private config; see docs/INTEGRATION_TESTS.md. Use --offline for development only.' >&2
         return 1
     fi
-    STORELIMITLESS_TEST_CONFIG="$config" "$PY" tests/integration/live_checks.py "$service"
+    STORELIMITLESS_TEST_CONFIG="$config" "$PY" tests/integration/live_checks.py "$@"
 }
 
 check 'Python 3.12+ runtime' "$PY" -c 'import sys; print(sys.executable, sys.version.split()[0]); sys.exit(sys.version_info < (3, 12))'
@@ -212,6 +268,15 @@ if (( failures )); then
     echo 'Python 3.12+ is required. Activate a compatible virtual environment or set PYTHON to its interpreter.' >&2
     exit 1
 fi
+if [[ -n "$SELECT" ]]; then
+    if selected python-syntax; then check 'Python syntax' syntax_python; fi
+    if selected shell-syntax; then check 'Shell syntax' syntax_shell; fi
+    if selected unit; then check 'Python unit and regression tests' unit_tests; fi
+    if selected react-lint; then check 'React frontend lint' npm_check "$ROOT/frontend" lint; fi
+    if selected react-build; then check 'React frontend build' npm_check "$ROOT/frontend" build; fi
+    if selected next-lint; then check 'Next.js proxy lint' npm_check "$ROOT/backend/storelimitlessbackend" lint; fi
+    if selected next-build; then check 'Next.js proxy build' npm_check "$ROOT/backend/storelimitlessbackend" build; fi
+else
 check 'Python syntax' syntax_python
 check 'Shell syntax' syntax_shell
 check 'Python unit and regression tests' unit_tests
@@ -223,6 +288,7 @@ if (( ! PYTHON_ONLY )); then
 else
     printf '\nWeb checks not selected (--python-only).\n'
 fi
+fi
 if (( ANDROID )); then
     check 'Android debug compilation and Gradle tests' android_check
 else
@@ -233,7 +299,11 @@ if [[ -n "$INTEGRATION" ]]; then
     if (( failures )); then
         echo 'Live integration not run because earlier checks failed.' >&2
     else
-        check "Live service integration ($INTEGRATION)" live_check "$INTEGRATION"
+        if [[ -n "$SELECT" ]]; then
+            check "Live service integration ($INTEGRATION)" live_check "${LIVE_SELECTED[@]}"
+        else
+            check "Live service integration ($INTEGRATION)" live_check "$INTEGRATION"
+        fi
     fi
 else
     printf '\nLive service integration NOT RUN (offline/development mode).\n'
@@ -254,7 +324,9 @@ if (( failures )); then
     printf '%s\n' 'RELEASE GATE FAILED. Do not build or publish release files.' >&2
     exit 1
 fi
-if [[ "$INTEGRATION" == all ]]; then
+if [[ -n "$SELECT" ]]; then
+    printf '%s\n' 'Selected checks passed. This is a targeted run, not certification of the full release gate. Use --all for the full gate.'
+elif [[ "$INTEGRATION" == all ]]; then
     printf '%s\n' 'All nine live service checks and selected regression checks passed. Device/media and other untested workflows are not certified.'
 elif [[ -n "$INTEGRATION" ]]; then
     printf '%s\n' 'Selected service and regression checks passed. Other live services were not tested.'

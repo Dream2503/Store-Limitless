@@ -20,6 +20,7 @@ import requests
 PROVIDERS = ("http", "http_directory", "drive", "drive_folder", "youtube", "torrent")
 SERVICES = ("discord", *PROVIDERS, "ftp", "database")
 LIMIT = 128 * 1024 * 1024
+DEFAULT_REDIS_URL = "redis://localhost:6379"
 
 
 class CheckFailed(Exception):
@@ -64,7 +65,6 @@ def validate(config, services):
                 f"Configure {key} with a sltest_ username and test-only password")
     if "database" in services:
         require(config["account"]["username"] != config["other_account"]["username"], "Database ownership test needs two distinct accounts")
-        require(config.get("postgres_dsn") and config.get("redis_url"), "Database tests need dedicated PostgreSQL and Redis connection settings")
         import psycopg  # noqa: F401
         import redis  # noqa: F401
     require(type(config.get("timeout", 300)) is int and 10 <= config.get("timeout", 300) <= 1800, "Timeout must be 10-1800 seconds")
@@ -380,6 +380,17 @@ def cleanup_dsn(config):
     return dsn
 
 
+def resolve_database_settings(config):
+    """Reuse the local database URL and Redis endpoint unless explicitly overridden."""
+    dsn = cleanup_dsn(config)
+    require(isinstance(dsn, str) and dsn.strip(), "Invalid account cleanup PostgreSQL connection setting")
+    config.setdefault("postgres_dsn", dsn)
+    config.setdefault("redis_url", DEFAULT_REDIS_URL)
+    for key in ("postgres_dsn", "redis_url"):
+        require(isinstance(config[key], str) and config[key].strip(), f"Invalid {key} connection setting")
+    return dsn
+
+
 def cleanup_created_account(config, dsn, username, token):
     """Delete only a just-created, logged-out account with no remaining test data."""
     import psycopg
@@ -393,7 +404,7 @@ def cleanup_created_account(config, dsn, username, token):
     key = f"user:{username}"
     job_keys = (f"upload:user:{username}:jobs", f"upload:user:{username}:batches")
     metadata_keys = (key, key + ":directories", key + ":files")
-    with psycopg.connect(dsn, connect_timeout=10, options="-c statement_timeout=10000 -c lock_timeout=5000") as db, redis.Redis.from_url(config.get("redis_url", "redis://localhost:6379"), socket_connect_timeout=5, socket_timeout=5, decode_responses=True) as cache:
+    with psycopg.connect(dsn, connect_timeout=10, options="-c statement_timeout=10000 -c lock_timeout=5000") as db, redis.Redis.from_url(config.get("redis_url", DEFAULT_REDIS_URL), socket_connect_timeout=5, socket_timeout=5, decode_responses=True) as cache:
         # Lock the user, and prove this is the same database used by the API.
         row = db.execute("SELECT password, first_name, last_name FROM users WHERE username=%s FOR UPDATE", (username,)).fetchone()
         require(row and row[1:] == ("Integration", "Test"), "Cleanup account identity mismatch; retained")
@@ -462,7 +473,7 @@ def main():
     created_accounts = []
     if args.service != "device":
         try:
-            dsn = cleanup_dsn(config)
+            dsn = resolve_database_settings(config)
             created_accounts = prepare_accounts(config, names)
         except Exception as error:
             print("Test account setup failed:", str(error) if isinstance(error, CheckFailed) else type(error).__name__, file=sys.stderr)

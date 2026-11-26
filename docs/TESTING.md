@@ -102,3 +102,7 @@ Eight runner dispatch regressions passed, bringing the offline suite to 88 cases
 ## Automatic live test accounts
 
 Live setup now registers missing configured sltest_ accounts through the API and authenticates them before transfers. After all selected live checks succeed, newly created accounts are removed through guarded PostgreSQL/Redis cleanup using the local DATABASE_URL (or explicit private cleanup_postgres_dsn). Pre-existing accounts and failed-run accounts are preserved; cleanup failures block the gate. See [Live integration testing](INTEGRATION_TESTS.md). The offline suite now has 114 passing tests in the reconstructed source environment; registration tests use a loopback HTTP fixture, and database cleanup tests use mocked database/Redis boundaries. Actual deletion on the disposable server remains unverified.
+
+## Local database defaults
+
+The live harness automatically reuses local `DATABASE_URL` for PostgreSQL assertions and account cleanup, unless explicit private overrides are supplied. Redis defaults to `redis://localhost:6379`. Database assertions retain read-only transaction settings. No secrets are loaded during offline checks. Seven new regression tests passed, making 121 offline tests in the reconstructed checkout. See [Live integration testing](INTEGRATION_TESTS.md) for disposable configuration requirements.

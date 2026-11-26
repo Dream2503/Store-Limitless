@@ -40,6 +40,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
@@ -97,7 +98,6 @@ internal class NativeMedia3Controller(
     }
 
     fun open(streamUrl: String, filename: String) {
-        Log.i(TAG, "STREAM_METRIC event=playback_button_pressed")
         activity.runOnUiThread {
             if (!isAllowedStreamUrl(streamUrl)) {
                 dispatchEvent(EVENT_ERROR, JSONObject().put("message", "This video link cannot be played by StoreLimitless.").toString())
@@ -125,6 +125,7 @@ internal class NativeMedia3Controller(
             val playbackSessionId = UUID.randomUUID().toString()
             val transferredBytes = AtomicLong(0L)
             val transferRequests = AtomicInteger(0)
+            val firstResponseByteReported = AtomicBoolean(false)
             val transferLogs = AtomicInteger(0)
             var firstFrameReported = false
             var hasReachedReady = false
@@ -133,6 +134,10 @@ internal class NativeMedia3Controller(
             var totalRebufferMs = 0L
             var tracksDiscoveryReported = false
 
+            Log.i(
+                TAG,
+                "STREAM_METRIC event=playback_button_pressed playbackId=" + playbackSessionId,
+            )
             Log.i(
                 TAG,
                 "STREAM_METRIC event=native_player_initialization_started playbackId=" + playbackSessionId,
@@ -169,6 +174,14 @@ internal class NativeMedia3Controller(
                         bytesTransferred: Int,
                     ) {
                         transferredBytes.addAndGet(bytesTransferred.toLong())
+                        if (bytesTransferred > 0 && firstResponseByteReported.compareAndSet(false, true)) {
+                            Log.i(
+                                TAG,
+                                "STREAM_METRIC event=first_response_byte_received playbackId=" + playbackSessionId +
+                                    " elapsedMs=" + (SystemClock.elapsedRealtime() - playbackStartedAtMs) +
+                                    " firstReadBytes=" + bytesTransferred,
+                            )
+                        }
                     }
 
                     override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
@@ -232,10 +245,18 @@ internal class NativeMedia3Controller(
                         if (!tracksDiscoveryReported && tracks.groups.isNotEmpty()) {
                             tracksDiscoveryReported = true
                             val elapsedMs = SystemClock.elapsedRealtime() - playbackStartedAtMs
+                            val audioTrackCount = tracks.groups
+                                .filter { it.type == C.TRACK_TYPE_AUDIO }
+                                .sumOf { it.length }
+                            val subtitleTrackCount = tracks.groups
+                                .filter { it.type == C.TRACK_TYPE_TEXT }
+                                .sumOf { it.length }
                             Log.i(
                                 TAG,
                                 "STREAM_METRIC event=tracks_discovered playbackId=" + playbackSessionId +
                                     " groups=" + tracks.groups.size +
+                                    " audioTracks=" + audioTrackCount +
+                                    " subtitleTracks=" + subtitleTrackCount +
                                     " elapsedMs=" + elapsedMs,
                             )
                         }

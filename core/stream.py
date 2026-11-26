@@ -466,8 +466,78 @@ class Stream:
             await Storage.cache_part(file_id, index, bytes(cached_bytes))
         self._record_chunk_completed(index, "cdn")
 
+    async def _stream_legacy_range(self) -> AsyncGenerator[bytes]:
+        """Retain the original whole-part ordered path for non-Media3 clients."""
+
+        from core.utils.download_manager import (
+            PRIORITY_PLAYBACK_REQUEST,
+            ordered_parallel_downloads,
+        )
+
+        requested = self.byte_range
+        first_index = bisect_right(self._chunk_starts, requested.start) - 1
+        last_index = bisect_right(self._chunk_starts, requested.end) - 1
+        position = requested.start
+        bytes_yielded = 0
+
+        try:
+            async for index, data in _indexed_parallel_chunks(
+                ordered_parallel_downloads(
+                    range(first_index, last_index + 1),
+                    self._load_chunk,
+                    concurrency=self.storage.MAX_PARALLEL_DOWNLOADS,
+                    priority=PRIORITY_PLAYBACK_REQUEST,
+                ),
+                first_index,
+            ):
+                chunk = self.chunks[index]
+                expected_size = chunk.end - chunk.start + 1
+                if len(data) != expected_size:
+                    raise OSError("Stored chunk has an unexpected size")
+
+                local_start = max(0, position - chunk.start)
+                local_end = min(requested.end, chunk.end) - chunk.start
+                remaining = local_end - local_start + 1
+                while remaining > 0:
+                    size = min(1024 * 1024, remaining)
+                    part = data[local_start:local_start + size]
+                    if not part:
+                        raise OSError("Chunk ended before the requested byte range was complete")
+                    bytes_yielded += len(part)
+                    yield part
+                    local_start += len(part)
+                    remaining -= len(part)
+
+                position = chunk.end + 1
+
+        except Exception as error:
+            cause = error.__cause__
+            detail = f"{type(error).__name__}: {sanitize_sensitive_urls(str(error))[:250]}"
+            if cause is not None:
+                detail += (
+                    f"; cause={type(cause).__name__}: "
+                    f"{sanitize_sensitive_urls(str(cause))[:200]}"
+                )
+            write_log(
+                "ERROR",
+                Database,
+                "STREAM",
+                self.file.username,
+                f"Stream failed file_id={self.file.id} name={self.file.name!r} "
+                f"bytes_yielded={bytes_yielded} "
+                f"expected_bytes={requested.end - requested.start + 1} error={detail}",
+            )
+            raise
+
     async def stream(self) -> AsyncGenerator[bytes]:
         """Yield the first requested range immediately, then prefetch in a bounded window."""
+
+        # Only opt in Android Media3. Browser, FTP, SDK and ordinary download clients
+        # keep the existing complete-part cache and ordered download behaviour.
+        if not self.is_media3:
+            async for part in self._stream_legacy_range():
+                yield part
+            return
 
         from core.utils.download_manager import (
             PRIORITY_NEXT_CHUNK,

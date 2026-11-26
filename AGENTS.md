@@ -84,7 +84,7 @@ The separate Python SDK repository is not part of this tracked application tree.
 - Keep user/account scoping and ownership checks intact for database queries, public links, file operations, and upload jobs.
 - Preserve the distinction between durable database state and transient Redis/cache/job state.
 - Keep FTP operations consistent with the same virtual filesystem and file lifecycle used by the HTTP interface.
-- Video/file streaming is based on reading stored source bytes with HTTP range/seek support. The first requested Discord part is streamed incrementally to the HTTP response; only complete parts enter the reusable full-part cache, and later required parts are fetched through a bounded ordered prefetch window. Do not introduce transcoding, remuxing, or a different media pipeline unless the task explicitly requires it. Inspect the current player and Android media implementation before changing media behavior.
+- Video/file streaming is based on reading stored source bytes with HTTP range/seek support. Android Media3 requests progressively stream the first required Discord range; complete-part cache and the legacy ordered path remain in place for non-Media3 clients. Do not introduce transcoding, remuxing, or a different media pipeline unless the task explicitly requires it. Inspect the current player and Android media implementation before changing media behavior.
 - Browser-file batches and remote-import tasks have different flows. Inspect the current queue/session implementation rather than assuming they share the same lifecycle.
 
 ## 4. Repository map

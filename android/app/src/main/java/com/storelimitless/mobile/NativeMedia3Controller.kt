@@ -14,7 +14,6 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.DataSpec
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -25,6 +24,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -152,7 +152,7 @@ internal class NativeMedia3Controller(
                     override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
                         val requestNumber = transferRequests.incrementAndGet()
                         if (transferLogs.getAndIncrement() < 24) {
-                            val requestedLength = if (dataSpec.length == C.LENGTH_UNSET) {
+                            val requestedLength = if (dataSpec.length == C.LENGTH_UNSET.toLong()) {
                                 "open"
                             } else {
                                 dataSpec.length.toString()

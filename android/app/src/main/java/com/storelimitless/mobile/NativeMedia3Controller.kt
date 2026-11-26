@@ -925,11 +925,7 @@ internal class NativeMedia3Controller(
 
     private fun isAllowedStreamUrl(value: String): Boolean {
         val uri = runCatching { Uri.parse(value) }.getOrNull() ?: return false
-        return uri.scheme == "http" &&
-            uri.host in setOf("127.0.0.1", "localhost") &&
-            uri.port == 8000 &&
-            uri.userInfo == null &&
-            uri.path.orEmpty().startsWith("/public/stream/")
+        return BackendSelection.isStreamUrl(uri)
     }
 
     companion object {

@@ -76,7 +76,7 @@ export default function DashboardHeaderActions({active, loadingFiles, onForceRef
             <h2 className="mb-2 text-sm font-semibold">Notifications</h2>
             {error && <p role="alert" className="mb-2 text-xs text-[#ff8185]">{error}</p>}
             {!items.length && <p className="py-4 text-sm text-[#a0b3a7]">No watch party invitations.</p>}
-            {items.map(item => <button key={item.room_id} type="button" onClick={() => { setMenu(""); navigate("/watch-party/" + item.room_id); }}
+            {items.map(item => <button key={item.room_id} type="button" onClick={() => { setMenu(""); navigate("/watch-party/" + item.room_id, {state: {returnPath: window.location.pathname.startsWith("/home") ? window.location.pathname : "/home"}}); }}
                 className="mb-1 block w-full rounded-md border border-[#344239] p-3 text-left text-sm hover:bg-white/5">
                 <div className="flex items-center gap-2 font-semibold">{item.status === "owner" ? "Your watch party" : item.owner + " invited you"}{item.status === "invited" && <span className="h-2 w-2 rounded-full bg-[#3ecf8e]"/>}</div>
                 <div className="mt-1 break-all text-xs text-[#a0b3a7]">{item.filename}</div>

@@ -28,7 +28,6 @@ import java.util.concurrent.Executors
  */
 internal object MobileFileDownloader {
     private const val TAG = "StoreLimitlessDownload"
-    private const val API_BASE = "http://127.0.0.1:8000"
     private const val CHANNEL_ID = "storelimitless-file-downloads"
     private const val PROGRESS_NOTIFICATION_ID = 44026
     private const val RESULT_NOTIFICATION_ID = 44027
@@ -46,14 +45,15 @@ internal object MobileFileDownloader {
 
     fun download(context: Context, fileId: Long, filename: String, accessToken: String) {
         val app = context.applicationContext
+        val apiBase = BackendSelection.apiBase
         executor.execute {
             try {
                 require(fileId > 0) { "Invalid file ID." }
                 require(accessToken.isNotBlank()) { "Your login session is missing. Sign in again." }
                 val safeName = safeFilename(filename, fileId)
                 showProgress(app, "Preparing $safeName", "Connecting to StoreLimitless", 0, true)
-                val downloadToken = requestDownloadToken(fileId, accessToken)
-                downloadStream(app, safeName, URL("$API_BASE/public/download/$downloadToken"))
+                val downloadToken = requestDownloadToken(apiBase, fileId, accessToken)
+                downloadStream(app, safeName, URL("$apiBase/public/download/$downloadToken"))
             } catch (error: Exception) {
                 Log.e(TAG, "File download failed: ${error.message}", error)
                 showFailed(app, error.message ?: "Could not download the file.")
@@ -73,6 +73,7 @@ internal object MobileFileDownloader {
         accessToken: String
     ) {
         val app = context.applicationContext
+        val apiBase = BackendSelection.apiBase
         executor.execute {
             try {
                 require(accessToken.isNotBlank()) { "Your login session is missing. Sign in again." }
@@ -86,9 +87,9 @@ internal object MobileFileDownloader {
                     "Select a folder or at least two files to download as a ZIP."
                 }
 
-                val zipToken = requestZipDownloadToken(fileIds, folderIds, accessToken)
+                val zipToken = requestZipDownloadToken(apiBase, fileIds, folderIds, accessToken)
                 val encodedName = java.net.URLEncoder.encode(archiveName, "UTF-8")
-                val zipUrl = URL("$API_BASE/public/download-zip/$zipToken?filename=$encodedName")
+                val zipUrl = URL("$apiBase/public/download-zip/$zipToken?filename=$encodedName")
                 downloadStream(app, archiveName, zipUrl)
             } catch (error: Exception) {
                 Log.e(TAG, "ZIP download failed: ${error.message}", error)
@@ -200,8 +201,8 @@ internal object MobileFileDownloader {
         }
     }
 
-    private fun requestDownloadToken(fileId: Long, accessToken: String): String {
-        val connection = (URL("$API_BASE/auth/file/$fileId/download-link").openConnection() as HttpURLConnection)
+    private fun requestDownloadToken(apiBase: String, fileId: Long, accessToken: String): String {
+        val connection = (URL("$apiBase/auth/file/$fileId/download-link").openConnection() as HttpURLConnection)
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = 20_000
@@ -226,11 +227,12 @@ internal object MobileFileDownloader {
     }
 
     private fun requestZipDownloadToken(
+        apiBase: String,
         fileIds: List<Long>,
         folderIds: List<Long>,
         accessToken: String
     ): String {
-        val connection = (URL("$API_BASE/auth/files/zip-link").openConnection() as HttpURLConnection)
+        val connection = (URL("$apiBase/auth/files/zip-link").openConnection() as HttpURLConnection)
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = 20_000

@@ -51,7 +51,10 @@ class MobileTransferJobService : JobService() {
 
         Thread({
             try {
-                EmbeddedPythonRuntime.start(applicationContext)
+                // Remote transfers already run on the selected hosted backend.
+                if (!BackendSelection.wasRemote(applicationContext)) {
+                    EmbeddedPythonRuntime.start(applicationContext)
+                }
             } catch (error: Exception) {
                 Log.e(TAG, "Could not restore the local StoreLimitless servers for a transfer", error)
                 handler.post {

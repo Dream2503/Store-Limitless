@@ -1926,8 +1926,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
                 <div className="ytp-controls-row">
                     {!partyViewer && <button type="button" className="ytp-button" aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause (K)" : "Play (K)"} onClick={togglePlayback}>{icon(playing ? "pause" : "play")}</button>}
-                    {party?.owner && <><button type="button" className="ytp-button" aria-label="Rewind 10 seconds" title="Rewind 10 seconds" onClick={() => seekBy(-10)}>{icon("back")}</button>
-                        <button type="button" className="ytp-button" aria-label="Forward 10 seconds" title="Forward 10 seconds" onClick={() => seekBy(10)}>{icon("forward")}</button></>}
                     {partyViewer && <span className="px-1 text-[10px] text-white/80">Host controls playback</span>}
                     <div className="ytp-volume">
                         <button type="button" className="ytp-button" aria-label={muted || volume === 0 ? "Unmute" : "Mute"} title={muted || volume === 0 ? "Unmute (M)" : "Mute (M)"} onClick={() => { toggleMute(); if (!partyViewer) setVolumeExpanded((value) => !value); }}>{icon(muted || volume === 0 ? "muted" : "volume")}</button>
@@ -2118,7 +2116,15 @@ export default function ViewFile({active = true} = {}) {
     const createWatchParty = async (username) => {
         const roomId = inviteRoomIdRef.current || (inviteRoomIdRef.current = partyId());
         const data = await partyRequest("", {method: "POST", body: {room_id: roomId, file_id: Number(fileId), username, position: invitePositionRef.current}});
-        navigate("/watch-party/" + data.room_id);
+        // The room is a separate route: carry the folder context, not the video URL.
+        let returnPath = canReturnToFolder ? folderPathToRoute(fileNavigation.directory) : "/home";
+        if (!canReturnToFolder) {
+            try {
+                const saved = JSON.parse(sessionStorage.getItem(DASHBOARD_SELECTION_STORAGE_KEY) || "null");
+                if (saved?.pathname === "/home" || saved?.pathname?.startsWith("/home/")) returnPath = saved.pathname;
+            } catch { /* keep the safe dashboard fallback */ }
+        }
+        navigate("/watch-party/" + data.room_id, {state: {returnPath}});
     };
     // Video previews reserve left/right arrows: they must not seek or switch files.
     // Other preview types keep the folder's previous/next-file keyboard navigation.

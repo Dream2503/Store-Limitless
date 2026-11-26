@@ -952,6 +952,20 @@ Actual migrations retain transaction-local lock and statement timeouts. Startup 
 metadata reads also bound idle-in-transaction time; desktop shutdown closes the
 PostgreSQL pool. A genuine conflicting database lock still requires investigation.
 
+### Android hosted-first connection
+
+At app startup Android discovers the current direct HTTPS Cloudflare tunnel through
+`https://cdn-storelimitless.vercel.app/api/current-upstream` and probes the actual
+backend (GET /health, or the OpenAPI routes on older servers). If available, the APK
+serves its own React assets inside WebView without launching embedded Python and
+routes API requests, native downloads/ZIPs and Media3 to the selected tunnel. The
+bundled UI uses the production frontend origin for existing CORS compatibility;
+private runtime assets are never exposed. If the probe fails, the existing embedded
+FastAPI/frontend runtime starts on loopback. Hosted and local tokens are separate;
+backend selection stays fixed for the app startup session. An existing local
+transfer keeps its backend. Watch-party host back navigation retains the folder
+route, and the player keeps its ordinary control layout.
+
 ### Authentication session storage
 
 HTTP bearer sessions are transient Redis keys (the SQLite Redis facade on Android),

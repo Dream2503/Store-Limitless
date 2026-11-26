@@ -175,7 +175,7 @@ When investigating a feature, use repository-wide search to find all references 
 
 ## 7. Android-specific rules
 
-- Android uses the existing React frontend inside the native app and embeds the Python application runtime through Chaquopy. The Gradle configuration is under `android/app/`.
+- Android uses the existing bundled React frontend. At startup `BackendSelection.kt` discovers and probes the registered hosted HTTPS tunnel first, using the embedded Chaquopy backend only on failure (or to preserve active local transfers). Remote WebView serves only APK-owned frontend assets under the established hosted frontend origin; do not expose runtime credentials or load remote HTML with native bridges. Native downloads, Media3 and cache operations use the selected backend; keep mode-specific session tokens and do not switch an active transfer between backends. The Gradle configuration is under `android/app/`.
 - Inspect the Kotlin/Java activity/WebView bridge, Python runtime entry point, Gradle configuration, Chaquopy source/dependency configuration, and frontend asset preparation before changing Android behavior.
 - Keep Android-compatible Python dependencies in `requirements-mobile.txt` and verify that pinned packages and wheels are supported by the configured Chaquopy/Python version.
 - The current Android build configuration uses Python 3.12, JDK 17, Gradle 8.13, Android SDK platform 36/build-tools 36.0.0, and Node.js 22.13 or newer. Confirm the scripts before changing these versions.
@@ -289,6 +289,8 @@ Required maintenance procedure:
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
 ### Recent implementation notes
+
+- **2026-11-27:** Remove watch-party-only ten-second seek buttons while retaining normal player shortcuts and synchronization. Carry the opening folder route into watch-party navigation and restore it on back/end. Android probes the hosted registry/tunnel at startup, uses the bundled UI and selected remote API when healthy, otherwise starts loopback Python. Native download/ZIP, Media3, cache and transfer job routing follow selection; hosted/local tokens are separated. Full APK, hosted service and browser playback tests remain pending.
 
 - **2026-11-27:** Replace startup readiness probe with direct catalog joins to avoid relation locks from default deparsing; preserve real migrations and lock timeouts. Bound idle-in-transaction time for schema and metadata operations and explicitly close the desktop PostgreSQL pool on shutdown. Live database lock reproduction and runtime validation pending.
 

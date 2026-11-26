@@ -5,10 +5,11 @@ from __future__ import annotations
 from time import perf_counter
 from uuid import uuid4
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from backend.database.redis_server import Redis
 from backend.server.routers import auth, public
 from core.storage import Database
 from core.utils import reset_log_context, sanitize_sensitive_urls, set_log_context, write_log
@@ -99,3 +100,16 @@ app.add_middleware(RequestFlowLoggingMiddleware)
 
 app.include_router(auth)
 app.include_router(public)
+
+
+@app.get("/health", include_in_schema=False)
+async def backend_health() -> dict[str, str]:
+    """Unauthenticated readiness probe for hosted-first Android startup."""
+    from asyncio import wait_for
+
+    try:
+        if not await wait_for(Redis.redis.ping(), timeout=2):
+            raise RuntimeError("State store not ready")
+    except Exception:
+        raise HTTPException(status_code=503, detail="Backend not ready")
+    return {"service": "StoreLimitless", "status": "ok"}

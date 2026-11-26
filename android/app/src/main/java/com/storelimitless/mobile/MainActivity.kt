@@ -27,6 +27,7 @@ import android.webkit.ValueCallback
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -71,7 +72,7 @@ class MainActivity : Activity() {
     private var pendingNativeZipDownload: NativeZipDownloadRequest? = null
     private val fileChooserRequestCode = 4107
     private val folderChooserRequestCode = 4108
-    private val frontendUrl = "http://127.0.0.1:5173"
+    private val frontendUrl: String get() = BackendSelection.frontendOrigin
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,7 +87,7 @@ class MainActivity : Activity() {
         configureWebView()
         nativeMedia3Controller = NativeMedia3Controller(this, contentRoot, webView)
 
-        startLocalBackend()
+        startPreferredBackend()
 
         MobileTransferScheduler.restoreActiveState(this)
         requestNotificationPermission()
@@ -235,6 +236,14 @@ class MainActivity : Activity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                // Serve the APK's React build from the established production frontend
+                // origin (already permitted by hosted CORS). Never load hosted HTML
+                // or expose private runtime assets to the native JavaScript bridge.
+                return BackendSelection.bundledResponse(this@MainActivity, request)
+                    ?: super.shouldInterceptRequest(view, request)
+            }
+
             override fun onReceivedError(
                 view: WebView,
                 request: WebResourceRequest,
@@ -268,7 +277,7 @@ class MainActivity : Activity() {
                 request: WebResourceRequest
             ): Boolean {
                 val uri = request.url
-                if (uri.host == "127.0.0.1" || uri.host == "localhost") {
+                if (BackendSelection.isFrontendUrl(uri)) {
                     return false
                 }
 
@@ -304,17 +313,31 @@ class MainActivity : Activity() {
         callback?.onCustomViewHidden()
     }
 
-    private fun startLocalBackend() {
-        showStartupMessage("Starting StoreLimitless localhost servers…")
+    private fun startPreferredBackend() {
+        showStartupMessage("Checking hosted StoreLimitless backend…")
         startupExecutor.execute {
             try {
+                // A running local transfer must stay on its original backend.
+                val keepLocal = MobileTransferScheduler.hasActiveTransfers(this) &&
+                    !BackendSelection.wasRemote(this)
+                val remote = if (keepLocal) null else BackendSelection.discoverHosted()
+                if (remote != null) {
+                    BackendSelection.select(this, remote)
+                    runOnUiThread { if (!isDestroyed && !isFinishing) launchApp() }
+                    return@execute
+                }
+
+                BackendSelection.select(this, BackendSelection.LOCAL_API)
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing) showStartupMessage("Hosted backend unavailable. Starting local servers…")
+                }
                 val module = EmbeddedPythonRuntime.start(this)
                 val deadline = System.currentTimeMillis() + 120_000
                 while (System.currentTimeMillis() < deadline) {
                     val status = module.callAttr("status_text").toString()
                     when {
                         status.startsWith("running:") -> {
-                            runOnUiThread { launchApp() }
+                            runOnUiThread { if (!isDestroyed && !isFinishing) launchApp() }
                             return@execute
                         }
                         status.startsWith("failed:") -> {
@@ -412,7 +435,7 @@ class MainActivity : Activity() {
         })
         root.addView(Button(this).apply {
             text = "Retry startup"
-            setOnClickListener { startLocalBackend() }
+            setOnClickListener { startPreferredBackend() }
         })
         showInContent(root)
     }
@@ -763,7 +786,7 @@ class MainActivity : Activity() {
         Thread({
             var connection: HttpURLConnection? = null
             try {
-                connection = (URL("http://127.0.0.1:8000/auth/cache").openConnection() as HttpURLConnection).apply {
+                connection = (URL("${BackendSelection.apiBase}/auth/cache").openConnection() as HttpURLConnection).apply {
                     requestMethod = "DELETE"
                     connectTimeout = 10_000
                     readTimeout = 30_000
@@ -777,7 +800,7 @@ class MainActivity : Activity() {
                 val payload = runCatching { JSONObject(body) }.getOrElse { JSONObject() }
                 if (status !in 200..299) {
                     throw IllegalStateException(
-                        payload.optString("detail").ifBlank { "The local server returned HTTP $status." }
+                        payload.optString("detail").ifBlank { "The selected backend returned HTTP $status." }
                     )
                 }
 
@@ -795,7 +818,7 @@ class MainActivity : Activity() {
             } catch (error: Exception) {
                 Log.e(TAG, "Could not clear the downloaded transfer cache.", error)
                 runOnUiThread {
-                    showMessage("Could not clear transfer cache: ${error.message ?: "local server unavailable"}")
+                    showMessage("Could not clear transfer cache: ${error.message ?: "backend unavailable"}")
                 }
             } finally {
                 connection?.disconnect()
@@ -951,12 +974,14 @@ class MainActivity : Activity() {
      * Keep the signed-in token in app-private storage as a durable fallback for WebView
      * DOM storage. SharedPreferences survives Activity/process restarts and APK updates.
      */
+    private fun authTokenKey(): String = if (BackendSelection.isRemote) "${AUTH_TOKEN_KEY}_hosted" else AUTH_TOKEN_KEY
+
     private inner class NativeAuthBridge {
         @JavascriptInterface
         fun getSavedToken(): String {
             return this@MainActivity
                 .getSharedPreferences(AUTH_PREFERENCES, Activity.MODE_PRIVATE)
-                .getString(AUTH_TOKEN_KEY, "")
+                .getString(authTokenKey(), "")
                 .orEmpty()
         }
 
@@ -966,7 +991,7 @@ class MainActivity : Activity() {
             val saved = this@MainActivity
                 .getSharedPreferences(AUTH_PREFERENCES, Activity.MODE_PRIVATE)
                 .edit()
-                .putString(AUTH_TOKEN_KEY, token)
+                .putString(authTokenKey(), token)
                 .commit()
             if (!saved) Log.e(TAG, "Could not persist the Android login session.")
         }
@@ -976,7 +1001,7 @@ class MainActivity : Activity() {
             this@MainActivity
                 .getSharedPreferences(AUTH_PREFERENCES, Activity.MODE_PRIVATE)
                 .edit()
-                .remove(AUTH_TOKEN_KEY)
+                .remove(authTokenKey())
                 .commit()
         }
     }
@@ -1052,9 +1077,7 @@ class MainActivity : Activity() {
             val uri = runCatching { Uri.parse(streamUrl) }.getOrNull()
             if (
                 uri == null ||
-                uri.scheme != "http" ||
-                uri.host !in setOf("127.0.0.1", "localhost") ||
-                !uri.path.orEmpty().startsWith("/public/stream/")
+                !BackendSelection.isStreamUrl(uri)
             ) {
                 runOnUiThread { showMessage("This video link cannot be opened outside StoreLimitless.") }
                 return
@@ -1111,6 +1134,7 @@ class MainActivity : Activity() {
                     .setTitle("Clear transfer cache?")
                     .setMessage(
                         "This removes reusable downloaded storage chunks from transfer/cached. " +
+                            "This affects the selected backend (${if (BackendSelection.isRemote) "hosted server" else "this phone"}). " +
                             "SQLite, backups, active transfer files, upload/download sessions, and stored files are kept."
                     )
                     .setNegativeButton("Cancel", null)

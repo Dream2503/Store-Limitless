@@ -86,6 +86,7 @@ internal class NativeMedia3Controller(
     private var loudnessEnhancerAttemptedSessionId = 0
     private var activeAudioSessionId = 0
     private var playbackRate = 1f
+    private var seekSerial = 0L
     private val trackChoices = mutableMapOf<String, TrackChoice>()
 
     private val stateTicker = object : Runnable {
@@ -97,7 +98,7 @@ internal class NativeMedia3Controller(
         }
     }
 
-    fun open(streamUrl: String, filename: String) {
+    fun open(streamUrl: String, filename: String, startPaused: Boolean = false) {
         activity.runOnUiThread {
             if (!isAllowedStreamUrl(streamUrl)) {
                 dispatchEvent(EVENT_ERROR, JSONObject().put("message", "This video link cannot be played by StoreLimitless.").toString())
@@ -107,7 +108,7 @@ internal class NativeMedia3Controller(
             if (activeUrl == streamUrl && player != null) {
                 val current = player
                 current?.seekTo(0L)
-                current?.play()
+                if (startPaused) current?.pause() else current?.play()
                 current?.let {
                     publishTracks(it.currentTracks)
                     dispatchEvent(EVENT_STATE, buildState(it))
@@ -121,6 +122,7 @@ internal class NativeMedia3Controller(
             ensureSurface()
             updateVideoSurfaceLayout()
             activeUrl = streamUrl
+            seekSerial = 0L
             val playbackStartedAtMs = SystemClock.elapsedRealtime()
             val playbackSessionId = UUID.randomUUID().toString()
             val transferredBytes = AtomicLong(0L)
@@ -385,7 +387,7 @@ internal class NativeMedia3Controller(
                 val source = ProgressiveMediaSource.Factory(httpFactory, extractorsFactory)
                     .createMediaSource(mediaItem)
                 exo.setMediaSource(source)
-                exo.playWhenReady = true
+                exo.playWhenReady = !startPaused
                 Log.i(
                     TAG,
                     "STREAM_METRIC event=prepare_called playbackId=" + playbackSessionId +
@@ -471,7 +473,9 @@ internal class NativeMedia3Controller(
         val current = player ?: return@onMain
         if (!seconds.isFinite() || current.duration == C.TIME_UNSET) return@onMain
         val targetMs = (seconds.coerceAtLeast(0.0) * 1_000.0).toLong()
+        seekSerial += 1
         current.seekTo(targetMs.coerceAtMost(current.duration.coerceAtLeast(0L)))
+        dispatchEvent(EVENT_STATE, buildState(current))
     }
 
     fun setVolume(value: Float, isMuted: Boolean) = onMain {
@@ -866,6 +870,10 @@ internal class NativeMedia3Controller(
             .put("currentTime", current.currentPosition.coerceAtLeast(0L) / 1_000.0)
             .put("duration", duration)
             .put("bufferedPercent", current.bufferedPercentage.coerceIn(0, 100))
+            .put("bufferedPosition", current.bufferedPosition.coerceAtLeast(0L) / 1_000.0)
+            .put("playWhenReady", current.playWhenReady)
+            .put("ready", current.playbackState == Player.STATE_READY)
+            .put("seekSerial", seekSerial)
             .put("playing", current.isPlaying)
             .put("buffering", current.playbackState == Player.STATE_BUFFERING)
             .put("ended", current.playbackState == Player.STATE_ENDED)

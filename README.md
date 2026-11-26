@@ -964,7 +964,10 @@ private runtime assets are never exposed. If the probe fails, the existing embed
 FastAPI/frontend runtime starts on loopback. Hosted and local tokens are separate;
 backend selection stays fixed for the app startup session. An existing local
 transfer keeps its backend. Watch-party host back navigation retains the folder
-route, and the player keeps its ordinary control layout.
+route, and the player keeps its ordinary control layout. Android users connected
+to the hosted backend can host or join the same watch parties as website users;
+Media3 follows the same host-authoritative timeline and guest buffer correction
+policy. Local embedded mode cannot join those Redis rooms.
 
 ### Authentication session storage
 

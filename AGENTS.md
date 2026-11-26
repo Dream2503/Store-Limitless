@@ -290,6 +290,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-11-27:** Extend hosted-backend watch parties to Android hosts and guests, with native Media3 timeline, seek IDs, playback rate and buffer-aware guest sync, existing invitation/approval/chat and shared track selection. Embedded fallback remains isolated and does not advertise cross-device rooms. Preserve ordinary video controls and folder-return navigation. APK and cross-device tests pending.
+
 - **2026-11-27:** Remove watch-party-only ten-second seek buttons while retaining normal player shortcuts and synchronization. Carry the opening folder route into watch-party navigation and restore it on back/end. Android probes the hosted registry/tunnel at startup, uses the bundled UI and selected remote API when healthy, otherwise starts loopback Python. Native download/ZIP, Media3, cache and transfer job routing follow selection; hosted/local tokens are separated. Full APK, hosted service and browser playback tests remain pending.
 
 - **2026-11-27:** Replace startup readiness probe with direct catalog joins to avoid relation locks from default deparsing; preserve real migrations and lock timeouts. Bound idle-in-transaction time for schema and metadata operations and explicitly close the desktop PostgreSQL pool on shutdown. Live database lock reproduction and runtime validation pending.

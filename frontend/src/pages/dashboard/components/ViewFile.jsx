@@ -8,6 +8,7 @@ import {ThemeToggle} from "../../../ThemeContext.jsx";
 import InviteDialog from "./InviteDialog.jsx";
 import {partyId, partyRequest, watchPartiesAvailable} from "../watchPartyApi.js";
 import useWatchPartyPlayback from "../hooks/useWatchPartyPlayback.js";
+import useNativeWatchPartyPlayback from "../hooks/useNativeWatchPartyPlayback.js";
 import {describePartyTracks, matchPartyTrack} from "../hooks/watchPartySync.js";
 import {subtitleLayout, positionDefaultCues} from "./subtitleLayout.js";
 import {describeVideoError, checkMatroskaStream} from "./videoPlaybackErrors.js";
@@ -188,7 +189,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const [textTracks, setTextTracks] = useState([]);
     const [nativeTracks, setNativeTracks] = useState({audio: [], video: [], text: []});
     const [browserTracks, setBrowserTracks] = useState({audio: [], video: [], text: []});
-    const {needsGesture, enablePlayback} = useWatchPartyPlayback(videoRef, party, active, describePartyTracks(browserTracks));
     const [browserShakaFailedFor, setBrowserShakaFailedFor] = useState("");
     const browserShakaRef = useRef(null);
     const browserShakaDestroyRef = useRef(null);
@@ -212,11 +212,17 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const activeSource = streamUrl;
     const [streamCheck, setStreamCheck] = useState(null);
     const nativeBridge = useMemo(() => window.AndroidTransfers, []);
-    const isNativeMedia3 = !party && typeof nativeBridge?.openNativeVideo === "function";
+    const isNativeMedia3 = typeof nativeBridge?.openNativeVideo === "function"
+        && (!party || typeof nativeBridge?.openWatchPartyVideo === "function");
     const isAndroidWebView = Boolean(nativeBridge && typeof nativeBridge.downloadFile === "function");
     const matroskaSource = isMatroskaVideo(file?.name);
     const useBrowserShaka = Boolean(!isNativeMedia3 && matroskaSource && streamUrl && browserShakaFailedFor !== streamUrl);
     const playerTrackGroups = isNativeMedia3 ? nativeTracks : browserTracks;
+    const nativeStateRef = useRef(null);
+    const {needsGesture, enablePlayback} = useWatchPartyPlayback(videoRef, isNativeMedia3 ? null : party, active, describePartyTracks(browserTracks));
+    useNativeWatchPartyPlayback(nativeStateRef, nativeBridge, isNativeMedia3 ? party : null,
+        active, describePartyTracks(nativeTracks), streamUrl);
+    const reportNativePosition = useEffectEvent(position => onPosition?.(position));
     const selectedBrowserAudioTrack = browserTracks.audio.find((track) => track.selected)
         || browserTracks.audio[0]
         || null;
@@ -426,7 +432,11 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
         const handleNativeState = (event) => {
             const state = event.detail || {};
-            if (Number.isFinite(Number(state.currentTime))) setCurrentTime(Math.max(0, Number(state.currentTime)));
+            if (Number.isFinite(Number(state.duration))) nativeStateRef.current = state;
+            if (Number.isFinite(Number(state.currentTime))) {
+                setCurrentTime(Math.max(0, Number(state.currentTime)));
+                reportNativePosition(Math.max(0, Number(state.currentTime)));
+            }
             if (Number.isFinite(Number(state.duration))) setDuration(Math.max(0, Number(state.duration)));
             if (Number.isFinite(Number(state.bufferedPercent))) setBufferedPercent(Math.max(0, Math.min(100, Number(state.bufferedPercent))));
             if (typeof state.playing === "boolean") {
@@ -475,7 +485,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         window.addEventListener("storelimitless:native-video-tracks", handleNativeTracks);
         window.addEventListener("storelimitless:native-video-captions", handleNativeCaptions);
         window.addEventListener("storelimitless:native-video-error", handleNativeError);
-        nativeBridge.openNativeVideo(streamUrl, file?.name || "Video");
+        nativeStateRef.current = null;
+        if (party) nativeBridge.openWatchPartyVideo(streamUrl, file?.name || "Video");
+        else nativeBridge.openNativeVideo(streamUrl, file?.name || "Video");
         applyInitialNativeSettings();
 
         return () => {
@@ -483,9 +495,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             window.removeEventListener("storelimitless:native-video-tracks", handleNativeTracks);
             window.removeEventListener("storelimitless:native-video-captions", handleNativeCaptions);
             window.removeEventListener("storelimitless:native-video-error", handleNativeError);
+            nativeStateRef.current = null;
             nativeBridge.closeNativeVideo?.();
         };
-    }, [active, file?.name, isNativeMedia3, nativeBridge, streamUrl]);
+    }, [active, file?.name, isNativeMedia3, nativeBridge, streamUrl, Boolean(party)]);
 
     useEffect(() => {
         if (!isNativeMedia3) return;
@@ -493,9 +506,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [isNativeMedia3, muted, nativeBridge, volume]);
 
     useEffect(() => {
-        if (!isNativeMedia3) return;
+        if (!isNativeMedia3 || partyViewer) return;
         nativeBridge.setNativeVideoPlaybackRate?.(playbackRate);
-    }, [isNativeMedia3, nativeBridge, playbackRate]);
+    }, [isNativeMedia3, nativeBridge, partyViewer, playbackRate]);
 
     useEffect(() => {
         if (!isNativeMedia3 || !active) return undefined;
@@ -780,7 +793,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         const video = videoRef.current;
         if (isNativeMedia3) {
             setPlaybackError("");
-            if (playing) {
+            if (nativeStateRef.current?.playWhenReady ?? playing) {
                 nativeBridge.pauseNativeVideo?.();
                 showCenterFeedback("pause");
             } else {
@@ -1120,19 +1133,19 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const sharedTrackAttempts = useRef({});
     const sharedTracks = partyViewer ? party.state?.tracks : null;
     const unavailablePartyTracks = sharedTracks ? ["audio","video","text"].filter(kind =>
-        sharedTracks[kind] && browserTracks[kind].length > 0 && !matchPartyTrack(browserTracks[kind], sharedTracks[kind])) : [];
+        sharedTracks[kind] && playerTrackGroups[kind].length > 0 && !matchPartyTrack(playerTrackGroups[kind], sharedTracks[kind])) : [];
     useEffect(() => {
         if (!partyViewer || !active || !sharedTracks) return;
         for (const kind of ["audio","video","text"]) {
             if (!Object.hasOwn(sharedTracks, kind)) continue;
             const wanted = sharedTracks[kind];
-            const match = wanted ? matchPartyTrack(browserTracks[kind], wanted) : null;
-            const needsOff = kind === "text" && !wanted && browserTracks.text.some(track => track.selected);
+            const match = wanted ? matchPartyTrack(playerTrackGroups[kind], wanted) : null;
+            const needsOff = kind === "text" && !wanted && playerTrackGroups.text.some(track => track.selected);
             if (!needsOff && (!match || match.selected)) {
                 delete sharedTrackAttempts.current[kind];
                 continue;
             }
-            if (match && !match.nativeTrack && !browserShakaRef.current) continue;
+            if (match && !isNativeMedia3 && !match.nativeTrack && !browserShakaRef.current) continue;
             // Track-change events may be asynchronous. Avoid repeatedly
             // flushing a track's buffer while the browser applies a selection.
             const key = JSON.stringify([streamUrl, wanted, match?.id]);
@@ -1143,7 +1156,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             if (needsOff) turnCaptionsOff();
             else selectPlayerTrack(kind, match);
         }
-    }, [active, browserTracks, partyViewer, selectPlayerTrack, sharedTracks, streamUrl, turnCaptionsOff]);
+    }, [active, isNativeMedia3, playerTrackGroups, partyViewer, selectPlayerTrack, sharedTracks, streamUrl, turnCaptionsOff]);
 
     const handleLoadedMetadata = useCallback((event) => {
         const video = event.currentTarget;
@@ -1890,7 +1903,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 {!isNativeMedia3 && matroskaSource && <p role="status" className="max-w-lg text-xs leading-5 text-[#a0b3a7]">{streamCheck?.source === streamUrl ? streamCheck.result : "Checking the original MKV stream header…"}</p>}
                 <div className="flex flex-wrap items-center justify-center gap-2">
                     <button type="button" onClick={partyViewer ? () => window.location.reload() : retryPlayback} className="rounded-md border border-[#3ecf8e]/50 bg-[#17643d] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d794a]">{partyViewer ? "Reconnect player" : "Retry playback"}</button>
-                    {typeof window.AndroidTransfers?.openVideoExternally === "function" && <button type="button" onClick={openWithAnotherPlayer} className="rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15">Open with another player</button>}
+                    {!party && typeof window.AndroidTransfers?.openVideoExternally === "function" && <button type="button" onClick={openWithAnotherPlayer} className="rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15">Open with another player</button>}
                 </div>
             </div>}
             {holdSpeedActive && <div className="pointer-events-none absolute left-1/2 top-4 z-[13] flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-black/75 px-4 py-2 text-sm font-semibold text-white shadow-lg backdrop-blur-sm" aria-live="polite">2× speed</div>}
@@ -1943,7 +1956,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 </div>
             </div>
 
-            {partyViewer && unavailablePartyTracks.length > 0 && <div className="pointer-events-none absolute left-2 right-2 top-2 z-[16] rounded bg-black/75 p-2 text-center text-xs text-white" role="status">Your browser cannot access the host-selected {unavailablePartyTracks.join(", ")} track(s).</div>}
+            {partyViewer && unavailablePartyTracks.length > 0 && <div className="pointer-events-none absolute left-2 right-2 top-2 z-[16] rounded bg-black/75 p-2 text-center text-xs text-white" role="status">Your player cannot access the host-selected {unavailablePartyTracks.join(", ")} track(s).</div>}
             {partyViewer && needsGesture && party?.state?.playing && <div className="absolute inset-0 z-[35] flex items-center justify-center bg-black/50">
                 <button type="button" onClick={enablePlayback} className="rounded-lg bg-[#17643d] px-5 py-3 text-sm font-semibold text-white">Enable synchronized playback</button>
             </div>}

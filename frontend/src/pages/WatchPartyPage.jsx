@@ -217,7 +217,19 @@ export default function WatchPartyPage() {
     const pending = owner ? (room.members || []).filter(member => member.status === "pending") : [];
     const count = Number(owner || Boolean(room?.state?.host_online)) + (room?.members || []).filter(member => member.status === "approved" && member.online).length;
     const playerParty = approved ? {roomId, owner, state:room.state, receivedAt, connected:!connectionError, publish} : null;
-    return <main className="absolute inset-0 z-30 flex h-[100dvh] min-h-0 flex-col bg-[#0b0f0c] text-[#e7eee9]">
+    const nativeRoom = Boolean(enabled && approved && room?.stream_token && !terminal && typeof window.AndroidTransfers?.openWatchPartyVideo === "function");
+    useEffect(() => {
+        if (!nativeRoom) return;
+        const nodes = [document.body, document.documentElement];
+        const previous = nodes.map(node => [node.style.getPropertyValue("background-color"), node.style.getPropertyPriority("background-color")]);
+        nodes.forEach(node => node.style.setProperty("background-color", "transparent", "important"));
+        return () => nodes.forEach((node, index) => {
+            const [value, priority] = previous[index];
+            if (value) node.style.setProperty("background-color", value, priority);
+            else node.style.removeProperty("background-color");
+        });
+    }, [nativeRoom]);
+    return <main className={"absolute inset-0 z-30 flex h-[100dvh] min-h-0 flex-col text-[#e7eee9] " + (nativeRoom ? "bg-transparent" : "bg-[#0b0f0c]")}>
         <header className="flex shrink-0 items-center gap-2 border-b border-[#344239] bg-[#151d18] px-3 py-2 sm:px-5">
             <button type="button" onClick={() => returnToFolder()} className="rounded-md border border-[#344239] p-2 text-[#c6d2ca]" aria-label="Back to files">
                 <span className="material-symbols-outlined text-[19px]" aria-hidden="true">arrow_back</span>
@@ -232,24 +244,24 @@ export default function WatchPartyPage() {
         </header>
         {!enabled || terminal || room?.status === "declined" ? <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
             <span className="material-symbols-outlined text-4xl text-[#ff8185]" aria-hidden="true">lock</span>
-            <h2 className="font-semibold">{!enabled ? "Watch parties are available on the website" : room?.status === "declined" ? "You are not allowed to join this watch party." : terminal}</h2>
+            <h2 className="font-semibold">{!enabled ? "Watch parties require a connection to the hosted StoreLimitless backend." : room?.status === "declined" ? "You are not allowed to join this watch party." : terminal}</h2>
             <button type="button" className="rounded-md bg-[#17643d] px-4 py-2 text-sm text-white" onClick={() => returnToFolder()}>Back to files</button>
         </div> : !approved ? <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
             <span className="material-symbols-outlined animate-spin text-4xl text-[#3ecf8e]" aria-hidden="true">progress_activity</span>
             <h2 className="text-lg font-semibold">{room ? "Waiting for host approval" : "Opening watch party…"}</h2>
             <p className="max-w-sm text-sm text-[#a0b3a7]">{connectionError || (room ? room.owner + " must approve your request before you can watch." : "Checking your invitation.")}</p>
         </div> : <>
-            <div className="flex min-h-0 shrink-0 flex-col items-center border-b border-[#344239] bg-black px-1 py-1 sm:px-4"
+            <div className={"flex min-h-0 shrink-0 flex-col items-center border-b border-[#344239] px-1 py-1 sm:px-4 " + (nativeRoom ? "bg-transparent" : "bg-black")}
                  style={{height:"min(52dvh, 56.25vw, 660px)"}}>
                 <div className="flex h-full min-h-0 w-full max-w-[1200px] items-center justify-center">
                     {room.stream_token && <VideoPlayer file={{name:room.filename}} streamUrl={watchStreamUrl(room.stream_token)} party={playerParty}/>}
                 </div>
             </div>
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#344239] px-4 py-2 text-xs text-[#a0b3a7]">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#344239] bg-[#151d18] px-4 py-2 text-xs text-[#a0b3a7]">
                 <span>{connectionError || (!owner && !room.state?.host_online ? "Host disconnected · waiting" : owner ? "You control playback for everyone" : "Following the host's playback")}</span>
                 <span className="text-[#3ecf8e]">Group chat</span>
             </div>
-            <section className="mx-auto flex w-full max-w-5xl min-h-0 flex-1 flex-col">
+            <section className="mx-auto flex w-full max-w-5xl min-h-0 flex-1 flex-col bg-[#0b0f0c]">
                 <div ref={chatList} onScroll={event => {
                     const node = event.currentTarget;
                     pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;

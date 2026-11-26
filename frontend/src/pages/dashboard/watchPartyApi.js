@@ -1,9 +1,11 @@
 import {API_URL} from "../../api.js";
 import {endAuthSession, getToken} from "./utils.js";
 
-// The native Android runtime is intentionally not part of this rollout.
-// Local browser access remains available for development.
-export const watchPartiesAvailable = () => !window.AndroidTransfers;
+// Android can share rooms when it uses the hosted backend's Redis state.
+// Its embedded fallback has isolated state and cannot host cross-device rooms.
+export const watchPartiesAvailable = () => !window.AndroidTransfers
+    || (typeof window.AndroidTransfers.openWatchPartyVideo === "function"
+        && window.AndroidTransfers.isHostedBackend?.() === true);
 
 export function partyId() {
     if (typeof crypto.randomUUID === "function") return crypto.randomUUID();

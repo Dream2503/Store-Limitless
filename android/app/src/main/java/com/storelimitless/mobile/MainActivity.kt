@@ -1023,6 +1023,16 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun isHostedBackend(): Boolean = BackendSelection.isRemote
+
+        @JavascriptInterface
+        fun openWatchPartyVideo(streamUrl: String, filename: String) {
+            if (BackendSelection.isRemote && Uri.parse(streamUrl).lastPathSegment.orEmpty().startsWith("watch-")) {
+                nativeMedia3Controller.open(streamUrl, filename.take(512), startPaused = true)
+            }
+        }
+
+        @JavascriptInterface
         fun closeNativeVideo() {
             nativeMedia3Controller.close()
         }

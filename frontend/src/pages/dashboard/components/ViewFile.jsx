@@ -8,6 +8,8 @@ import {ThemeToggle} from "../../../ThemeContext.jsx";
 import InviteDialog from "./InviteDialog.jsx";
 import {partyId, partyRequest, watchPartiesAvailable} from "../watchPartyApi.js";
 import useWatchPartyPlayback from "../hooks/useWatchPartyPlayback.js";
+import {describePartyTracks, matchPartyTrack} from "../hooks/watchPartySync.js";
+import {subtitleLayout, positionDefaultCues} from "./subtitleLayout.js";
 import {describeVideoError, checkMatroskaStream} from "./videoPlaybackErrors.js";
 import {attachBrowserMatroskaPlayer, isMatroskaVideo, mapDetectedSourceTracks, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
 
@@ -122,34 +124,12 @@ async function copyTextToClipboard(value) {
  */
 const PLAYER_STYLES = ".ytp-player{--accent:#3ecf8e;position:relative;isolation:isolate;display:block;width:100%;max-height:100%;aspect-ratio:16/9;overflow:hidden;border-radius:12px;background:#000;color:#fff;font-family:Roboto,Arial,system-ui,sans-serif;user-select:none;outline:none;box-shadow:0 12px 38px #0003;margin:auto}.ytp-player:focus-visible{outline:2px solid #fff;outline-offset:3px}.ytp-player:fullscreen,.ytp-player:-webkit-full-screen{width:100vw;height:100vh;max-height:none;max-width:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;cursor:pointer}.ytp-controls{position:absolute;z-index:20;inset:auto 0 0;padding:24px 12px 8px;background:linear-gradient(0deg,rgba(0,0,0,.94),rgba(0,0,0,.66) 42%,transparent);opacity:1;transition:opacity .22s ease;pointer-events:auto}.ytp-controls-hidden .ytp-controls{opacity:0;pointer-events:none}.ytp-controls-hidden,.ytp-controls-hidden .ytp-video{cursor:none}.ytp-controls-row{display:flex;align-items:center;gap:8px;min-width:0}.ytp-button{width:34px;height:34px;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:4px;color:#fff;background:transparent;cursor:pointer;transition:background .16s ease;outline:none;padding:0}.ytp-button:hover{background:#3ecf8e1a}.ytp-button:focus-visible{outline:2px solid #3ecf8e;outline-offset:2px}.ytp-button:disabled{opacity:.35;cursor:not-allowed}.ytp-volume{display:flex;align-items:center;gap:2px;flex:0 0 auto}.ytp-volume-slider{width:0;max-width:0;opacity:0;overflow:hidden;accent-color:#fff;transition:width .18s ease,max-width .18s ease,opacity .18s ease;cursor:pointer;height:3px}.ytp-volume:hover .ytp-volume-slider,.ytp-volume:focus-within .ytp-volume-slider,.ytp-player.ytp-volume-expanded .ytp-volume-slider{width:68px;max-width:68px;opacity:1}.ytp-time{font-size:12px;white-space:nowrap;color:#eee;font-variant-numeric:tabular-nums;margin-left:2px}.ytp-spacer{flex:1 1 auto;min-width:3px}.ytp-progress{position:relative;height:14px;margin:0 5px 7px;display:flex;align-items:center;cursor:pointer;touch-action:none;outline:none}.ytp-track{position:absolute;inset-inline:0;height:3px;background:#ffffff47;transition:height .12s ease}.ytp-progress:hover .ytp-track,.ytp-progress:focus-visible .ytp-track,.ytp-progress.ytp-dragging .ytp-track{height:5px}.ytp-buffered,.ytp-played{position:absolute;left:0;top:0;height:100%;pointer-events:none}.ytp-buffered{background:#ffffff85}.ytp-played{background:var(--accent)}.ytp-knob{position:absolute;top:50%;width:12px;height:12px;border-radius:50%;background:var(--accent);transform:translate(-50%,-50%) scale(0);transition:transform .12s ease;pointer-events:none}.ytp-progress:hover .ytp-knob,.ytp-progress:focus-visible .ytp-knob,.ytp-progress.ytp-dragging .ytp-knob{transform:translate(-50%,-50%) scale(1)}.ytp-tooltip{position:absolute;bottom:19px;transform:translateX(-50%);padding:5px 7px;border-radius:3px;background:#101611f5;color:#fff;font-size:12px;white-space:nowrap;box-shadow:0 2px 8px #0008;pointer-events:none;font-variant-numeric:tabular-nums}.ytp-center{position:absolute;z-index:8;left:50%;top:50%;width:66px;height:66px;display:flex;align-items:center;justify-content:center;transform:translate(-50%,-50%);border:1px solid #ffffff36;border-radius:50%;background:#111a;box-shadow:0 4px 24px #0007;backdrop-filter:blur(4px);color:#fff;cursor:pointer;transition:opacity .2s ease,transform .2s ease,background .18s ease;opacity:0}.ytp-center:hover{background:#303030e8;transform:translate(-50%,-50%) scale(1.06)}.ytp-center:focus-visible{opacity:1;outline:2px solid #fff;outline-offset:3px}.ytp-player:not(.ytp-playing) .ytp-center{opacity:1}.ytp-player.ytp-controls-hidden.ytp-playing .ytp-center{pointer-events:none}.ytp-feedback{position:absolute;z-index:12;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;gap:9px;min-width:80px;min-height:80px;padding:14px;border-radius:50%;background:#0009;box-shadow:0 5px 28px #0005;animation:ytp-feedback 1.05s ease both;pointer-events:none}.ytp-feedback span{font-size:14px;font-weight:600;white-space:nowrap}.ytp-seek{position:absolute;z-index:10;top:50%;transform:translateY(-50%);width:30%;min-width:90px;height:42%;display:flex;align-items:center;justify-content:center;gap:8px;border-radius:50%;background:radial-gradient(ellipse at center,#0009 0,transparent 72%);pointer-events:none;animation:ytp-feedback .78s ease both}.ytp-seek.left{left:2%}.ytp-seek.right{right:2%}.ytp-seek span{font-size:15px;font-weight:600;text-shadow:0 2px 4px #000}.ytp-spinner{position:absolute;z-index:11;left:50%;top:50%;width:44px;height:44px;margin:-22px;border:4px solid #ffffff36;border-top-color:#fff;border-radius:50%;animation:ytp-spin .8s linear infinite;pointer-events:none}.ytp-modal-backdrop{position:absolute;z-index:50;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;background:#000b;backdrop-filter:blur(3px)}.ytp-modal{width:min(590px,100%);max-height:90%;overflow:auto;padding:18px 20px;border:1px solid #ffffff20;border-radius:12px;background:#111713;color:#fff;box-shadow:0 16px 50px #000a}.ytp-modal-header{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:13px}.ytp-modal-title{font-size:18px;font-weight:600}.ytp-shortcuts{display:grid;grid-template-columns:1fr 1fr;gap:0 24px}.ytp-shortcut{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid #ffffff12;font-size:12px;color:#e6e6e6}.ytp-keys{display:flex;gap:4px;flex:0 0 auto}.ytp-keys kbd{min-width:23px;padding:4px 6px;border:1px solid #ffffff2e;border-radius:4px;background:#ffffff12;color:#fff;text-align:center;font:600 11px Roboto,Arial,sans-serif}@keyframes ytp-spin{to{transform:rotate(360deg)}}@keyframes ytp-feedback{0%{opacity:0;scale:.88}16%{opacity:1;scale:1}68%{opacity:1;scale:1}100%{opacity:0;scale:1.04}}@media(max-width:560px){.ytp-player{border-radius:7px}.ytp-controls{padding:21px 6px 5px}.ytp-controls-row{gap:2px}.ytp-button{width:30px;height:32px}.ytp-time{font-size:10px;margin-left:1px}.ytp-volume-slider{width:44px;max-width:44px;opacity:1}.ytp-volume:hover .ytp-volume-slider,.ytp-volume:focus-within .ytp-volume-slider,.ytp-player.ytp-volume-expanded .ytp-volume-slider{width:44px;max-width:44px}.ytp-center{width:56px;height:56px}.ytp-feedback{min-width:68px;min-height:68px}.ytp-shortcuts{grid-template-columns:1fr}.ytp-modal{padding:14px}.ytp-progress{margin-inline:3px}}@media(max-width:390px){.ytp-time{display:none}.ytp-controls-row{gap:1px}.ytp-volume-slider{width:34px;max-width:34px}.ytp-volume:hover .ytp-volume-slider,.ytp-volume:focus-within .ytp-volume-slider,.ytp-player.ytp-volume-expanded .ytp-volume-slider{width:34px;max-width:34px}.ytp-button{width:28px}}@media(prefers-reduced-motion:reduce){.ytp-player *{animation-duration:.01ms!important;transition-duration:.01ms!important}}";
 
-const SUBTITLE_BOTTOM_SAFE_PERCENT = 10;
-
-function raiseTextTrackCues(track) {
-    const cues = track?.cues;
-    if (!cues) return;
-
-    for (const cue of Array.from(cues)) {
-        // Keep authored WebVTT positions intact. Only normalize browser-default
-        // cues to a common 10% bottom safe area, independent of caption font size.
-        if (cue && (cue.line === "auto" || cue.line === -1)) {
-            try {
-                cue.snapToLines = false;
-                cue.line = 100 - SUBTITLE_BOTTOM_SAFE_PERCENT;
-                cue.lineAlign = "end";
-            } catch {
-                // Some browser text-track implementations expose read-only cues.
-            }
-        }
-    }
-}
-
 const PLAYER_SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
 export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange, party = null, onPosition}) {
     const wrapRef = useRef(null);
     const videoRef = useRef(null);
     const partyViewer = Boolean(party && !party.owner);
-    const {needsGesture, enablePlayback} = useWatchPartyPlayback(videoRef, party, active);
     const progressRef = useRef(null);
     const controlsTimerRef = useRef(null);
     const feedbackTimerRef = useRef(null);
@@ -208,6 +188,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const [textTracks, setTextTracks] = useState([]);
     const [nativeTracks, setNativeTracks] = useState({audio: [], video: [], text: []});
     const [browserTracks, setBrowserTracks] = useState({audio: [], video: [], text: []});
+    const {needsGesture, enablePlayback} = useWatchPartyPlayback(videoRef, party, active, describePartyTracks(browserTracks));
     const [browserShakaFailedFor, setBrowserShakaFailedFor] = useState("");
     const browserShakaRef = useRef(null);
     const browserShakaDestroyRef = useRef(null);
@@ -221,8 +202,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const pausedCleanView = !playing && hiddenPausedSource === streamUrl && !playbackError && !showShortcuts && !trackMenuType;
     const [nativeCaptionLines, setNativeCaptionLines] = useState([]);
     const [captionsOn, setCaptionsOn] = useState(false);
-    const [captionFontSize, setCaptionFontSize] = useState(40);
-    const [nativeCaptionFontSize, setNativeCaptionFontSize] = useState(20);
+    const [captionScale, setCaptionScale] = useState(1);
+    const managedSubtitleCues = useRef(new WeakSet());
     const [bufferedPercent, setBufferedPercent] = useState(0);
     const [hoverProgress, setHoverProgress] = useState({x: 0, time: 0, visible: false});
     const [centerFeedback, setCenterFeedback] = useState(null);
@@ -271,6 +252,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             }
             if (video.paused) {
                 setBuffering(false);
+                if (partyViewer) return;
                 setPlaybackError("Playback did not start or resume. Check the connection, then retry playback.");
                 return;
             }
@@ -293,7 +275,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             setBuffering(false);
             setPlaybackError("The video stream stopped delivering data for 45 seconds. Check your connection, then retry playback. The retry will resume from the current position.");
         }, 45000);
-    }, [active, activeSource, clearBufferWatchdog]);
+    }, [active, activeSource, clearBufferWatchdog, partyViewer]);
 
 
     // Desktop browsers use Shaka's experimental Matroska path for MKV files.
@@ -330,6 +312,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                         setPlaying(false);
                         setPlaybackError("The MKV stream could not recover after repeated network retries. Check the connection and retry playback from the current position.");
                     },
+                    {guest: partyViewer},
                 );
 
                 if (cancelled) {
@@ -409,7 +392,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 console.warn("Could not release the browser MKV player:", error);
             });
         };
-    }, [active, clearBufferWatchdog, isAndroidWebView, streamUrl, useBrowserShaka]);
+    }, [active, clearBufferWatchdog, isAndroidWebView, partyViewer, streamUrl, useBrowserShaka]);
 
     // When Shaka rejects a Matroska codec (4032), let the browser's native
     // demuxer try the original range-stream URL instead of leaving the video
@@ -955,7 +938,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [applyBrowserVolume, isNativeMedia3, nativeBridge, showCenterFeedback]);
 
     const handleVolumeWheel = useCallback((event) => {
-        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (partyViewer || event.ctrlKey || event.metaKey || event.altKey) return;
         if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
         if (event.target instanceof Element && event.target.closest(".ytp-modal")) return;
 
@@ -995,7 +978,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             return;
         }
         changeVolume(next);
-    }, [changeVolume]);
+    }, [changeVolume, partyViewer]);
 
     useEffect(() => {
         const player = wrapRef.current;
@@ -1132,13 +1115,43 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         setTrackMenuType("");
     }, [isNativeMedia3, nativeBridge]);
 
+    // Only the host selects media tracks. Guests apply the host's selection
+    // when its stable source/engine identity becomes available locally.
+    const sharedTrackAttempts = useRef({});
+    const sharedTracks = partyViewer ? party.state?.tracks : null;
+    const unavailablePartyTracks = sharedTracks ? ["audio","video","text"].filter(kind =>
+        sharedTracks[kind] && browserTracks[kind].length > 0 && !matchPartyTrack(browserTracks[kind], sharedTracks[kind])) : [];
+    useEffect(() => {
+        if (!partyViewer || !active || !sharedTracks) return;
+        for (const kind of ["audio","video","text"]) {
+            if (!Object.hasOwn(sharedTracks, kind)) continue;
+            const wanted = sharedTracks[kind];
+            const match = wanted ? matchPartyTrack(browserTracks[kind], wanted) : null;
+            const needsOff = kind === "text" && !wanted && browserTracks.text.some(track => track.selected);
+            if (!needsOff && (!match || match.selected)) {
+                delete sharedTrackAttempts.current[kind];
+                continue;
+            }
+            if (match && !match.nativeTrack && !browserShakaRef.current) continue;
+            // Track-change events may be asynchronous. Avoid repeatedly
+            // flushing a track's buffer while the browser applies a selection.
+            const key = JSON.stringify([streamUrl, wanted, match?.id]);
+            const previous = sharedTrackAttempts.current[kind];
+            const now = performance.now();
+            if (previous?.key === key && now - previous.time < 8000) continue;
+            sharedTrackAttempts.current[kind] = {key, time: now};
+            if (needsOff) turnCaptionsOff();
+            else selectPlayerTrack(kind, match);
+        }
+    }, [active, browserTracks, partyViewer, selectPlayerTrack, sharedTracks, streamUrl, turnCaptionsOff]);
+
     const handleLoadedMetadata = useCallback((event) => {
         const video = event.currentTarget;
         setPlaybackError("");
         setDuration(Number.isFinite(video.duration) ? video.duration : 0);
         setCurrentTime(video.currentTime || 0);
         applyBrowserVolume(volume, muted, {allowCreate: false, allowResume: false});
-        video.playbackRate = playbackRate;
+        if (!partyViewer) video.playbackRate = playbackRate;
         updateBuffered();
         updateTrackState();
         const pending = restorePlaybackRef.current;
@@ -1147,7 +1160,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             restorePlaybackRef.current = null;
             if (pending.playing) void video.play().catch(() => {});
         }
-    }, [applyBrowserVolume, muted, playbackRate, updateBuffered, updateTrackState, volume]);
+    }, [applyBrowserVolume, muted, partyViewer, playbackRate, updateBuffered, updateTrackState, volume]);
 
     const handleVideoError = useCallback((event) => {
         // Shaka initialization can emit temporary media-element errors as
@@ -1459,7 +1472,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [active, isNativeMedia3, nativeBridge, togglePlayback]);
 
     const handleKeyboardShortcut = useCallback((event) => {
-        if (!active || partyViewer) return;
+        if (!active) return;
         const target = event.target;
         const tagName = target?.tagName?.toLowerCase();
         if (tagName === "input" || tagName === "textarea" || tagName === "select" || target?.isContentEditable) return;
@@ -1467,6 +1480,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         const focusInsidePlayer = document.activeElement instanceof Element
             && Boolean(document.activeElement.closest(".ytp-player"));
         const key = event.key;
+        if (partyViewer) {
+            if ((!targetInsidePlayer && !focusInsidePlayer) || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+            if (key.toLowerCase() === "m") { event.preventDefault(); toggleMute(); }
+            else if (key.toLowerCase() === "f") { event.preventDefault(); void toggleFullscreen(); }
+            return;
+        }
         const isArrowSeekKey = key === "ArrowLeft" || key === "ArrowRight";
         if (!targetInsidePlayer && !focusInsidePlayer && !isArrowSeekKey) return;
         if (showShortcuts && key !== "Escape") return;
@@ -1516,20 +1535,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         }
         if (captionsOn && (key === "+" || (key === "=" && event.shiftKey))) {
             event.preventDefault();
-            if (isNativeMedia3) {
-                setNativeCaptionFontSize((size) => Math.min(42, size + 2));
-            } else {
-                setCaptionFontSize((size) => Math.min(126, size + 6));
-            }
+            setCaptionScale(scale => Math.min(1.5, scale + 0.1));
             return;
         }
         if (captionsOn && key === "-") {
             event.preventDefault();
-            if (isNativeMedia3) {
-                setNativeCaptionFontSize((size) => Math.max(10, size - 2));
-            } else {
-                setCaptionFontSize((size) => Math.max(30, size - 6));
-            }
+            setCaptionScale(scale => Math.max(0.75, scale - 0.1));
             return;
         }
         if ((key === " " || event.code === "Space") && target?.closest?.("button")) return;
@@ -1613,36 +1624,52 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
     useEffect(() => {
         const video = videoRef.current;
-        if (!video || isNativeMedia3) return undefined;
-
-        const tracks = video.textTracks;
+        const wrap = wrapRef.current;
+        if (!video || !wrap) return;
+        const controls = wrap.querySelector(".ytp-controls");
+        const managed = managedSubtitleCues.current;
+        let layout;
+        const position = track => {
+            if (layout) positionDefaultCues(track, managed, layout.cueLine);
+        };
+        const measure = () => {
+            layout = subtitleLayout(wrap.clientWidth, wrap.clientHeight, video.videoWidth, video.videoHeight,
+                controlsVisible && !pausedCleanView ? controls?.offsetHeight || 0 : 0, captionScale);
+            wrap.style.setProperty("--caption-size", layout.fontSize + "px");
+            wrap.style.setProperty("--caption-bottom", layout.overlayBottom + "px");
+            if (!isNativeMedia3) Array.from(video.textTracks || []).forEach(position);
+        };
         const attached = new Map();
-        const attachTrack = (track) => {
+        const attach = track => {
             if (!track || attached.has(track)) return;
-            const handleCueChange = () => raiseTextTrackCues(track);
-            track.addEventListener?.("cuechange", handleCueChange);
-            attached.set(track, handleCueChange);
-            raiseTextTrackCues(track);
+            const listener = () => position(track);
+            track.addEventListener?.("cuechange", listener);
+            attached.set(track, listener);
+            position(track);
         };
-        const syncTracks = () => Array.from(tracks || []).forEach(attachTrack);
-        const handleAddTrack = (event) => attachTrack(event.track);
-
-        syncTracks();
-        tracks?.addEventListener?.("addtrack", handleAddTrack);
-        tracks?.addEventListener?.("change", syncTracks);
+        const syncTracks = () => {
+            if (!isNativeMedia3) Array.from(video.textTracks || []).forEach(attach);
+            measure();
+        };
+        const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+        observer?.observe(wrap);
+        if (controls) observer?.observe(controls);
         video.addEventListener("loadedmetadata", syncTracks);
-        video.addEventListener("loadeddata", syncTracks);
-
+        video.addEventListener("resize", measure);
+        video.textTracks?.addEventListener?.("addtrack", syncTracks);
+        video.textTracks?.addEventListener?.("change", syncTracks);
+        window.addEventListener("resize", measure);
+        syncTracks();
         return () => {
-            tracks?.removeEventListener?.("addtrack", handleAddTrack);
-            tracks?.removeEventListener?.("change", syncTracks);
+            observer?.disconnect();
             video.removeEventListener("loadedmetadata", syncTracks);
-            video.removeEventListener("loadeddata", syncTracks);
-            attached.forEach((listener, track) => {
-                track.removeEventListener?.("cuechange", listener);
-            });
+            video.removeEventListener("resize", measure);
+            video.textTracks?.removeEventListener?.("addtrack", syncTracks);
+            video.textTracks?.removeEventListener?.("change", syncTracks);
+            window.removeEventListener("resize", measure);
+            attached.forEach((listener, track) => track.removeEventListener?.("cuechange", listener));
         };
-    }, [activeSource, isNativeMedia3, useBrowserShaka]);
+    }, [activeSource, captionScale, controlsVisible, isNativeMedia3, pausedCleanView, useBrowserShaka]);
 
     useEffect(() => {
         const video = videoRef.current;
@@ -1796,16 +1823,16 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             <style>{PLAYER_STYLES
                 + ".ytp-paused-clean .ytp-center,.ytp-paused-clean .ytp-feedback,.ytp-paused-clean .ytp-seek,.ytp-paused-clean .ytp-controls{visibility:hidden;opacity:0;pointer-events:none}"
                 + ".ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px;}"
-                + ".ytp-video::cue{font-size:" + captionFontSize + "px;background-color:transparent!important;text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 3px rgba(0,0,0,.85);}"
+                + ".ytp-video::cue{font-size:var(--caption-size,18px);background-color:rgba(0,0,0,.55)!important;text-shadow:0 1px 2px #000;}"
                 + (isNativeMedia3
-                    ? ".ytp-player.ytp-native-media3{background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-native-caption{position:absolute;z-index:14;left:4%;right:4%;bottom:" + SUBTITLE_BOTTOM_SAFE_PERCENT + "%;text-align:center;pointer-events:none;white-space:pre-line;color:#fff;background:transparent;font-size:" + nativeCaptionFontSize + "px;line-height:1.35;padding:0;border:0;border-radius:0;-webkit-text-stroke:.35px rgba(0,0,0,.9);text-shadow:0 1px 2px rgba(0,0,0,.98),0 0 3px rgba(0,0,0,.9)}"
+                    ? ".ytp-player.ytp-native-media3{background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-native-caption{position:absolute;z-index:14;left:4%;right:4%;bottom:var(--caption-bottom,7%);text-align:center;pointer-events:none;white-space:pre-line;color:#fff;background:transparent;font-size:var(--caption-size,18px);line-height:1.35;padding:0;border:0;border-radius:0;-webkit-text-stroke:.35px rgba(0,0,0,.9);text-shadow:0 1px 2px rgba(0,0,0,.98),0 0 3px rgba(0,0,0,.9)}"
                     : "")}</style>
             <video
                 ref={videoRef}
                 className="ytp-video"
                 crossOrigin="anonymous"
                 src={isNativeMedia3 || useBrowserShaka ? undefined : activeSource}
-                preload="metadata"
+                preload={partyViewer ? "auto" : "metadata"}
                 playsInline
                 controls={false}
                 disablePictureInPicture={partyViewer}
@@ -1855,7 +1882,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 }}
             />
 
-            {isNativeMedia3 && nativeCaptionLines.length > 0 && <div className="ytp-native-caption" aria-live="off">{nativeCaptionLines.join("\n")}</div>}
+            {isNativeMedia3 && nativeCaptionLines.length > 0 && <div className="ytp-native-caption" aria-live="off"><span style={{background:"rgba(0,0,0,.55)",padding:"2px 5px",boxDecorationBreak:"clone",WebkitBoxDecorationBreak:"clone"}}>{nativeCaptionLines.join("\n")}</span></div>}
             {buffering && !playbackError && <div className="ytp-spinner" role="status" aria-label="Buffering video" />}
             {playbackError && <div className="absolute inset-0 z-[18] flex flex-col items-center justify-center gap-3 bg-black/90 px-5 text-center">
                 <span className="material-symbols-outlined text-[38px] text-[#ff767d]" aria-hidden="true">play_disabled</span>
@@ -1903,25 +1930,26 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                         <button type="button" className="ytp-button" aria-label="Forward 10 seconds" title="Forward 10 seconds" onClick={() => seekBy(10)}>{icon("forward")}</button></>}
                     {partyViewer && <span className="px-1 text-[10px] text-white/80">Host controls playback</span>}
                     <div className="ytp-volume">
-                        <button type="button" className="ytp-button" aria-label={muted || volume === 0 ? "Unmute" : "Mute"} title={muted || volume === 0 ? "Unmute (M)" : "Mute (M)"} onClick={() => { toggleMute(); setVolumeExpanded((value) => !value); }}>{icon(muted || volume === 0 ? "muted" : "volume")}</button>
-                        <input className="ytp-volume-slider" type="range" min={0} max={2} step={0.01} value={muted ? 0 : volume} aria-label="Volume" title={"Volume " + Math.round(volume * 100) + "%"} onChange={(event) => changeVolume(Number(event.target.value))} />
+                        <button type="button" className="ytp-button" aria-label={muted || volume === 0 ? "Unmute" : "Mute"} title={muted || volume === 0 ? "Unmute (M)" : "Mute (M)"} onClick={() => { toggleMute(); if (!partyViewer) setVolumeExpanded((value) => !value); }}>{icon(muted || volume === 0 ? "muted" : "volume")}</button>
+                        {!partyViewer && <input className="ytp-volume-slider" type="range" min={0} max={2} step={0.01} value={muted ? 0 : volume} aria-label="Volume" title={"Volume " + Math.round(volume * 100) + "%"} onChange={(event) => changeVolume(Number(event.target.value))} />}
                     </div>
                     <span className="ytp-time" aria-live="off">{formatTime(currentTime)} / {formatTime(duration)}</span>
                     <div className="ytp-spacer" />
 
-                    <button type="button" className="ytp-button ytp-track-button" aria-label={`Choose audio track, ${playerTrackGroups.audio.length} detected`} title={`Choose audio track (${playerTrackGroups.audio.length} detected)`} onClick={() => setTrackMenuType("audio")}>AUDIO{playerTrackGroups.audio.length > 0 ? " " + playerTrackGroups.audio.length : ""}</button>
+                    {!partyViewer && <><button type="button" className="ytp-button ytp-track-button" aria-label={`Choose audio track, ${playerTrackGroups.audio.length} detected`} title={`Choose audio track (${playerTrackGroups.audio.length} detected)`} onClick={() => setTrackMenuType("audio")}>AUDIO{playerTrackGroups.audio.length > 0 ? " " + playerTrackGroups.audio.length : ""}</button>
                     {playerTrackGroups.video.length > 1 && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose video track" title="Choose video track" onClick={() => setTrackMenuType("video")}>VIDEO {playerTrackGroups.video.length}</button>}
 
-                    <button type="button" className="ytp-button ytp-track-button" aria-label={`Choose subtitles, ${playerTrackGroups.text.length} detected`} aria-pressed={captionsOn} title={`Choose subtitles (${playerTrackGroups.text.length} detected)`} onClick={toggleCaptions}><span style={{fontSize:12,fontWeight:800,letterSpacing:"-.5px",border:captionsOn?"1px solid #fff":"1px solid transparent",borderRadius:3,padding:"2px 3px"}}>CC{playerTrackGroups.text.length > 0 ? " " + playerTrackGroups.text.length : ""}</span></button>
+                    <button type="button" className="ytp-button ytp-track-button" aria-label={`Choose subtitles, ${playerTrackGroups.text.length} detected`} aria-pressed={captionsOn} title={`Choose subtitles (${playerTrackGroups.text.length} detected)`} onClick={toggleCaptions}><span style={{fontSize:12,fontWeight:800,letterSpacing:"-.5px",border:captionsOn?"1px solid #fff":"1px solid transparent",borderRadius:3,padding:"2px 3px"}}>CC{playerTrackGroups.text.length > 0 ? " " + playerTrackGroups.text.length : ""}</span></button></>}
 
                     <button type="button" className="ytp-button" aria-label={fullscreen ? "Exit fullscreen" : "Full screen"} title={fullscreen ? "Exit fullscreen (F)" : "Full screen (F)"} onClick={() => void toggleFullscreen()}>{icon(fullscreen ? "exitFullscreen" : "fullscreen")}</button>
                 </div>
             </div>
 
+            {partyViewer && unavailablePartyTracks.length > 0 && <div className="pointer-events-none absolute left-2 right-2 top-2 z-[16] rounded bg-black/75 p-2 text-center text-xs text-white" role="status">Your browser cannot access the host-selected {unavailablePartyTracks.join(", ")} track(s).</div>}
             {partyViewer && needsGesture && party?.state?.playing && <div className="absolute inset-0 z-[35] flex items-center justify-center bg-black/50">
                 <button type="button" onClick={enablePlayback} className="rounded-lg bg-[#17643d] px-5 py-3 text-sm font-semibold text-white">Enable synchronized playback</button>
             </div>}
-            {trackMenuType && <div className="ytp-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setTrackMenuType(""); }}>
+            {!partyViewer && trackMenuType && <div className="ytp-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setTrackMenuType(""); }}>
                 <div className="ytp-modal" role="dialog" aria-modal="true" aria-labelledby="ytp-track-title">
                     <div className="ytp-modal-header">
                         <div id="ytp-track-title" className="ytp-modal-title">{trackMenuType === "audio" ? "Audio track" : trackMenuType === "video" ? "Video track" : "Subtitles"}</div>

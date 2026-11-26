@@ -213,6 +213,9 @@ try:
                 revision BIGINT NOT NULL DEFAULT 0,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
+            ALTER TABLE watch_rooms ADD COLUMN IF NOT EXISTS seek_id TEXT;
+            ALTER TABLE watch_rooms ADD COLUMN IF NOT EXISTS buffering BOOLEAN NOT NULL DEFAULT FALSE;
+            ALTER TABLE watch_rooms ADD COLUMN IF NOT EXISTS tracks JSONB NOT NULL DEFAULT '{}'::jsonb;
             CREATE INDEX IF NOT EXISTS idx_watch_rooms_owner ON watch_rooms(owner, created_at DESC);
             CREATE TABLE IF NOT EXISTS watch_members (
                 room_id TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,

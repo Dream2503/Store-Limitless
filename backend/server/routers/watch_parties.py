@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from asyncio import to_thread
 from math import isfinite
+from typing import Literal
+
+from psycopg.types.json import Jsonb
 from time import time
 from uuid import UUID
 
@@ -45,10 +48,21 @@ class Chat(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
 
+class PartyTrack(BaseModel):
+    id: str = Field(max_length=256)
+    engine_id: str | None = Field(default=None, max_length=256)
+    language: str = Field(default="", max_length=128)
+    codec: str = Field(default="", max_length=256)
+    label: str = Field(default="", max_length=512)
+
+
 class Playback(BaseModel):
     position: float = Field(ge=0, le=10000000)
     playing: bool
     rate: float = Field(ge=0.25, le=2)
+    seek_id: UUID | None = None
+    buffering: bool = False
+    tracks: dict[Literal['audio', 'video', 'text'], PartyTrack | None] | None = None
 
 
 async def website_user(username: str = Depends(get_current_username)) -> str:
@@ -250,7 +264,8 @@ def playback_snapshot(room, now):
     playing = bool(room["playing"])
     return {"position": float(room["position"]) + (min(elapsed, HOST_LEASE) * float(room["rate"]) if playing else 0),
             "playing": playing and elapsed < HOST_LEASE, "rate": float(room["rate"]),
-            "revision": room["revision"], "host_online": elapsed < HOST_LEASE}
+            "revision": room["revision"], "host_online": elapsed < HOST_LEASE,
+            "seek_id": room["seek_id"], "buffering": bool(room["buffering"]), "tracks": room["tracks"]}
 
 
 def stream_ticket(room, username, session_id):
@@ -330,8 +345,12 @@ def set_playback(room_id: UUID, body: Playback, username: str = Depends(website_
         active_file(c, room)
         c.execute(
             """UPDATE watch_rooms SET position=%s,playing=%s,rate=%s,
+               seek_id=COALESCE(%s,seek_id),buffering=%s,tracks=COALESCE(%s,tracks),
                revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=%s""",
-            (body.position, body.playing, body.rate, room["id"]),
+            (body.position, body.playing and not body.buffering, body.rate,
+             str(body.seek_id) if body.seek_id else None, body.buffering,
+             Jsonb({kind: track.model_dump() if track else None for kind, track in body.tracks.items()})
+             if body.tracks is not None else None, room["id"]),
         )
         c.commit()
     return {"ok": True}

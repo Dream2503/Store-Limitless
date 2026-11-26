@@ -2495,7 +2495,7 @@ export default function DashboardPage({active = true} = {}) {
     const isEmpty = filteredFiles.length === 0 && filteredFolders.length === 0;
     const isSearchBusy = isSearching && searchLoading;
 
-    // A quick leftward swipe on the mobile workspace opens the existing drawer.
+    // Rightward swipe on mobile web; retain the native app's existing leftward gesture.
     // Keep native scrolling and the file long-press/drag gesture independent.
     const startSidebarSwipe = (event) => {
         sidebarSwipeRef.current = null;
@@ -2508,13 +2508,14 @@ export default function DashboardPage({active = true} = {}) {
         const target = event.target;
         if (!(target instanceof Element) || !selectionSurfaceRef.current?.contains(target)
             || target.closest("button, input, textarea, select, a, [contenteditable], [role='dialog'], [data-selection-ignore]")) return;
+        const direction = window.AndroidTransfers ? -1 : 1;
         // Do not steal a swipe that can scroll a horizontally overflowing table.
         for (let node = target; node && node !== selectionSurfaceRef.current; node = node.parentElement) {
             if (/auto|scroll/.test(window.getComputedStyle(node).overflowX)
-                && node.scrollLeft < node.scrollWidth - node.clientWidth - 2) return;
+                && (direction === 1 ? node.scrollLeft > 2 : node.scrollLeft < node.scrollWidth - node.clientWidth - 2)) return;
         }
         const touch = event.touches[0];
-        sidebarSwipeRef.current = {id: touch.identifier, x: touch.clientX, y: touch.clientY, time: event.timeStamp};
+        sidebarSwipeRef.current = {id: touch.identifier, x: touch.clientX, y: touch.clientY, time: event.timeStamp, direction};
     };
 
     const moveSidebarSwipe = (event) => {
@@ -2522,7 +2523,7 @@ export default function DashboardPage({active = true} = {}) {
         if (!start) return;
         const touch = event.touches[0];
         if (event.touches.length !== 1 || touch.identifier !== start.id
-            || Math.abs(touch.clientY - start.y) > 40 || touch.clientX - start.x > 20) {
+            || Math.abs(touch.clientY - start.y) > 40 || (touch.clientX - start.x) * start.direction < -20) {
             sidebarSwipeRef.current = null;
         }
     };
@@ -2534,9 +2535,9 @@ export default function DashboardPage({active = true} = {}) {
             || moveDragRef.current || dragStateRef.current?.dragging || !active || sidebarOpen) return;
         const touch = Array.from(event.changedTouches).find((item) => item.identifier === start.id);
         if (!touch) return;
-        const left = start.x - touch.clientX;
+        const distance = (touch.clientX - start.x) * start.direction;
         const vertical = Math.abs(touch.clientY - start.y);
-        if (left < 72 || left < vertical * 1.6 || event.timeStamp - start.time > 650) return;
+        if (distance < 72 || distance < vertical * 1.6 || event.timeStamp - start.time > 650) return;
         if (event.cancelable) event.preventDefault();
         // Stop any pending long-press and ignore the swipe's synthesized click.
         if (touchGestureRef.current) window.clearTimeout(touchGestureRef.current.timer);

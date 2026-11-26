@@ -1,17 +1,21 @@
 import {useEffect, useEffectEvent, useRef, useState} from "react";
+import {partyId} from "../watchPartyApi.js";
+import {createGuestSyncState, synchronizeGuest} from "./watchPartySync.js";
 
 /** Share the existing HTML/Shaka timeline without replacing the media source. */
-export default function useWatchPartyPlayback(videoRef, party, active) {
+export default function useWatchPartyPlayback(videoRef, party, active, tracks) {
     const roomId = party?.roomId;
     const owner = Boolean(party?.owner);
     const [needsGesture, setNeedsGesture] = useState(false);
     const blocked = useRef(false);
     const attempting = useRef(false);
     const initialized = useRef(false);
+    const seekId = useRef(null);
+    const history = useRef(null);
 
     const publish = useEffectEvent(() => {
         const video = videoRef.current;
-        if (!video || !party?.owner || video.readyState < 1) return;
+        if (!video || !party?.owner || video.readyState < 1 || video.seeking) return;
         if (!initialized.current) {
             initialized.current = true;
             const initial = party.state?.position || 0;
@@ -23,7 +27,10 @@ export default function useWatchPartyPlayback(videoRef, party, active) {
         }
         party.publish({
             position: Math.max(0, video.currentTime || 0),
-            playing: !video.paused && !video.ended && !video.seeking && video.readyState >= 3,
+            playing: !video.paused && !video.ended && video.readyState >= 3,
+            buffering: !video.paused && !video.ended && video.readyState < 3,
+            seek_id: seekId.current,
+            tracks,
             rate: Math.max(0.25, Math.min(2, video.playbackRate || 1)),
         });
     });
@@ -33,22 +40,8 @@ export default function useWatchPartyPlayback(videoRef, party, active) {
         const state = party?.state;
         if (!video || !state || party.owner) return;
         const age = Math.max(0, (performance.now() - party.receivedAt) / 1000);
-        if (!party.connected || age > 6) {
-            if (!video.paused) video.pause();
-            return;
-        }
-        if (!state.playing && !video.paused) video.pause();
-        if (video.readyState < 1 || video.seeking) return;
-        const end = Number.isFinite(video.duration) ? video.duration : Infinity;
-        const position = Math.min(end, Math.max(0, state.position + (state.playing ? age * state.rate : 0)));
-        if (video.playbackRate !== state.rate) video.playbackRate = state.rate;
-        if (Math.abs(video.currentTime - position) > (state.playing ? 0.9 : 0.2)
-            && (video.paused || video.readyState >= 3 || !initialized.current)) {
-            video.currentTime = position;
-        }
-        initialized.current = true;
-        if (!state.playing || position >= end) return;
-        if (video.paused && !blocked.current && !attempting.current) {
+        const shouldPlay = synchronizeGuest(video, state, age, party.connected, history.current, performance.now());
+        if (shouldPlay && !blocked.current && !attempting.current) {
             attempting.current = true;
             void video.play().then(() => setNeedsGesture(false)).catch(error => {
                 if (error?.name === "NotAllowedError") {
@@ -64,7 +57,14 @@ export default function useWatchPartyPlayback(videoRef, party, active) {
         const video = videoRef.current;
         if (!video) return;
         initialized.current = false;
-        const update = () => { if (owner) publish(); else follow(); };
+        seekId.current = null;
+        history.current = createGuestSyncState();
+        const update = event => {
+            if (owner) {
+                if (event?.type === "seeked") seekId.current = partyId();
+                publish();
+            } else follow();
+        };
         const events = owner
             ? ["loadedmetadata", "play", "pause", "seeking", "seeked", "ratechange", "waiting", "playing", "ended", "canplay"]
             : ["loadedmetadata", "canplay"];

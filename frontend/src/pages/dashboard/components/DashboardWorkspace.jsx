@@ -259,12 +259,31 @@ export default function DashboardWorkspace(props) {
                             {isTrash ? "Trash is empty" : searchQuery ? "No matching files or folders" : "No files yet"}
                         </p>
                     </div>) : (filteredFiles.length > 0 && (<div>
-                        <h3 className="mb-3 flex items-center gap-2 text-sm font-medium text-[#b4b4b4]">
-                                    <span className="material-symbols-outlined text-[18px] text-[#898989]" aria-hidden="true">
-                                        description
-                                    </span>
-                            Files
-                        </h3>
+                        <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-2">
+                            <h3 className="flex items-center gap-2 text-sm font-medium text-[#b4b4b4]">
+                                <span className="material-symbols-outlined text-[18px] text-[#898989]" aria-hidden="true">description</span>
+                                Files
+                            </h3>
+                            <label data-selection-ignore className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-[#343434] bg-[#202020] px-2 text-[#a8b5ad] sm:hidden">
+                                <span className="material-symbols-outlined shrink-0 text-[18px]" aria-hidden="true">sort</span>
+                                <span className="shrink-0 text-xs">Sort:</span>
+                                <select aria-label="Sort files" value={`${fileSort?.key || "name"}:${fileSort?.direction || "asc"}`}
+                                    onChange={(event) => {
+                                        const [key, direction] = event.target.value.split(":");
+                                        onSortFiles?.(key, direction);
+                                    }}
+                                    className="min-h-10 min-w-0 max-w-full cursor-pointer rounded bg-[#202020] py-2 pr-1 text-xs text-[#fafafa] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#3ecf8e]">
+                                    <option value="name:asc">Name (A–Z)</option>
+                                    <option value="name:desc">Name (Z–A)</option>
+                                    <option value="size:asc">Size (smallest first)</option>
+                                    <option value="size:desc">Size (largest first)</option>
+                                    <option value="modified:asc">Date modified (oldest first)</option>
+                                    <option value="modified:desc">Date modified (newest first)</option>
+                                    <option value="total_parts:asc">Total parts (fewest first)</option>
+                                    <option value="total_parts:desc">Total parts (most first)</option>
+                                </select>
+                            </label>
+                        </div>
 
                         <div
                             className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]"

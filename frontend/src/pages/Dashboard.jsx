@@ -1211,7 +1211,11 @@ export default function DashboardPage({active = true} = {}) {
         });
     }, [matchingFiles, fileSort]);
 
-    const handleFileSort = (key) => {
+    const handleFileSort = (key, direction) => {
+        if (direction === "asc" || direction === "desc") {
+            setFileSort({key, direction});
+            return;
+        }
         setFileSort((current) => {
             if (!current || current.key !== key) return {key, direction: "asc"};
             if (current.direction === "asc") return {key, direction: "desc"};

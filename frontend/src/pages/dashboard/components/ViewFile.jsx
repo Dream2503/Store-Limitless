@@ -152,6 +152,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const ignoreClickTimerRef = useRef(null);
     const lastTouchTapRef = useRef({side: "", time: 0});
     const lastTouchPointerAtRef = useRef(0);
+    const surfaceTouchRef = useRef(null);
     const longPressTimerRef = useRef(null);
     const longPressActiveRef = useRef(false);
     const longPressOriginalRateRef = useRef(null);
@@ -193,6 +194,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const [playbackRate, setPlaybackRate] = useState(() => readSavedNumber("storelimitless-player-speed", 1, 0.25, 2));
     const [fullscreen, setFullscreen] = useState(false);
     const [controlsVisible, setControlsVisible] = useState(true);
+    const [hiddenPausedSource, setHiddenPausedSource] = useState(null);
     const [volumeExpanded, setVolumeExpanded] = useState(false);
     const [buffering, setBuffering] = useState(false);
     const [playbackError, setPlaybackError] = useState("");
@@ -208,6 +210,9 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const bufferWatchdogRef = useRef(null);
     const bufferWatchdogTimeRef = useRef(0);
     const [trackMenuType, setTrackMenuType] = useState("");
+    // Manual hiding is independent of the playback auto-hide timer and native
+    // timeline updates. A different source or an error/menu remains accessible.
+    const pausedCleanView = !playing && hiddenPausedSource === streamUrl && !playbackError && !showShortcuts && !trackMenuType;
     const [nativeCaptionLines, setNativeCaptionLines] = useState([]);
     const [captionsOn, setCaptionsOn] = useState(false);
     const [captionFontSize, setCaptionFontSize] = useState(40);
@@ -425,7 +430,10 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             if (Number.isFinite(Number(state.currentTime))) setCurrentTime(Math.max(0, Number(state.currentTime)));
             if (Number.isFinite(Number(state.duration))) setDuration(Math.max(0, Number(state.duration)));
             if (Number.isFinite(Number(state.bufferedPercent))) setBufferedPercent(Math.max(0, Math.min(100, Number(state.bufferedPercent))));
-            if (typeof state.playing === "boolean") setPlaying(state.playing);
+            if (typeof state.playing === "boolean") {
+                setPlaying(state.playing);
+                if (state.playing) setHiddenPausedSource(null);
+            }
             if (typeof state.buffering === "boolean") setBuffering(state.buffering);
             if (Number.isFinite(Number(state.volume))) {
                 const nextVolume = Math.max(0, Math.min(2, Number(state.volume)));
@@ -551,6 +559,7 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     }, []);
 
     const revealControls = useCallback(() => {
+        setHiddenPausedSource(null);
         setControlsVisible(true);
         window.clearTimeout(controlsTimerRef.current);
         const currentlyPlaying = isNativeMedia3 ? playing : Boolean(videoRef.current && !videoRef.current.paused);
@@ -561,6 +570,17 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             }, 3000);
         }
     }, [isNativeMedia3, playing, showShortcuts]);
+
+    const toggleSurfaceControls = useCallback(() => {
+        const paused = isNativeMedia3 ? !playing : Boolean(videoRef.current?.paused);
+        if (!paused || playbackError || showShortcuts || trackMenuType) {
+            revealControls();
+            return;
+        }
+        window.clearTimeout(controlsTimerRef.current);
+        setControlsVisible(true);
+        setHiddenPausedSource((source) => source === streamUrl ? null : streamUrl);
+    }, [isNativeMedia3, playbackError, playing, revealControls, showShortcuts, streamUrl, trackMenuType]);
 
     const audioContextRef = useRef(null);
     const audioSourceRef = useRef(null);
@@ -1229,7 +1249,8 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
 
     const handleSurfacePointerDown = useCallback((event) => {
         if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
-        if (event.pointerType !== "touch") return;
+        if (event.pointerType !== "touch" || !event.isPrimary) return;
+        surfaceTouchRef.current = {id: event.pointerId, x: event.clientX, y: event.clientY, moved: false};
 
         window.clearTimeout(longPressTimerRef.current);
         longPressActiveRef.current = false;
@@ -1273,9 +1294,26 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         };
     }, [restoreLongPressSpeed]);
 
+    const handleSurfacePointerMove = useCallback((event) => {
+        const start = surfaceTouchRef.current;
+        if (!start || event.pointerId !== start.id || start.moved) return;
+        if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 12) {
+            start.moved = true;
+            restoreLongPressSpeed();
+        }
+    }, [restoreLongPressSpeed]);
+
+    const cancelSurfacePointer = useCallback(() => {
+        surfaceTouchRef.current = null;
+        restoreLongPressSpeed();
+    }, [restoreLongPressSpeed]);
+
     const handleSurfacePointerUp = useCallback((event) => {
+        if (event.pointerType !== "touch" || !event.isPrimary) return;
+        const start = surfaceTouchRef.current;
+        surfaceTouchRef.current = null;
         const longPressed = restoreLongPressSpeed();
-        if (event.pointerType !== "touch") return;
+        if (!start || start.id !== event.pointerId) return;
         if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
         const video = videoRef.current;
         const surface = isNativeMedia3 ? wrapRef.current : video;
@@ -1291,23 +1329,27 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
         ignoreNextClickRef.current = true;
         window.clearTimeout(ignoreClickTimerRef.current);
         ignoreClickTimerRef.current = window.setTimeout(() => { ignoreNextClickRef.current = false; }, 500);
-        revealControls();
-        if (longPressed) {
+        if (longPressed || start.moved || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 12) {
             lastTouchTapRef.current = {side: "", time: 0};
+            if (longPressed) revealControls();
             return;
         }
         if (side === "center") {
-            // A center tap only reveals the controls. Playback is changed using
-            // the explicit Play/Pause button, not by tapping the video surface.
+            // A paused surface tap toggles chrome, not playback.
+            toggleSurfaceControls();
             lastTouchTapRef.current = {side: "", time: 0};
             return;
         }
         const lastTap = lastTouchTapRef.current;
         if (lastTap.side === side && now - lastTap.time <= 320) {
+            revealControls();
             seekBy(side === "right" ? 10 : -10);
             lastTouchTapRef.current = {side: "", time: 0};
-        } else lastTouchTapRef.current = {side, time: now};
-    }, [isNativeMedia3, restoreLongPressSpeed, revealControls, seekBy]);
+        } else {
+            toggleSurfaceControls();
+            lastTouchTapRef.current = {side, time: now};
+        }
+    }, [isNativeMedia3, restoreLongPressSpeed, revealControls, seekBy, toggleSurfaceControls]);
 
     const handleVideoClick = useCallback((event) => {
         if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
@@ -1327,8 +1369,8 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
 
         window.clearTimeout(clickTimerRef.current);
         clickTimerRef.current = null;
-        revealControls();
-    }, [isNativeMedia3, revealControls]);
+        toggleSurfaceControls();
+    }, [isNativeMedia3, toggleSurfaceControls]);
 
     const handleVideoDoubleClick = useCallback((event) => {
         if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
@@ -1702,12 +1744,12 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     return (
         <div
             ref={wrapRef}
-            className={["ytp-player", isNativeMedia3 ? "ytp-native-media3" : "", isNativeMedia3 && fullscreen ? "ytp-native-fullscreen" : "", playing ? "ytp-playing" : "", controlsVisible ? "" : "ytp-controls-hidden", volumeExpanded ? "ytp-volume-expanded" : ""].join(" ")}
+            className={["ytp-player", isNativeMedia3 ? "ytp-native-media3" : "", isNativeMedia3 && fullscreen ? "ytp-native-fullscreen" : "", playing ? "ytp-playing" : "", controlsVisible && !pausedCleanView ? "" : "ytp-controls-hidden", pausedCleanView ? "ytp-paused-clean" : "", volumeExpanded ? "ytp-volume-expanded" : ""].join(" ")}
             tabIndex={0}
             role="region"
             aria-label="Video player"
-            onMouseMove={revealControls}
-            onMouseEnter={revealControls}
+            onMouseMove={() => { if (!pausedCleanView) revealControls(); }}
+            onMouseEnter={() => { if (!pausedCleanView) revealControls(); }}
             onMouseLeave={() => {
                 const stillPlaying = isNativeMedia3 ? playing : Boolean(videoRef.current && !videoRef.current.paused);
                 if (stillPlaying) {
@@ -1720,13 +1762,15 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             }}
             onPointerDown={isNativeMedia3 ? handleSurfacePointerDown : undefined}
             onPointerUp={isNativeMedia3 ? handleSurfacePointerUp : undefined}
-            onPointerCancel={isNativeMedia3 ? restoreLongPressSpeed : undefined}
+            onPointerMove={isNativeMedia3 ? handleSurfacePointerMove : undefined}
+            onPointerCancel={isNativeMedia3 ? cancelSurfacePointer : undefined}
             onClick={isNativeMedia3 ? handleVideoClick : undefined}
             onDoubleClick={isNativeMedia3 ? handleVideoDoubleClick : undefined}
-            onTouchStart={revealControls}
+            onTouchStart={() => { if (playing) revealControls(); }}
             onKeyDown={revealControls}
         >
             <style>{PLAYER_STYLES
+                + ".ytp-paused-clean .ytp-center,.ytp-paused-clean .ytp-feedback,.ytp-paused-clean .ytp-seek,.ytp-paused-clean .ytp-controls{visibility:hidden;opacity:0;pointer-events:none}"
                 + ".ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px;}"
                 + ".ytp-video::cue{font-size:" + captionFontSize + "px;background-color:transparent!important;text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 3px rgba(0,0,0,.85);}"
                 + (isNativeMedia3
@@ -1744,7 +1788,8 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
                 aria-label={file?.name || "Video preview"}
                 onPointerDown={isNativeMedia3 ? undefined : handleSurfacePointerDown}
                 onPointerUp={isNativeMedia3 ? undefined : handleSurfacePointerUp}
-                onPointerCancel={isNativeMedia3 ? undefined : restoreLongPressSpeed}
+                onPointerMove={isNativeMedia3 ? undefined : handleSurfacePointerMove}
+                onPointerCancel={isNativeMedia3 ? undefined : cancelSurfacePointer}
                 onClick={isNativeMedia3 ? undefined : handleVideoClick}
                 onDoubleClick={isNativeMedia3 ? undefined : handleVideoDoubleClick}
                 onContextMenu={(event) => event.preventDefault()}
@@ -1799,11 +1844,11 @@ function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
             {centerFeedback && <div key={centerFeedback.sequence} className="ytp-feedback" aria-live="polite">{icon(centerFeedback.kind === "play" ? "play" : centerFeedback.kind === "pause" ? "pause" : centerFeedback.kind === "muted" ? "muted" : centerFeedback.kind === "speed" ? "speed" : "volume", 32)}{centerFeedback.label && <span>{centerFeedback.label}</span>}</div>}
             {seekFeedback && <div className={"ytp-seek " + seekFeedback.side} aria-live="polite">{icon(seekFeedback.side === "left" ? "back" : "forward", 28)}<span>{seekFeedback.label}</span></div>}
 
-            <button type="button" className="ytp-center" aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause (K)" : "Play (K)"} onClick={(event) => { event.stopPropagation(); togglePlayback(); }}>
+            <button type="button" className="ytp-center" inert={pausedCleanView} aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause (K)" : "Play (K)"} onClick={(event) => { event.stopPropagation(); togglePlayback(); }}>
                 {icon(playing ? "pause" : "play", 38)}
             </button>
 
-            <div className="ytp-controls" aria-label="Video controls">
+            <div className="ytp-controls" inert={pausedCleanView} aria-label="Video controls">
                 <div
                     ref={progressRef}
                     className="ytp-progress"

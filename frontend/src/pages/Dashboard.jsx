@@ -241,6 +241,8 @@ export default function DashboardPage({active = true} = {}) {
     }, [zipDownloadPrompt]);
     const suppressClickRef = useRef(false);
     const touchGestureRef = useRef(null);
+    const sidebarSwipeRef = useRef(null);
+    const sidebarSwipeClickUntilRef = useRef(0);
     const lastTouchInteractionRef = useRef(0);
     const touchSelectionModeRef = useRef(false);
     const selectionAnchorRef = useRef(null);
@@ -2493,12 +2495,73 @@ export default function DashboardPage({active = true} = {}) {
     const isEmpty = filteredFiles.length === 0 && filteredFolders.length === 0;
     const isSearchBusy = isSearching && searchLoading;
 
+    // A quick leftward swipe on the mobile workspace opens the existing drawer.
+    // Keep native scrolling and the file long-press/drag gesture independent.
+    const startSidebarSwipe = (event) => {
+        sidebarSwipeRef.current = null;
+        sidebarSwipeClickUntilRef.current = 0;
+        if (!active || !isDashboardRoute || sidebarOpen || !window.matchMedia("(max-width: 767px)").matches
+            || event.touches.length !== 1 || showFolderModal || showUploadModal || showStorageAnalyzer
+            || shareDialog || zipDownloadPrompt || pasteDialogOpen || confirmAction || moveDialogItems
+            || renameTarget || detailsTarget || detailsSelection || contextMenu || movingItems
+            || selectedItems.size || touchSelectionModeRef.current) return;
+        const target = event.target;
+        if (!(target instanceof Element) || !selectionSurfaceRef.current?.contains(target)
+            || target.closest("button, input, textarea, select, a, [contenteditable], [role='dialog'], [data-selection-ignore]")) return;
+        // Do not steal a swipe that can scroll a horizontally overflowing table.
+        for (let node = target; node && node !== selectionSurfaceRef.current; node = node.parentElement) {
+            if (/auto|scroll/.test(window.getComputedStyle(node).overflowX)
+                && node.scrollLeft < node.scrollWidth - node.clientWidth - 2) return;
+        }
+        const touch = event.touches[0];
+        sidebarSwipeRef.current = {id: touch.identifier, x: touch.clientX, y: touch.clientY, time: event.timeStamp};
+    };
+
+    const moveSidebarSwipe = (event) => {
+        const start = sidebarSwipeRef.current;
+        if (!start) return;
+        const touch = event.touches[0];
+        if (event.touches.length !== 1 || touch.identifier !== start.id
+            || Math.abs(touch.clientY - start.y) > 40 || touch.clientX - start.x > 20) {
+            sidebarSwipeRef.current = null;
+        }
+    };
+
+    const finishSidebarSwipe = (event) => {
+        const start = sidebarSwipeRef.current;
+        sidebarSwipeRef.current = null;
+        if (!start || event.touches.length || touchGestureRef.current?.longPressed
+            || moveDragRef.current || dragStateRef.current?.dragging || !active || sidebarOpen) return;
+        const touch = Array.from(event.changedTouches).find((item) => item.identifier === start.id);
+        if (!touch) return;
+        const left = start.x - touch.clientX;
+        const vertical = Math.abs(touch.clientY - start.y);
+        if (left < 72 || left < vertical * 1.6 || event.timeStamp - start.time > 650) return;
+        if (event.cancelable) event.preventDefault();
+        // Stop any pending long-press and ignore the swipe's synthesized click.
+        if (touchGestureRef.current) window.clearTimeout(touchGestureRef.current.timer);
+        touchGestureRef.current = null;
+        sidebarSwipeClickUntilRef.current = Date.now() + 400;
+        setSidebarOpen(true);
+    };
+
     return (<div
         className="absolute inset-0 z-0 flex h-screen overflow-hidden bg-[#1c1c1c] text-[#fafafa]"
         style={{
             fontFamily: "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
             visibility: isDashboardSurfaceVisible ? "visible" : "hidden",
             pointerEvents: isDashboardRoute ? "auto" : "none",
+        }}
+        onTouchStartCapture={startSidebarSwipe}
+        onTouchMoveCapture={moveSidebarSwipe}
+        onTouchEndCapture={finishSidebarSwipe}
+        onTouchCancelCapture={() => { sidebarSwipeRef.current = null; }}
+        onClickCapture={(event) => {
+            if (Date.now() < sidebarSwipeClickUntilRef.current && selectionSurfaceRef.current?.contains(event.target)) {
+                event.preventDefault();
+                event.stopPropagation();
+                sidebarSwipeClickUntilRef.current = 0;
+            }
         }}
         onDragEnter={handleExternalDragEnter}
         onDragOver={handleExternalDragOver}

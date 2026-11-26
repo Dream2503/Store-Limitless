@@ -1,5 +1,7 @@
 """Dependency-free terminal multi-select for the StoreLimitless test gate."""
 import os
+import select
+import shutil
 from pathlib import Path
 import sys
 
@@ -35,7 +37,7 @@ ROWS = CHECKS + ACTIONS
 class Selection:
     def __init__(self):
         self.selected = set(OFFLINE)
-        self.cursor = 0
+        self.cursor = len(ROWS) - 1
         self.message = ""
 
     def activate(self):
@@ -69,70 +71,99 @@ class Selection:
         return ["--select=" + ",".join(key for key, _ in CHECKS if key in self.selected)]
 
 
-def menu(screen, curses):
+def read_key(fd):
+    """Decode ordinary ANSI and application-mode cursor keys in cbreak mode."""
+    first = os.read(fd, 1)
+    if first in (b"", b"q", b"Q"):
+        return "cancel"
+    if first in (b"\r", b"\n", b" "):
+        return "enter"
+    if first != b"\x1b":
+        return "unknown"
+    sequence = bytearray()
+    while len(sequence) < 12 and select.select([fd], [], [], 0.10)[0]:
+        char = os.read(fd, 1)
+        if not char:
+            break
+        sequence.extend(char)
+        if len(sequence) >= 2 and (char.isalpha() or char == b"~"):
+            break
+    if not sequence:
+        return "cancel"
+    return {
+        b"[A": "up", b"OA": "up", b"[B": "down", b"OB": "down",
+        b"[H": "home", b"OH": "home", b"[1~": "home", b"[7~": "home",
+        b"[F": "end", b"OF": "end", b"[4~": "end", b"[8~": "end",
+    }.get(bytes(sequence), "unknown")
+
+
+def menu(output, get_key, get_size=shutil.get_terminal_size):
+    """Redraw only the menu's own lines on the normal terminal screen."""
     state = Selection()
-    try:
-        curses.curs_set(0)
-    except curses.error:
-        pass
-    screen.keypad(True)
-    if hasattr(curses, "set_escdelay"):
-        curses.set_escdelay(100)
+    previous_size = None
+    previous_count = 0
     while True:
-        screen.erase()
-        height, width = screen.getmaxyx()
-        def line(y, content, style=0):
-            if 0 <= y < height and width > 1:
-                try:
-                    screen.addnstr(y, 0, content, width - 1, style)
-                except curses.error:
-                    pass
-        if height < 7 or width < 25:
-            line(0, "Resize terminal, or Esc to quit.")
-        else:
-            line(0, " StoreLimitless | Select tests", curses.A_BOLD)
-            line(1, f" {len(state.selected)} selected | Python runtime always checked")
-            visible = height - 5
-            start = max(0, min(state.cursor - visible + 1, len(ROWS) - visible))
-            for index in range(start, min(start + visible, len(ROWS))):
-                key, title = ROWS[index]
-                prefix = "[x]" if key in state.selected else "[ ]" if index < len(CHECKS) else "   "
-                line(index - start + 2, f" {'>' if index == state.cursor else ' '} {prefix} {title}",
-                     curses.A_REVERSE if index == state.cursor else curses.A_BOLD if key == "run" else 0)
-            line(height - 3, state.message or " Live checks require disposable configured services.")
-            line(height - 2, " Up/Down navigate | Enter/Space toggle | End: Run")
-            line(height - 1, " Home: top | Esc/q: cancel | scroll with arrows")
-        screen.refresh()
-        key = screen.getch()
-        if key in (27, ord("q"), ord("Q")):
+        width, height = get_size()
+        visible = min(len(ROWS), max(1, height - 5))
+        start = max(0, min(state.cursor - visible + 1, len(ROWS) - visible))
+        lines = ["StoreLimitless | Select tests",
+                 f"{len(state.selected)} selected | Python runtime always checked"]
+        for index in range(start, start + visible):
+            key, title = ROWS[index]
+            prefix = "[x]" if key in state.selected else "[ ]" if index < len(CHECKS) else "   "
+            lines.append(f"{'>' if index == state.cursor else ' '} {prefix} {title}")
+        lines.extend([state.message or "Up/Down: move | Enter/Space: toggle or run",
+                      "Home/End: top/bottom | Esc/q: cancel"])
+        # Never clear the terminal, switch screen buffers, or rewrite the shell
+        # prompt. After a resize, start a fresh block rather than guessing where
+        # reflowed lines landed. Leave one screen row for the terminal cursor.
+        if previous_size == (width, height) and previous_count:
+            output.write(f"\x1b[{previous_count}A\r")
+        for index, line in enumerate(lines):
+            line = line[:max(1, width - 1)]
+            highlighted = index == state.cursor - start + 2
+            output.write("\x1b[2K" + ("\x1b[7m" + line + "\x1b[0m" if highlighted else line) + "\n")
+        output.flush()
+        previous_size = (width, height)
+        previous_count = len(lines) if len(lines) < height else 0
+        key = get_key()
+        if key == "cancel":
             return None
-        if height < 7 or width < 25:
-            continue
-        if key == curses.KEY_UP:
+        if key == "up":
             state.cursor = max(0, state.cursor - 1)
-        elif key == curses.KEY_DOWN:
+        elif key == "down":
             state.cursor = min(len(ROWS) - 1, state.cursor + 1)
-        elif key == curses.KEY_HOME:
+        elif key == "home":
             state.cursor = 0
-        elif key == curses.KEY_END:
+        elif key == "end":
             state.cursor = len(ROWS) - 1
-        elif key in (10, 13, ord(" "), curses.KEY_ENTER):
+        elif key == "enter":
             result = state.activate()
             if result is not None:
                 return result
 
 
+def terminal_menu():
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    settings = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        return menu(sys.stdout, lambda: read_key(fd))
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, settings)
+
+
 def main():
     try:
-        import curses
-        args = curses.wrapper(menu, curses)
-    except ImportError:
-        print("Terminal menu requires Python curses. Use ./run_tests.sh --all or --select=CHECKS instead.", file=sys.stderr)
-        return 2
+        args = terminal_menu()
     except KeyboardInterrupt:
+        print("Test selection cancelled. No tests were run.")
         return 130
-    except curses.error:
-        print("Terminal menu unavailable. Use ./run_tests.sh --all or --select=CHECKS instead.", file=sys.stderr)
+    except (ImportError, OSError):
+        print("Inline terminal menu unavailable. Use ./run_tests.sh --all or --select=CHECKS instead.", file=sys.stderr)
         return 2
     if args is None:
         print("Test selection cancelled. No tests were run.")

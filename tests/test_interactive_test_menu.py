@@ -57,35 +57,51 @@ class MenuStateTests(unittest.TestCase):
         self.activate(state, "all")
         self.assertEqual(self.activate(state, "run"), ["--all", "--android", "--device", "--coverage"])
 
+    def test_default_cursor_is_run_and_enter_starts(self):
+        self.assertEqual(menu.ROWS[menu.Selection().cursor][0], "run")
+        output = io.StringIO()
+        self.assertEqual(menu.menu(output, lambda: "enter", lambda: (100, 40)), menu.Selection().arguments())
+        self.assertIn("\x1b[7m>     Run selected tests\x1b[0m", output.getvalue())
+
     def test_keyboard_navigation_and_enter(self):
-        class Curses:
-            A_BOLD = 1
-            A_REVERSE = 2
-            KEY_UP, KEY_DOWN, KEY_HOME, KEY_END, KEY_ENTER = range(100, 105)
-            class error(Exception):
-                pass
-            def curs_set(self, _):
-                pass
-        class Screen:
-            def __init__(self, keys):
-                self.keys = iter(keys)
-            def keypad(self, _):
-                pass
-            def erase(self):
-                pass
-            def getmaxyx(self):
-                return 12, 80
-            def addnstr(self, *_):
-                pass
-            def refresh(self):
-                pass
-            def getch(self):
-                return next(self.keys)
-        c = Curses()
-        # Deselect first row, move down then back up and reselect it, jump to run.
-        screen = Screen([10, c.KEY_DOWN, c.KEY_UP, 10, c.KEY_END, 10])
-        self.assertEqual(menu.menu(screen, c), menu.Selection().arguments())
-        self.assertIsNone(menu.menu(Screen([27]), c))
+        keys = iter(["home", "enter", "down", "up", "enter", "end", "enter"])
+        output = io.StringIO()
+        self.assertEqual(menu.menu(output, lambda: next(keys), lambda: (80, 12)), menu.Selection().arguments())
+        self.assertIn("\x1b[11A", output.getvalue())
+        self.assertIsNone(menu.menu(io.StringIO(), lambda: "cancel", lambda: (80, 12)))
+
+    def test_inline_redraw_preserves_existing_terminal_content(self):
+        output = io.StringIO()
+        output.write("previous shell output\n")
+        keys = iter(["up", "cancel"])
+        menu.menu(output, lambda: next(keys), lambda: (80, 40))
+        content = output.getvalue()
+        self.assertTrue(content.startswith("previous shell output\n"))
+        for forbidden in ("\x1b[?1049h", "\x1b[?47h", "\x1b[2J", "\x1b[H"):
+            self.assertNotIn(forbidden, content)
+        self.assertIn("\x1b[27A", content)
+
+    def test_resize_does_not_rewind_old_terminal_block(self):
+        output = io.StringIO()
+        keys = iter(["up", "cancel"])
+        sizes = iter([(80, 40), (55, 12)])
+        menu.menu(output, lambda: next(keys), lambda: next(sizes))
+        self.assertNotIn("\x1b[27A", output.getvalue())
+        self.assertEqual(output.getvalue().count("StoreLimitless | Select tests"), 2)
+
+    def test_ansi_key_decoding(self):
+        for data, expected in ((b"\x1b[A", "up"), (b"\x1bOB", "down"), (b"\x1b[1~", "home"), (b"\x1b[F", "end"), (b"\r", "enter"), (b"q", "cancel"), (b"\x1b", "cancel")):
+            with self.subTest(data=data):
+                reader, writer = os.pipe()
+                try:
+                    os.write(writer, data)
+                    os.close(writer)
+                    writer = None
+                    self.assertEqual(menu.read_key(reader), expected)
+                finally:
+                    os.close(reader)
+                    if writer is not None:
+                        os.close(writer)
 
 
 class SelectionDispatchTests(unittest.TestCase):

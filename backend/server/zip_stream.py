@@ -296,9 +296,11 @@ class VirtualZip64Archive:
                 async for part in emit_static(descriptor, item.descriptor_offset):
                     yield part
 
+        record_cursor = self.central_directory_offset
         for index, item in enumerate(self.entries):
-            record_offset = item.central_offset
+            record_offset = record_cursor
             record_length = 46 + len(item.name_bytes) + 28
+            record_cursor += record_length
             if end < record_offset or start >= record_offset + record_length:
                 continue
 

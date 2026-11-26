@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Non-publishing regression gate. Run from any working directory.
+set -Eeuo pipefail
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+
+usage() {
+    cat <<'EOF'
+Usage: ./run_tests.sh [--python-only] [--android]
+
+Default: Python unit tests, Python/shell syntax, React lint/build,
+         and Next.js proxy lint/build. No deployment or release publishing.
+--python-only  Run Python tests and source/shell syntax checks only.
+--android      Also compile Android debug Kotlin and run Gradle debug unit tests.
+               Requires an already configured Android toolchain/workspace.
+Environment: PYTHON (Python executable), GRADLE_BIN (Gradle executable).
+Exit status: 0 only when every selected check passes; otherwise nonzero.
+EOF
+}
+
+PYTHON_ONLY=0
+ANDROID=0
+for arg in "$@"; do
+    case "$arg" in
+        --python-only) PYTHON_ONLY=1 ;;
+        --android) ANDROID=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) printf 'Unknown option: %s\n' "$arg" >&2; usage >&2; exit 2 ;;
+    esac
+done
+if (( PYTHON_ONLY && ANDROID )); then
+    printf '%s\n' '--python-only and --android cannot be combined.' >&2
+    exit 2
+fi
+
+if [[ -n "${PYTHON:-}" ]]; then
+    PY="$PYTHON"
+elif [[ -n "${VIRTUAL_ENV:-}" ]] && command -v python >/dev/null 2>&1; then
+    PY=python
+elif [[ -x "$ROOT/.venv/bin/python" ]]; then
+    PY="$ROOT/.venv/bin/python"
+elif [[ -x "$ROOT/venv/bin/python" ]]; then
+    PY="$ROOT/venv/bin/python"
+elif [[ -x "$ROOT/.venv/Scripts/python.exe" ]]; then
+    PY="$ROOT/.venv/Scripts/python.exe"
+elif [[ -x "$ROOT/venv/Scripts/python.exe" ]]; then
+    PY="$ROOT/venv/Scripts/python.exe"
+elif command -v python3 >/dev/null 2>&1; then
+    PY=python3
+else
+    PY=python
+fi
+command -v "$PY" >/dev/null 2>&1 || { echo "Python executable not found: $PY" >&2; exit 1; }
+
+failures=0
+checks=0
+check() {
+    local label="$1" status
+    shift
+    checks=$((checks + 1))
+    printf '\n==> %s\n' "$label"
+    if "$@"; then
+        printf 'PASS: %s\n' "$label"
+    else
+        status=$?
+        printf 'FAIL: %s (exit %s)\n' "$label" "$status" >&2
+        failures=$((failures + 1))
+    fi
+}
+
+syntax_python() {
+    # Compile source in memory: never import services, start Discord, or write pyc.
+    "$PY" - <<'PY'
+from pathlib import Path
+import os
+import sys
+roots = [Path(name) for name in ('core', 'backend', 'tests', 'android')]
+excluded = {'node_modules', '__pycache__', '.git', '.gradle', 'build', 'dist', '.venv', 'venv'}
+files = []
+for root in roots:
+    for directory, dirs, names in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in excluded]
+        for name in names:
+            path = Path(directory) / name
+            # Local credential source is intentionally outside the tracked code.
+            if path.suffix == '.py' and path != Path('core/utils/env.py'):
+                files.append(path)
+files.extend(Path('.').glob('*.py'))
+if not files:
+    sys.exit('No Python source files found')
+failed = 0
+for path in sorted(set(files)):
+    try:
+        compile(path.read_bytes(), str(path), 'exec')
+    except (SyntaxError, OSError) as error:
+        print(f'{path}: {error}', file=sys.stderr)
+        failed += 1
+print(f'Checked {len(set(files))} Python source files; {failed} failures')
+sys.exit(bool(failed))
+PY
+}
+
+syntax_shell() {
+    local script
+    for script in "$ROOT/run_tests.sh" "$ROOT/build.sh" "$ROOT"/scripts/internal/*.sh; do
+        [[ -f "$script" ]] || { printf 'Missing shell script: %s\n' "$script" >&2; return 1; }
+        bash -n "$script" || return 1
+    done
+}
+
+unit_tests() {
+    # unittest discovery can report success with zero tests. Treat that as failure.
+    "$PY" - <<'PY'
+import sys
+import unittest
+suite = unittest.defaultTestLoader.discover('tests', pattern='test_*.py')
+if not suite.countTestCases():
+    sys.exit('No tests discovered')
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+# Do not silently accept skipped regression checks in a release gate.
+if result.skipped:
+    print(f'{len(result.skipped)} tests skipped; release gate is incomplete.', file=sys.stderr)
+sys.exit(0 if result.wasSuccessful() and not result.skipped else 1)
+PY
+}
+
+npm_check() {
+    local directory="$1" task="$2"
+    if ! command -v npm >/dev/null 2>&1; then
+        echo 'npm is required for web checks.' >&2
+        return 1
+    fi
+    if [[ ! -f "$directory/package.json" || ! -d "$directory/node_modules" ]]; then
+        printf 'Missing project or dependencies: %s. Install with npm ci in that directory.\n' "$directory" >&2
+        return 1
+    fi
+    (cd "$directory" && npm run "$task")
+}
+
+android_check() {
+    local gradle="${GRADLE_BIN:-gradle}"
+    command -v "$gradle" >/dev/null 2>&1 || { echo "Gradle not found: $gradle" >&2; return 1; }
+    # Do not call build.sh: it can publish release assets.
+    "$gradle" -p "$ROOT/android" :app:compileDebugKotlin :app:testDebugUnitTest
+}
+
+check 'Python 3.12+ runtime' "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 12))'
+check 'Python syntax' syntax_python
+check 'Shell syntax' syntax_shell
+check 'Python unit and regression tests' unit_tests
+if (( ! PYTHON_ONLY )); then
+    check 'React frontend lint' npm_check "$ROOT/frontend" lint
+    check 'React frontend build' npm_check "$ROOT/frontend" build
+    check 'Next.js proxy lint' npm_check "$ROOT/backend/storelimitlessbackend" lint
+    check 'Next.js proxy build' npm_check "$ROOT/backend/storelimitlessbackend" build
+else
+    printf '\nWeb checks not selected (--python-only).\n'
+fi
+if (( ANDROID )); then
+    check 'Android debug compilation and Gradle tests' android_check
+else
+    printf '\nAndroid compilation not selected (use --android with a configured toolchain).\n'
+fi
+
+printf '\nChecks: %s | passed: %s | failed: %s\n' "$checks" "$((checks - failures))" "$failures"
+printf '%s\n' 'Live Discord/Drive/YouTube/torrent/FTP, database and physical-device checks still require integration testing.'
+if (( failures )); then
+    printf '%s\n' 'RELEASE GATE FAILED. Do not build or publish release files.' >&2
+    exit 1
+fi
+printf '%s\n' 'Selected regression checks passed. This does not certify untested live workflows.'

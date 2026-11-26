@@ -1,4 +1,4 @@
-"""Opt-in, real StoreLimitless service checks. Never import local env.py."""
+"""Real StoreLimitless service checks against a disposable test instance."""
 import argparse
 import base64
 import ftplib
@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -23,6 +24,14 @@ LIMIT = 128 * 1024 * 1024
 
 class CheckFailed(Exception):
     pass
+
+
+class HTTPStatusFailed(CheckFailed):
+    """Carry the status without exposing response bodies or credentials."""
+
+    def __init__(self, method, status):
+        self.status = status
+        super().__init__(f"{method} request returned HTTP {status}")
 
 
 def require(condition, message):
@@ -49,7 +58,10 @@ def validate(config, services):
     require(parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"} and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment and parsed.path in {"", "/"}, "API must be a dedicated loopback HTTP instance")
     for key in ("account", "other_account") if "database" in services else ("account",):
         account = config.get(key, {})
-        require(re.fullmatch(r"sltest_[A-Za-z0-9_-]{1,25}", account.get("username", "")) and isinstance(account.get("password"), str) and account["password"], "Use pre-created sltest_ accounts with test-only passwords")
+        require(isinstance(account, dict) and isinstance(account.get("username"), str)
+                and re.fullmatch(r"sltest_[A-Za-z0-9_-]{1,25}", account["username"])
+                and isinstance(account.get("password"), str) and account["password"],
+                f"Configure {key} with a sltest_ username and test-only password")
     if "database" in services:
         require(config["account"]["username"] != config["other_account"]["username"], "Database ownership test needs two distinct accounts")
         require(config.get("postgres_dsn") and config.get("redis_url"), "Database tests need dedicated PostgreSQL and Redis connection settings")
@@ -89,13 +101,14 @@ class API:
         self.session.trust_env = False
         self.token = None
 
-    def call(self, method, path, *, expected=200, binary=False, headers=None, **kwargs):
+    def call(self, method, path, *, expected=200, binary=False, headers=None, with_status=False, **kwargs):
         headers = dict(headers or {})
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
         # Never forward credentials across redirects or print URL/response details.
         with self.session.request(method, self.base + path, headers=headers, timeout=(5, 30), allow_redirects=False, stream=True, **kwargs) as response:
-            require(response.status_code in ((expected,) if isinstance(expected, int) else expected), f"{method} request returned HTTP {response.status_code}")
+            if response.status_code not in ((expected,) if isinstance(expected, int) else expected):
+                raise HTTPStatusFailed(method, response.status_code)
             if binary:
                 data = bytearray()
                 deadline = time.monotonic() + 300
@@ -104,10 +117,45 @@ class API:
                     data.extend(chunk)
                     require(len(data) <= LIMIT, "Download exceeded fixture limit")
                 return bytes(data), response.headers
-            return response.json()
+            result = response.json()
+            return (response.status_code, result) if with_status else result
 
     def login(self, account):
-        self.token = self.call("POST", "/auth/login", json=account)[0]["access_token"]
+        credentials = {"username": account["username"], "password": account["password"]}
+        result = self.call("POST", "/auth/login", json=credentials)
+        require(isinstance(result, list) and len(result) == 3 and isinstance(result[0], dict)
+                and isinstance(result[1], dict) and result[1].get("username") == account["username"],
+                "Login returned an unexpected account")
+        token = result[0].get("access_token")
+        require(isinstance(token, str) and token, "Login did not return an access token")
+        self.token = token
+
+    def ensure_account(self, account):
+        """Authenticate first; register only after a definitive login rejection."""
+        require(self.token is None, "Account provisioning requires a fresh API session")
+        try:
+            self.login(account)
+            return False
+        except HTTPStatusFailed as error:
+            if error.status != 401:
+                raise
+
+        registration = {"username": account["username"], "password": account["password"],
+                        "first_name": "Integration", "last_name": "Test"}
+        # The real endpoint returns HTTP 400 for duplicate usernames. Accept
+        # only that specific rejection, then require authentication (including
+        # the concurrent-registration case). Never reset an existing password.
+        status, result = self.call("POST", "/auth/register", json=registration, expected=(200, 400), with_status=True)
+        created = status == 200 and isinstance(result, dict) and result.get("message") == "User registered successfully"
+        duplicate = status == 400 and isinstance(result, dict) and result.get("detail") == "Username already registered"
+        require(created or duplicate, "Test account registration was rejected")
+        try:
+            self.login(account)
+        except HTTPStatusFailed as error:
+            if error.status == 401:
+                raise CheckFailed("Test account credentials rejected after registration; check the private config. Existing passwords are not changed.") from None
+            raise
+        return created
 
     def logout(self):
         if self.token:
@@ -303,6 +351,79 @@ def device_check(config):
     require(any(package + "/" in line for line in activities.splitlines() if "ResumedActivity" in line), "StoreLimitless is not the foreground activity")
 
 
+def prepare_accounts(config, names):
+    """Provision only the configured disposable accounts before any transfer."""
+    created_accounts = []
+    for key in ("account", "other_account") if "database" in names else ("account",):
+        api = API(config)
+        try:
+            created = api.ensure_account(config[key])
+            if created:
+                created_accounts.append((config[key]["username"], api.token))
+        finally:
+            try:
+                api.logout()
+            finally:
+                api.session.close()
+        print(f"PASS: test {key} {'registered' if created else 'reused'} and authenticated", flush=True)
+    return created_accounts
+
+
+def cleanup_dsn(config):
+    """Read the local credential module only on an explicitly configured live run."""
+    if config.get("cleanup_postgres_dsn"):
+        return config["cleanup_postgres_dsn"]
+    path = Path(__file__).resolve().parents[2] / "core/utils/env.py"
+    require(path.is_file(), "Account cleanup requires local core/utils/env.py or cleanup_postgres_dsn")
+    dsn = runpy.run_path(str(path)).get("DATABASE_URL")
+    require(isinstance(dsn, str) and dsn.strip(), "Local DATABASE_URL is missing")
+    return dsn
+
+
+def cleanup_created_account(config, dsn, username, token):
+    """Delete only a just-created, logged-out account with no remaining test data."""
+    import psycopg
+    import redis
+
+    require(re.fullmatch(r"sltest_[A-Za-z0-9_-]{1,25}", username), "Unsafe cleanup username")
+    payload = token.split(".")[1]
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    jti = claims.get("jti")
+    require(claims.get("sub") == username and isinstance(jti, str) and jti, "Missing account creation session proof")
+    key = f"user:{username}"
+    job_keys = (f"upload:user:{username}:jobs", f"upload:user:{username}:batches")
+    metadata_keys = (key, key + ":directories", key + ":files")
+    with psycopg.connect(dsn, connect_timeout=10, options="-c statement_timeout=10000 -c lock_timeout=5000") as db, redis.Redis.from_url(config.get("redis_url", "redis://localhost:6379"), socket_connect_timeout=5, socket_timeout=5, decode_responses=True) as cache:
+        # Lock the user, and prove this is the same database used by the API.
+        row = db.execute("SELECT password, first_name, last_name FROM users WHERE username=%s FOR UPDATE", (username,)).fetchone()
+        require(row and row[1:] == ("Integration", "Test"), "Cleanup account identity mismatch; retained")
+        proof = db.execute("SELECT revoked_at IS NOT NULL FROM auth_sessions WHERE session_id=%s AND username=%s", (jti, username)).fetchone()
+        require(proof == (True,), "Cleanup database does not contain the revoked test session; retained")
+        active = db.execute("SELECT 1 FROM auth_sessions WHERE username=%s AND revoked_at IS NULL LIMIT 1", (username,)).fetchone()
+        require(active is None, "Cleanup account has an active session; retained")
+        directories = db.execute("SELECT id, path, deleted_at FROM directories WHERE username=%s FOR UPDATE", (username,)).fetchall()
+        require(len(directories) == 1 and directories[0][1:] == ("/home", None), "Cleanup account has remaining directories; retained")
+        home = directories[0][0]
+        files = db.execute("SELECT name, directory_id FROM files WHERE username=%s FOR UPDATE", (username,)).fetchall()
+        require(all(item == (".clipboard.json", home) for item in files), "Cleanup account has remaining files; retained")
+        # Never flush Redis or delete keys by wildcard. The cached password hash
+        # proves that the configured Redis belongs to the same new account.
+        with cache.pipeline() as pipe:
+            pipe.watch(*metadata_keys, *job_keys)
+            require(pipe.hget(key, "username") == username and pipe.hget(key, "password") == row[0], "Cleanup Redis account identity mismatch; retained")
+            require(not any(pipe.scard(k) for k in job_keys), "Cleanup account has queued work; retained")
+            db.execute("DELETE FROM files WHERE username=%s AND directory_id=%s AND name=%s", (username, home, ".clipboard.json"))
+            db.execute("DELETE FROM directories WHERE username=%s AND id=%s", (username, home))
+            deleted = db.execute("DELETE FROM users WHERE username=%s RETURNING username", (username,)).fetchone()
+            require(deleted == (username,), "Cleanup account deletion failed")
+            # auth_sessions cascades from users. Clear only the proven account's
+            # cache before committing; a Redis failure rolls back SQL deletion.
+            pipe.multi()
+            pipe.delete(*metadata_keys, *job_keys)
+            pipe.execute()
+        db.commit()
+
+
 def run_service(config, name):
     api = API(config)
     w = Workspace(api, config)
@@ -338,6 +459,15 @@ def main():
     except Exception as error:
         print("Integration configuration failed:", str(error) if isinstance(error, CheckFailed) else type(error).__name__, file=sys.stderr)
         return 1
+    created_accounts = []
+    if args.service != "device":
+        try:
+            dsn = cleanup_dsn(config)
+            created_accounts = prepare_accounts(config, names)
+        except Exception as error:
+            print("Test account setup failed:", str(error) if isinstance(error, CheckFailed) else type(error).__name__, file=sys.stderr)
+            print("Any partially created test accounts are retained for inspection.", file=sys.stderr)
+            return 1
     failures = 0
     for name in names:
         try:
@@ -347,7 +477,18 @@ def main():
             failures += 1
             print(f"FAIL: live {name}: {str(error) if isinstance(error, CheckFailed) else type(error).__name__}", file=sys.stderr, flush=True)
     print(f"Live checks: {len(names)} | passed: {len(names)-failures} | failed: {failures}")
-    return int(bool(failures))
+    cleanup_failed = False
+    if created_accounts and failures:
+        print("New test accounts retained because a live check failed; inspect and clean them safely.", file=sys.stderr)
+    elif created_accounts:
+        for username, token in created_accounts:
+            try:
+                cleanup_created_account(config, dsn, username, token)
+                print("PASS: newly registered test account removed", flush=True)
+            except Exception as error:
+                cleanup_failed = True
+                print("FAIL: test account cleanup:", str(error) if isinstance(error, CheckFailed) else type(error).__name__, file=sys.stderr)
+    return int(bool(failures or cleanup_failed))
 
 
 if __name__ == "__main__":

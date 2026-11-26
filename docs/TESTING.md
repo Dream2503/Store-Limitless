@@ -98,3 +98,7 @@ Six new offline harness regression tests passed with the existing 74 (80 total).
 ## Default live release gate
 
 Eight runner dispatch regressions passed, bringing the offline suite to 88 cases in the reconstructed Python checkout. They verify default all-service dispatch, configuration fallback/override, missing config, propagation of failure, offline and Python-only modes, conflicting flags, prerequisite failure and optional device selection using stub commands. Actual live services and full web builds were not executed for this change. The default path uses `$XDG_CONFIG_HOME/storelimitless/integration.json` or `$HOME/.config/storelimitless/integration.json`; `STORELIMITLESS_TEST_CONFIG` overrides it. Keep this file outside Git. An offline-only pass is not a live release pass.
+
+## Automatic live test accounts
+
+Live setup now registers missing configured sltest_ accounts through the API and authenticates them before transfers. After all selected live checks succeed, newly created accounts are removed through guarded PostgreSQL/Redis cleanup using the local DATABASE_URL (or explicit private cleanup_postgres_dsn). Pre-existing accounts and failed-run accounts are preserved; cleanup failures block the gate. See [Live integration testing](INTEGRATION_TESTS.md). The offline suite now has 114 passing tests in the reconstructed source environment; registration tests use a loopback HTTP fixture, and database cleanup tests use mocked database/Redis boundaries. Actual deletion on the disposable server remains unverified.

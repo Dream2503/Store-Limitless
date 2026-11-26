@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from core.utils.download_manager import (
     PRIORITY_NEXT_CHUNK,
     PRIORITY_PLAYBACK_REQUEST,
     _PriorityDownloadSlots,
+    iter_with_download_slot,
 )
 
 
@@ -41,6 +43,41 @@ class PriorityDownloadSlotsTests(unittest.IsolatedAsyncioTestCase):
         await slots.release(PRIORITY_NEXT_CHUNK)
         await asyncio.wait_for(background, timeout=0.2)
         await slots.release(PRIORITY_NEXT_CHUNK)
+
+    async def test_stream_slot_is_released_before_downstream_delivery(self) -> None:
+        slots = _PriorityDownloadSlots(1)
+        source_closed = False
+
+        async def source():
+            nonlocal source_closed
+            try:
+                yield b"first"
+                yield b"second"
+            finally:
+                source_closed = True
+
+        with patch(
+            "core.utils.download_manager._get_download_slot",
+            return_value=slots,
+        ):
+            iterator = iter_with_download_slot(
+                source(),
+                concurrency=1,
+                priority=PRIORITY_PLAYBACK_REQUEST,
+            )
+            self.assertEqual(await anext(iterator), b"first")
+            # The consumer is now holding the yielded bytes. It must not keep a
+            # scarce CDN slot while Starlette writes those bytes to the client.
+            self.assertEqual(slots.active, 0)
+
+            await asyncio.wait_for(
+                slots.acquire(PRIORITY_NEXT_CHUNK),
+                timeout=0.2,
+            )
+            await slots.release(PRIORITY_NEXT_CHUNK)
+            await iterator.aclose()
+
+        self.assertTrue(source_closed)
 
     async def test_cancelled_waiter_is_removed_from_priority_queue(self) -> None:
         slots = _PriorityDownloadSlots(1)

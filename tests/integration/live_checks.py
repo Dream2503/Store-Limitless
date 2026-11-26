@@ -1,6 +1,7 @@
 """Real StoreLimitless service checks against a disposable test instance."""
 import argparse
 import base64
+from contextlib import contextmanager
 import ftplib
 import hashlib
 import io
@@ -14,6 +15,8 @@ import sys
 import time
 from urllib.parse import urlsplit
 from uuid import uuid4
+import wave
+import zipfile
 
 import requests
 
@@ -201,13 +204,20 @@ class Workspace:
     def finish(self, job):
         require(self.wait(job) == "completed", "Transfer failed or was cancelled")
 
-    def upload(self, name, data):
-        job = self.api.call("POST", "/auth/upload", headers={"X-Directory": self.path, "X-File-Name": name, "X-File-Size": str(len(data))})["job_id"]
+    def begin_upload(self, name, size):
+        job = self.api.call("POST", "/auth/upload", headers={"X-Directory": self.path, "X-File-Name": name, "X-File-Size": str(size)})["job_id"]
         self.jobs.add(job)
+        return job
+
+    def send_chunk(self, job, offset, total, block):
+        result = self.api.call("PUT", f"/public/upload/{job}/chunk", params={"offset": offset, "total": total}, data=block, headers={"Content-Type": "application/octet-stream"})
+        return result["contiguous"]
+
+    def upload(self, name, data):
+        job = self.begin_upload(name, len(data))
         for offset in range(0, len(data), 1024 * 1024):
             block = data[offset:offset + 1024 * 1024]
-            result = self.api.call("PUT", f"/public/upload/{job}/chunk", params={"offset": offset, "total": len(data)}, data=block, headers={"Content-Type": "application/octet-stream"})
-            require(result["contiguous"] == offset + len(block), "Upload range acknowledgement mismatch")
+            require(self.send_chunk(job, offset, len(data), block) == offset + len(block), "Upload range acknowledgement mismatch")
         self.finish(job)
         return self.files()[name]
 
@@ -238,16 +248,216 @@ class Workspace:
             require(not any(d["id"] == self.folder_id for d in self.api.tree()["directories"]), "Workspace cleanup failed")
 
 
+@contextmanager
+def live_step(label):
+    """Expose each real assertion and retain safe, actionable failure context."""
+    start = time.monotonic()
+    print(f"  RUN: {label}", flush=True)
+    try:
+        yield
+    except Exception as error:
+        detail = str(error) if isinstance(error, CheckFailed) else type(error).__name__
+        print(f"  FAIL: {label}: {detail}", file=sys.stderr, flush=True)
+        raise CheckFailed(f"{label}: {detail}") from None
+    print(f"  PASS: {label} ({time.monotonic() - start:.2f}s)", flush=True)
+
+
+def verify_zip(data, expected):
+    """Check exact file inventory, CRCs and extracted bytes without disk writes."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = [entry.filename for entry in archive.infolist() if not entry.is_dir()]
+        require(len(names) == len(expected) and set(names) == set(expected), "ZIP file inventory mismatch")
+        for name, content in expected.items():
+            require(archive.read(name) == content, "ZIP extracted bytes mismatch")
+        require(archive.testzip() is None, "ZIP CRC verification failed")
+
+
+def folder_id(w, path):
+    return next(d["id"] for d in w.api.tree()["directories"] if d["path"] == path and not d["is_deleted"])
+
+
 def discord_check(w):
+    """Real user workflows, using generated fixtures and the existing test account."""
+    api = w.api
+    account = w.config["account"]
     data = (bytes(range(256)) * 40960) + b"tail"
-    require(w.api.call("GET", "/public/ready")["ready"], "Discord is not ready")
-    f = w.upload("discord.bin", data)
-    require(f["size"] == len(data) and f["total_parts"] >= 2, "Expected multiple stored chunks")
-    require(digest(w.api.download(f["id"])) == digest(data), "Discord round-trip SHA-256 mismatch")
-    token = w.api.link(f["id"])
-    start, end = 10 * 1024 * 1024 - 3, len(data) - 1
-    body, headers = w.api.call("GET", "/public/download/" + token, expected=206, binary=True, headers={"Range": f"bytes={start}-{end}"})
-    require(body == data[start:end+1] and headers.get("Content-Range") == f"bytes {start}-{end}/{len(data)}", "Cross-chunk resume range mismatch")
+    with live_step("Discord readiness and authenticated account metadata"):
+        require(api.call("GET", "/public/ready")["ready"], "Discord is not ready")
+        baseline = api.call("GET", "/auth/metadata")["storage_used_bytes"]
+        api.call("POST", "/auth/login", json={"username": account["username"], "password": uuid4().hex}, expected=401)
+
+    with live_step("Upload 10 MiB + 4 bytes, sign in again and resume the same job"):
+        job = w.begin_upload("discord.bin", len(data))
+        block_size = 1024 * 1024
+        require(w.send_chunk(job, 0, len(data), data[:block_size]) == block_size, "Initial upload acknowledgement mismatch")
+        api.logout()
+        api.login(account)
+        api.call("GET", f"/auth/upload-jobs/{job}/status")
+        for offset in range(block_size, len(data), block_size):
+            block = data[offset:offset + block_size]
+            require(w.send_chunk(job, offset, len(data), block) == offset + len(block), "Resumed upload acknowledgement mismatch")
+        w.finish(job)
+        f = w.files()["discord.bin"]
+        fid = f["id"]
+        require(f["size"] == len(data) and f["total_parts"] >= 2, "Expected multiple stored chunks")
+        require(api.call("GET", "/auth/metadata")["storage_used_bytes"] == baseline + len(data), "Account storage usage mismatch")
+
+    with live_step("Full download, SHA-256, HEAD and cross-chunk byte range"):
+        require(digest(api.download(fid)) == digest(data), "Discord round-trip SHA-256 mismatch")
+        token = api.link(fid)
+        path = "/public/download/" + token
+        body, headers = api.call("HEAD", path, binary=True)
+        require(not body and headers.get("Content-Length") == str(len(data)) and headers.get("Accept-Ranges") == "bytes", "Download HEAD metadata mismatch")
+        start, end = 10 * 1024 * 1024 - 3, len(data) - 1
+        body, headers = api.call("GET", path, expected=206, binary=True, headers={"Range": f"bytes={start}-{end}"})
+        require(body == data[start:end+1] and headers.get("Content-Range") == f"bytes {start}-{end}/{len(data)}", "Cross-chunk resume range mismatch")
+        body, headers = api.call("GET", path, expected=206, binary=True, headers={"Range": "bytes=-4"})
+        require(body == b"tail", "Suffix range mismatch")
+        _, headers = api.call("GET", path, expected=416, binary=True, headers={"Range": f"bytes={len(data)}-"})
+        require(headers.get("Content-Range") == f"bytes */{len(data)}", "Unsatisfiable range response mismatch")
+
+    with live_step("Text upload, metadata, edit and private preview"):
+        original = "StoreLimitless live note\n".encode()
+        edited = "Edited live note: café, नमस्ते\n".encode()
+        note_name = f"note-{w.name[-8:]}.txt"
+        note = w.upload(note_name, original)
+        nid = note["id"]
+        require(api.download(nid) == original, "Text upload differs")
+        api.call("PUT", f"/auth/file/{nid}/content", data=edited, headers={"Content-Type": "text/plain; charset=utf-8"})
+        meta = api.call("GET", f"/auth/file/{nid}/metadata")
+        require(meta["name"] == note_name and meta["size"] == len(edited), "Edited file metadata mismatch")
+        stream = api.call("POST", f"/auth/file/{nid}/private-stream-link")["public_token"]
+        body, headers = api.call("GET", "/public/stream/" + stream, binary=True)
+        require(body == edited and headers.get("Content-Type", "").startswith("text/plain"), "Private text preview mismatch")
+        body, _ = api.call("GET", "/public/stream/" + stream, expected=206, binary=True, headers={"Range": "bytes=0-5"})
+        require(body == edited[:6], "Private preview range mismatch")
+
+    with live_step("Audio preview and Media3-style seek with actual WAV bytes"):
+        audio = io.BytesIO()
+        with wave.open(audio, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(1)
+            wav.setframerate(8000)
+            wav.writeframes(bytes(range(256)) * 4)
+        wav_data = audio.getvalue()
+        sound = w.upload("sample.wav", wav_data)
+        stream = api.call("POST", f"/auth/file/{sound['id']}/private-stream-link")["public_token"]
+        path = "/public/stream/" + stream
+        player = {"X-StoreLimitless-Player": "media3", "X-StoreLimitless-Playback-Id": uuid4().hex}
+        body, headers = api.call("HEAD", path, binary=True, headers=player)
+        etag = headers.get("ETag")
+        require(not body and etag and headers.get("Content-Length") == str(len(wav_data)) and headers.get("Content-Type", "").startswith("audio/"), "Audio preview metadata mismatch")
+        first, headers = api.call("GET", path, expected=206, binary=True, headers={**player, "Range": "bytes=0-43", "If-Range": etag})
+        require(first == wav_data[:44] and headers.get("Content-Range") == f"bytes 0-43/{len(wav_data)}", "Audio header range mismatch")
+        tail, _ = api.call("GET", path, expected=206, binary=True, headers={**player, "Range": "bytes=-16"})
+        require(tail == wav_data[-16:], "Audio seek bytes mismatch")
+        body, _ = api.call("GET", path, binary=True, headers={**player, "Range": "bytes=0-43", "If-Range": '"stale-validator"'})
+        require(body == wav_data, "Stale If-Range must return the full current file")
+
+    with live_step("Nested folders and cached tree refresh"):
+        for parent, name in ((w.path, "incoming"), (w.path, "destination"), (w.path + "/incoming", "sub")):
+            api.call("POST", "/auth/create-folder", params={"directory": parent, "name": name})
+        incoming = folder_id(w, w.path + "/incoming")
+        destination = folder_id(w, w.path + "/destination")
+        sub = folder_id(w, w.path + "/incoming/sub")
+        refreshed = api.tree(refresh=True)
+        require({incoming, destination, sub} <= {d["id"] for d in refreshed["directories"] if not d["is_deleted"]}, "Refreshed directory tree lost a folder")
+
+    with live_step("Copy and rename files; move and rename a nested directory tree"):
+        copied = api.call("POST", f"/auth/file/{nid}/copy", json={"directory": w.path + "/incoming/sub"})
+        cid = copied["file_id"]
+        require(cid != nid and api.download(cid) == edited, "Copied file differs")
+        api.call("PATCH", f"/auth/file/{cid}/rename", params={"name": "copy.txt"})
+        api.call("PATCH", f"/auth/directory/{incoming}/rename", params={"name": "renamed"})
+        api.call("PATCH", f"/auth/directory/{incoming}/move", params={"directory": w.path + "/destination"})
+        require(folder_id(w, w.path + "/destination/renamed/sub") == sub, "Nested directory identity changed")
+        api.call("PATCH", f"/auth/file/{nid}/move", params={"directory": w.path + "/destination"})
+        paths = w.files()
+        require(paths[f"destination/{note_name}"]["id"] == nid and paths["destination/renamed/sub/copy.txt"]["id"] == cid, "Moved file paths mismatch")
+        require(api.download(nid) == edited and api.download(cid) == edited, "Moved or copied data differs")
+
+    with live_step("Browse and search the real account filesystem"):
+        folders, files = api.call("GET", "/auth/directory", params={"directory": w.path + "/destination"})
+        require(any(d["id"] == incoming for d in folders) and any(f["id"] == nid for f in files), "Directory listing differs")
+        found = api.call("GET", "/auth/search", params={"query": note_name})
+        require(any(f["id"] == nid and f["directory"] == w.path + "/destination" for f in found["files"]), "Search did not find moved file")
+
+    # Public requests must really be anonymous; never send the test account token.
+    visitor = API(w.config)
+    try:
+        with live_step("Anonymous access denial and intentional public file/folder shares"):
+            visitor.call("GET", "/auth/tree", expected=401)
+            share = api.call("POST", f"/auth/file/{nid}/public-link")["share_id"]
+            folder_share = api.call("POST", f"/auth/directory/{destination}/public-link")["share_id"]
+            public_meta = visitor.call("GET", "/public/metadata/" + share)
+            require(public_meta["name"] == note_name and public_meta["size"] == len(edited), "Public file metadata mismatch")
+            require(visitor.call("GET", "/public/download/" + share, binary=True)[0] == edited, "Anonymous shared download mismatch")
+            manifest = visitor.call("GET", "/public/folder/" + folder_share)
+            require({(f["folder_path"], f["name"], f["size"]) for f in manifest["files"]} == {("", note_name, len(edited)), ("renamed/sub", "copy.txt", len(edited))}, "Public folder inventory mismatch")
+            require({d["path"] for d in manifest["folders"]} == {"renamed", "renamed/sub"}, "Public folder hierarchy mismatch")
+
+        with live_step("Private selection and public folder ZIP downloads, CRC and range resume"):
+            expected = {f"destination/{note_name}": edited, "destination/renamed/sub/copy.txt": edited}
+            zip_token = api.call("POST", "/auth/files/zip-link", json={"file_ids": [], "folder_ids": [destination]})["public_token"]
+            private_archive, _ = api.call("GET", "/public/download-zip/" + zip_token, binary=True)
+            verify_zip(private_archive, expected)
+            public_path = "/public/download-zip/folder/" + folder_share
+            public_archive, _ = visitor.call("GET", public_path, binary=True)
+            verify_zip(public_archive, expected)
+            offset = len(public_archive) - 32
+            tail, headers = visitor.call("GET", public_path, expected=206, binary=True, headers={"Range": f"bytes={offset}-"})
+            require(tail == public_archive[offset:] and headers.get("Content-Range") == f"bytes {offset}-{len(public_archive)-1}/{len(public_archive)}", "ZIP resume mismatch")
+
+        with live_step("File and folder trash, restore, permanent deletion and share visibility"):
+            api.call("DELETE", f"/auth/file/{nid}")
+            require(f"destination/{note_name}" not in w.files(), "Trashed file remains active")
+            visitor.call("GET", "/public/metadata/" + share, expected=404)
+            api.call("POST", f"/auth/trash/file/{nid}/restore")
+            require(api.download(nid) == edited, "Restored file differs")
+            api.call("DELETE", f"/auth/directory/{destination}")
+            visitor.call("GET", "/public/folder/" + folder_share, expected=404)
+            api.call("POST", f"/auth/trash/directory/{destination}/restore")
+            require(api.download(cid) == edited and api.download(nid) == edited, "Restored folder contents differ")
+            api.call("DELETE", f"/auth/file/{cid}")
+            api.call("DELETE", f"/auth/trash/file/{cid}")
+            require(not any(f["id"] == cid for f in api.tree()["files"]), "Permanently deleted file remains in tree")
+
+        with live_step("Session revocation invalidates private links but not intentional public shares"):
+            private = api.link(nid)
+            api.logout()
+            visitor.call("GET", "/public/download/" + private, expected=401)
+            visitor.call("GET", "/public/download-zip/" + zip_token, expected=401)
+            require(visitor.call("GET", "/public/download/" + share, binary=True)[0] == edited, "Public share failed after logout")
+            api.login(account)
+    finally:
+        visitor.session.close()
+
+    with live_step("Cancel a partial upload and reject additional bytes"):
+        job = w.begin_upload("cancelled.bin", 131072)
+        require(w.send_chunk(job, 0, 131072, b"a" * 65536) == 65536, "Partial upload acknowledgement mismatch")
+        cancelled = api.call("POST", f"/auth/upload-jobs/{job}/cancel")
+        require(cancelled["status"] == "cancelled" and w.wait(job) == "cancelled", "Upload did not reach cancelled state")
+        api.call("PUT", f"/public/upload/{job}/chunk", params={"offset": 65536, "total": 131072}, data=b"b" * 65536, headers={"Content-Type": "application/octet-stream"}, expected=409)
+        require("cancelled.bin" not in w.files(), "Cancelled upload became a saved file")
+
+    with live_step("Clipboard text and binary item persistence and removal"):
+        original_items = {item["id"]: item for item in api.call("GET", "/auth/clipboard")["items"]}
+        original_ids = set(original_items)
+        clipboard_ids = []
+        text = "Integration clipboard " + w.name
+        file_data = "data:application/octet-stream;base64," + base64.b64encode(b"clipboard test bytes").decode("ascii")
+        try:
+            for payload, kind, field, value in (({"content": text}, "text", "content", text), ({"file_data": file_data, "name": "live-test.bin", "mime_type": "application/octet-stream"}, "file", "file_data", file_data)):
+                item = api.call("POST", "/auth/clipboard", json=payload, expected=201)
+                clipboard_ids.append(item["id"])
+                require(item["id"] not in original_ids and item["type"] == kind and item[field] == value, "Clipboard write response mismatch")
+            items = {item["id"]: item for item in api.call("GET", "/auth/clipboard")["items"]}
+            require(original_ids <= set(items) and items[clipboard_ids[0]]["content"] == text and items[clipboard_ids[1]]["file_data"] == file_data, "Clipboard persisted content mismatch")
+        finally:
+            for item_id in clipboard_ids:
+                if item_id not in original_ids:
+                    api.call("DELETE", "/auth/clipboard/" + item_id)
+        require({item["id"]: item for item in api.call("GET", "/auth/clipboard")["items"]} == original_items, "Clipboard cleanup mismatch")
 
 
 def ftp_check(w):
@@ -439,10 +649,12 @@ def run_service(config, name):
     api = API(config)
     w = Workspace(api, config)
     try:
-        api.login(config["account"])
-        w.create()
+        with live_step(f"{name}: authenticate and create isolated workspace"):
+            api.login(config["account"])
+            w.create()
         if name in PROVIDERS:
-            w.import_fixture(name)
+            with live_step(f"{name}: import fixture, verify file inventory and SHA-256"):
+                w.import_fixture(name)
         else:
             {"discord": discord_check, "ftp": ftp_check, "database": database_check}[name](w)
     finally:
@@ -450,7 +662,8 @@ def run_service(config, name):
             if w.folder_id is not None or w.jobs:
                 if not api.token:
                     api.login(config["account"])
-                w.cleanup()
+                with live_step(f"{name}: remove test workspace and terminal jobs"):
+                    w.cleanup()
         finally:
             try:
                 api.logout()

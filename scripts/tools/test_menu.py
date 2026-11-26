@@ -14,7 +14,7 @@ CHECKS = (
     ("react-build", "React frontend build"),
     ("next-lint", "Next.js proxy lint"),
     ("next-build", "Next.js proxy build"),
-    ("discord", "Live: Discord upload/download"),
+    ("discord", "Live: Discord + application workflows"),
     ("http", "Live: HTTP file import"),
     ("http_directory", "Live: HTTP directory import"),
     ("drive", "Live: Google Drive file import"),

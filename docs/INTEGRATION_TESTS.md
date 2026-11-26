@@ -54,7 +54,7 @@ The bare command opens a test-selection menu in an interactive terminal; choose 
 
 | Live check | Real behavior exercised |
 |---|---|
-| discord | Ready endpoint, actual API upload of 10 MiB + 4 bytes, multiple stored parts, full download SHA-256, exact cross-part HTTP 206 range and Content-Range |
+| discord | Expanded 14-group live application workflow suite (see below), real Discord upload/download and media range requests, filesystem, share/ZIP, cancellation, clipboard and sessions |
 | http | Direct HTTP source import, terminal job status, expected file inventory and downloaded SHA-256 |
 | http_directory | HTTP listing import, optional file selection, exact relative file inventory and SHA-256 |
 | drive | Google Drive file import and content integrity |
@@ -106,3 +106,26 @@ The new loopback HTTP registration tests and isolated PostgreSQL/Redis cleanup t
 ## Database connection defaults validation
 
 Seven new configuration regressions passed with the existing 114 offline tests (121 total). The tests use stub connection settings and verify default resolution, explicit overrides, invalid values, device/invalid-config isolation, and propagation to the database check and cleanup. Live provider and database execution remain unverified in the coding environment.
+
+## Live application usage workflows
+
+Selecting **Live: Discord + application workflows** (the existing `discord` service ID) now exercises 14 distinct real-API workflow groups rather than only a storage round trip. Run `./run_tests.sh --select=discord` or select this row in the interactive menu. The suite generates its own binary, Unicode text and valid WAV fixtures; no external fixture URLs or additional configuration are required for this selection. The running disposable backend, Discord channel, PostgreSQL and Redis must still be configured. Account registration, guarded account cleanup and workspace cleanup remain in effect. Each group prints RUN/PASS with elapsed seconds, or a named FAIL without credentials or signed URLs.
+
+1. Discord readiness, invalid credentials rejection and account storage metadata.
+2. Real 10 MiB + 4 byte upload, new login session midway, resumed byte offsets, multipart completion and storage-usage delta.
+3. Full download SHA-256, HEAD length and range support, cross-chunk range, suffix and unsatisfiable range.
+4. Unicode text upload, actual edit endpoint, metadata and private text preview including a partial range.
+5. Generated WAV audio upload and Media3-style streaming: HEAD metadata, ETag, exact header/seek ranges and stale If-Range full-body behavior. This does not decode/play audio on a physical device.
+6. Nested folder creation and forced metadata cache refresh.
+7. File copy, rename and move; folder rename/move with descendant IDs, paths and file bytes preserved.
+8. Real directory browsing and search.
+9. Anonymous authentication rejection and intentional public file/folder shares with exact manifest and file content.
+10. Private selection ZIP and public folder ZIP downloads, exact archive inventory, extracted bytes, CRC and resumed tail range.
+11. File/folder trash and restore, public share visibility, and permanent deletion.
+12. Logout revokes private file and ZIP links while intentional public shares continue working.
+13. Partial upload cancellation, rejection of subsequent chunk requests and no saved cancelled file.
+14. Text and binary clipboard entries persist across requests; delete only created entries and verify all pre-existing entries remain unchanged.
+
+All subchecks are mandatory when the Discord service is selected; a failed assertion stops that workflow and identifies the failing group. Other provider service IDs are unchanged. Tests use the real app API, not mocked provider adapters, during live execution. Workspace and job cleanup runs in finally; if a service fails, newly created accounts are retained per existing safeguards. The fixtures can leave remote Discord attachment messages as before. Full browser DOM/UI automation, multi-file browser batch controls, native device playback and physical UI testing are still separate coverage gaps.
+
+Local validation: nine new offline tests passed, bringing the reconstructed checkout to 147 passing Python tests and 4/4 Python-only gate stages. The complete new workflow was exercised with scripted API boundary responses, not real providers; ZIP byte checks, resumed offsets, error reporting and protection of existing clipboard entries were verified. The user's previous real Discord round trip/account cleanup passed on the earlier version, but this expanded live workflow still needs to run on the configured backend.

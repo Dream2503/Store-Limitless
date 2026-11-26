@@ -441,7 +441,12 @@ class Stream:
         cached_bytes = bytearray() if cache_complete_part else None
         received = 0
         request_started, bytes_received = self._callbacks(index)
-        iterator = self.file.stream_part(
+        from core.utils.download_manager import (
+            PRIORITY_PLAYBACK_REQUEST,
+            iter_with_download_slot,
+        )
+
+        source_iterator = self.file.stream_part(
             index,
             expected_size,
             local_start,
@@ -449,14 +454,19 @@ class Stream:
             on_request_started=request_started,
             on_bytes_received=bytes_received,
         )
+        priority_iterator = iter_with_download_slot(
+            source_iterator,
+            concurrency=self.storage.MAX_PARALLEL_DOWNLOADS,
+            priority=PRIORITY_PLAYBACK_REQUEST,
+        )
         try:
-            async for part in iterator:
+            async for part in priority_iterator:
                 received += len(part)
                 if cached_bytes is not None:
                     cached_bytes.extend(part)
                 yield part
         finally:
-            await iterator.aclose()
+            await priority_iterator.aclose()
 
         if received != requested_size:
             raise OSError(
@@ -541,8 +551,6 @@ class Stream:
 
         from core.utils.download_manager import (
             PRIORITY_NEXT_CHUNK,
-            PRIORITY_PLAYBACK_REQUEST,
-            download_slot,
             ordered_parallel_downloads,
         )
 
@@ -588,23 +596,21 @@ class Stream:
 
             # Prioritize this foreground range and yield CDN body fragments
             # directly, rather than assembling a complete 10 MiB storage part.
-            async with download_slot(
-                concurrency=self.storage.MAX_PARALLEL_DOWNLOADS,
-                priority=PRIORITY_PLAYBACK_REQUEST,
-            ):
-                first_iterator = self._stream_priority_chunk(first_index, local_start, local_end)
-                try:
-                    async for part in first_iterator:
-                        if part:
-                            yielded_bytes += len(part)
-                            self._record_delivered(len(part))
-                            yield part
-                            # Start prefetch only once the first fragment has been
-                            # handed to Starlette and the consumer requests more.
-                            if prefetch_task is None and first_index < last_index:
-                                prefetch_task = create_task(prefetch_into_queue())
-                finally:
-                    await first_iterator.aclose()
+            # _stream_priority_chunk releases the priority slot after each awaited
+            # CDN read and before yielding, so slow HTTP client writes cannot hold it.
+            first_iterator = self._stream_priority_chunk(first_index, local_start, local_end)
+            try:
+                async for part in first_iterator:
+                    if part:
+                        yielded_bytes += len(part)
+                        self._record_delivered(len(part))
+                        yield part
+                        # Start prefetch only once the first fragment has been
+                        # handed to Starlette and the consumer requests more.
+                        if prefetch_task is None and first_index < last_index:
+                            prefetch_task = create_task(prefetch_into_queue())
+            finally:
+                await first_iterator.aclose()
 
             if prefetch_task is not None:
                 expected_index = first_index + 1

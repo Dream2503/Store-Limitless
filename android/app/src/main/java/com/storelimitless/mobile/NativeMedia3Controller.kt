@@ -414,7 +414,7 @@ internal class NativeMedia3Controller(
         androidRequests: Int,
     ) {
         val metricsUrl = runCatching {
-            Uri.parse(streamUrl).buildUpon().appendPath("metrics").clearQuery().build().toString()
+            Uri.parse(streamUrl).buildUpon().appendPath("metrics").build().toString()
         }.getOrNull() ?: return
 
         Thread({

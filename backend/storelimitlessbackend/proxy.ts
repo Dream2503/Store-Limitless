@@ -26,7 +26,7 @@ function applyCorsHeaders(response: NextResponse, request: NextRequest): NextRes
         response.headers.set(
             "Access-Control-Allow-Headers",
             request.headers.get("access-control-request-headers")
-            || "Authorization, Content-Type, Range, Accept, Origin, X-Requested-With, X-Directory, X-File-Name, X-File-Size, X-Upload-Batch-Id",
+            || "Authorization, Content-Type, Range, Accept, Origin, X-Requested-With, X-Directory, X-File-Name, X-File-Size, X-Upload-Batch-Id, X-StoreLimitless-Player, X-StoreLimitless-Playback-Id",
         );
         response.headers.set(
             "Access-Control-Expose-Headers",

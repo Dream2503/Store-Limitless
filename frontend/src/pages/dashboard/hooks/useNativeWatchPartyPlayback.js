@@ -65,13 +65,19 @@ export default function useNativeWatchPartyPlayback(stateRef, bridge, party, act
             if (!party.state) return;
             const video = nativeTimeline(state, bridge);
             const age = Math.max(0, (performance.now() - party.receivedAt) / 1000);
-            if (synchronizeGuest(video, party.state, age, party.connected, memory.guest, performance.now())) video.play();
+            if (synchronizeGuest(video, party.state, age, party.connected, memory.guest, performance.now())) {
+                const now = performance.now();
+                if (now - memory.lastPlayCommand >= 1000) {
+                    memory.lastPlayCommand = now;
+                    video.play();
+                }
+            }
         }
     });
 
     useEffect(() => {
         if (!roomId || !active || !bridge) return;
-        history.current = {initialized:false, serial:null, seekId:null, guest:createGuestSyncState(), signature:null, lastPublish:-Infinity};
+        history.current = {initialized:false, serial:null, seekId:null, guest:createGuestSyncState(), signature:null, lastPublish:-Infinity, lastPlayCommand:-Infinity};
         const timer = window.setInterval(tick, owner ? 250 : 500);
         return () => {
             window.clearInterval(timer);

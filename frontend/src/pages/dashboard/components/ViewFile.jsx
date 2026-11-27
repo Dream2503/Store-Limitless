@@ -131,6 +131,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const wrapRef = useRef(null);
     const videoRef = useRef(null);
     const partyViewer = Boolean(party && !party.owner);
+    const inWatchParty = Boolean(party);
     const progressRef = useRef(null);
     const controlsTimerRef = useRef(null);
     const feedbackTimerRef = useRef(null);
@@ -318,7 +319,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                         setPlaying(false);
                         setPlaybackError("The MKV stream could not recover after repeated network retries. Check the connection and retry playback from the current position.");
                     },
-                    {guest: partyViewer},
+                    {guest: partyViewer, party: inWatchParty},
                 );
 
                 if (cancelled) {
@@ -398,7 +399,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 console.warn("Could not release the browser MKV player:", error);
             });
         };
-    }, [active, clearBufferWatchdog, isAndroidWebView, partyViewer, streamUrl, useBrowserShaka]);
+    }, [active, clearBufferWatchdog, inWatchParty, isAndroidWebView, partyViewer, streamUrl, useBrowserShaka]);
 
     // When Shaka rejects a Matroska codec (4032), let the browser's native
     // demuxer try the original range-stream URL instead of leaving the video
@@ -1131,7 +1132,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     // Only the host selects media tracks. Guests apply the host's selection
     // when its stable source/engine identity becomes available locally.
     const sharedTrackAttempts = useRef({});
-    const sharedTracks = partyViewer ? party.state?.tracks : null;
+    const sharedTracksSignature = partyViewer ? JSON.stringify(party.state?.tracks ?? null) : "null";
+    const sharedTracks = useMemo(() => JSON.parse(sharedTracksSignature), [sharedTracksSignature]);
     const unavailablePartyTracks = sharedTracks ? ["audio","video","text"].filter(kind =>
         sharedTracks[kind] && playerTrackGroups[kind].length > 0 && !matchPartyTrack(playerTrackGroups[kind], sharedTracks[kind])) : [];
     useEffect(() => {
@@ -1151,7 +1153,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             const key = JSON.stringify([streamUrl, wanted, match?.id]);
             const previous = sharedTrackAttempts.current[kind];
             const now = performance.now();
-            if (previous?.key === key && now - previous.time < 8000) continue;
+            if (previous?.key === key && now - previous.time < 30000) continue;
             sharedTrackAttempts.current[kind] = {key, time: now};
             if (needsOff) turnCaptionsOff();
             else selectPlayerTrack(kind, match);
@@ -1845,7 +1847,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 className="ytp-video"
                 crossOrigin="anonymous"
                 src={isNativeMedia3 || useBrowserShaka ? undefined : activeSource}
-                preload={partyViewer ? "auto" : "metadata"}
+                preload={inWatchParty ? "auto" : "metadata"}
                 playsInline
                 controls={false}
                 disablePictureInPicture={partyViewer}

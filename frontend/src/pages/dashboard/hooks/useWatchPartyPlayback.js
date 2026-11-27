@@ -12,6 +12,8 @@ export default function useWatchPartyPlayback(videoRef, party, active, tracks) {
     const initialized = useRef(false);
     const seekId = useRef(null);
     const history = useRef(null);
+    const hostStall = useRef(null);
+    const lastPublished = useRef(null);
 
     const publish = useEffectEvent(() => {
         const video = videoRef.current;
@@ -25,14 +27,26 @@ export default function useWatchPartyPlayback(videoRef, party, active, tracks) {
                 video.currentTime = Math.min(video.duration, initial);
             }
         }
-        party.publish({
+        const now = performance.now();
+        const stalled = !video.paused && !video.ended && video.readyState < 3;
+        if (stalled) hostStall.current ??= now;
+        else hostStall.current = null;
+        // Suppress very short readiness transitions; a deliberate pause or
+        // completed seek must still be transmitted immediately.
+        if (stalled && now - hostStall.current < 600 &&
+            lastPublished.current?.seek_id === seekId.current) return;
+        const state = {
             position: Math.max(0, video.currentTime || 0),
-            playing: !video.paused && !video.ended && video.readyState >= 3,
-            buffering: !video.paused && !video.ended && video.readyState < 3,
+            playing: !video.paused && !video.ended && !stalled,
+            buffering: stalled,
             seek_id: seekId.current,
             tracks,
             rate: Math.max(0.25, Math.min(2, video.playbackRate || 1)),
-        });
+        };
+        const signature = JSON.stringify([state.playing, state.buffering, state.seek_id, state.rate, state.tracks]);
+        if (lastPublished.current?.signature === signature && now - lastPublished.current.at < 1200) return;
+        lastPublished.current = {...state, signature, at: now};
+        party.publish(state);
     });
 
     const follow = useEffectEvent(() => {
@@ -59,6 +73,8 @@ export default function useWatchPartyPlayback(videoRef, party, active, tracks) {
         initialized.current = false;
         seekId.current = null;
         history.current = createGuestSyncState();
+        hostStall.current = null;
+        lastPublished.current = null;
         const update = event => {
             if (owner) {
                 if (event?.type === "seeked") seekId.current = partyId();

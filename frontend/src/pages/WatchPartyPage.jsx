@@ -103,7 +103,7 @@ export default function WatchPartyPage() {
                     if (data.status === "declined") connection.close();
                 } else if (event.type === "playback") {
                     setReceivedAt(received);
-                    setRoom(previous => previous?.state && event.state.revision >= previous.state.revision
+                    setRoom(previous => previous?.status !== "owner" && previous?.state && event.state.revision >= previous.state.revision
                         ? {...previous, state: event.state} : previous);
                 }
             },

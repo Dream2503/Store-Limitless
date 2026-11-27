@@ -211,10 +211,10 @@ internal class NativeMedia3Controller(
 
                 val loadControl = DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
-                        5_000,
-                        30_000,
-                        500,
-                        2_000,
+                        if (startPaused) 15_000 else 5_000,
+                        if (startPaused) 45_000 else 30_000,
+                        if (startPaused) 5_000 else 500,
+                        if (startPaused) 8_000 else 2_000,
                     )
                     .setPrioritizeTimeOverSizeThresholdsForStreaming(true)
                     .build()

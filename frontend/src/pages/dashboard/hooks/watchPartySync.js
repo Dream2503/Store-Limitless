@@ -1,10 +1,14 @@
 /** Keep guest drift corrections from repeatedly flushing the media buffer. */
 export const GUEST_DELAY_SECONDS = 2;
-const START_BUFFER_SECONDS = 3;
+const START_BUFFER_SECONDS = 8;
+const MIN_CORRECTION_BUFFER_SECONDS = 5;
+const HOST_STALL_GRACE_MS = 3000;
+const SEEK_RETRY_MS = 2000;
 const CORRECTION_COOLDOWN_MS = 15000;
 
 export function createGuestSyncState() {
-    return {initialized:false, seekId:null, lastCorrection:-Infinity, pausedTarget:null};
+    return {initialized:false, seekId:null, lastCorrection:-Infinity, pausedTarget:null,
+        stallSince:null, pendingSeekUntil:0};
 }
 
 function bufferedAhead(video, position) {
@@ -25,64 +29,81 @@ function setRate(video, rate) {
 
 /** Returns true when a paused guest has sufficient data to attempt play(). */
 export function synchronizeGuest(video, state, age, connected, history, now) {
-    if (!state) return false;
-    const rate = state.rate;
+    if (!state || !history) return false;
+    const rate = Number.isFinite(state.rate) ? state.rate : 1;
     if (age > 12 || (!connected && age > 6)) {
         if (!video.paused) video.pause();
         setRate(video, rate);
         return false;
     }
-    if (!state.playing && !video.paused) video.pause();
-    if (video.readyState < 1 || video.seeking) return false;
-    const duration = Number.isFinite(video.duration) ? video.duration : Infinity;
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
     const hostPosition = Math.min(duration, Math.max(0, state.position + (state.playing ? age * rate : 0)));
     const target = Math.max(0, hostPosition - (state.playing ? GUEST_DELAY_SECONDS : 0));
     const seekId = state.seek_id ?? null;
+    const explicitSeek = !history.initialized || seekId !== history.seekId;
+    if (video.readyState < 1 || video.seeking) return false;
     const seek = () => {
+        if (now < history.pendingSeekUntil) return false;
         try {
             video.currentTime = target;
             history.lastCorrection = now;
+            history.pendingSeekUntil = now + SEEK_RETRY_MS;
             return true;
         } catch { return false; }
     };
-    // A new host seek is distinct from ordinary periodic timeline updates.
-    // Initial alignment and explicit seeks may fetch an unbuffered range.
-    if (!history.initialized || seekId !== history.seekId) {
-        if (Math.abs(video.currentTime - target) > 0.25 && !seek()) return false;
+    // Explicit host seeks are the only normal reason to request unbuffered
+    // media. Initial alignment is also allowed; never seek on a host stall.
+    if (explicitSeek) {
+        if (Math.abs(video.currentTime - target) > 0.5 && !seek()) return false;
         history.initialized = true;
         history.seekId = seekId;
-        history.pausedTarget = state.playing ? null : target;
+        history.pausedTarget = state.playing || state.buffering ? null : target;
+        history.stallSince = null;
+        setRate(video, rate);
+        if (!state.playing && !state.buffering && !video.paused) video.pause();
+        return false;
+    }
+    if (state.buffering) {
+        // Brief host stalls must not repeatedly stop a healthy guest. Once a
+        // stall persists, pause without seeking or throwing away buffered data.
+        history.stallSince ??= now;
+        if (now - history.stallSince >= HOST_STALL_GRACE_MS && !video.paused) video.pause();
         setRate(video, rate);
         return false;
     }
+    history.stallSince = null;
     if (!state.playing) {
+        if (!video.paused) video.pause();
         setRate(video, rate);
-        // A stalled host is not a deliberate pause or seek. Preserve the guest buffer.
-        if (state.buffering) return false;
-        // Align once to a genuinely paused host, not on every heartbeat.
-        if (history.pausedTarget === null || Math.abs(history.pausedTarget - target) > 0.5) {
-            if (Math.abs(video.currentTime - target) <= 0.25 || seek()) history.pausedTarget = target;
+        // Deliberate pause: align at most once and only within existing media.
+        if (history.pausedTarget === null) {
+            if (Math.abs(video.currentTime - target) <= 0.5 ||
+                (bufferedAhead(video, target) > 0 && seek())) history.pausedTarget = target;
         }
         return false;
     }
     history.pausedTarget = null;
     const ahead = bufferedAhead(video, video.currentTime);
     const remaining = Math.max(0, duration - video.currentTime);
-    const enoughData = video.readyState >= 3 && (ahead >= Math.min(START_BUFFER_SECONDS, remaining)
-        || (!video.buffered?.length && video.readyState === 4));
-    if (!enoughData) {
+    const unknownBuffer = !video.buffered?.length && video.readyState === 4;
+    // A larger resume reserve prevents play/pause/rebuffer oscillations.
+    // Let the media engine handle active playback; do not pause to build buffer.
+    const enoughData = video.readyState >= 3 && (ahead >= Math.min(START_BUFFER_SECONDS, remaining) || unknownBuffer);
+    if (video.paused && !enoughData) {
         setRate(video, rate);
         return false;
     }
+    if (now < history.pendingSeekUntil || video.readyState < 3) return false;
     const drift = target - video.currentTime;
-    // Only seek during ordinary drift if BOTH the destination and a useful
-    // run of following media are already buffered. Never chase a moving host
-    // into unbuffered ranges after a guest stalls.
     if (Math.abs(drift) > 5 && now - history.lastCorrection >= CORRECTION_COOLDOWN_MS
-        && bufferedAhead(video, target) >= Math.min(START_BUFFER_SECONDS, duration - target)) {
+        && bufferedAhead(video, target) >= Math.min(MIN_CORRECTION_BUFFER_SECONDS, duration - target)
+        && ahead >= Math.min(MIN_CORRECTION_BUFFER_SECONDS, remaining)) {
         if (seek()) { setRate(video, rate); return false; }
     }
-    const adjustment = Math.abs(drift) < 0.4 ? 0 : Math.max(-0.05, Math.min(0.05, drift * 0.02));
+    // Leave low-buffer clients at normal speed; accelerating them makes the
+    // starvation worse. Keep the correction small and use a wider deadband.
+    const adjustment = Math.abs(drift) < 0.75 || ahead < MIN_CORRECTION_BUFFER_SECONDS
+        ? 0 : Math.max(-0.03, Math.min(0.03, drift * 0.01));
     setRate(video, rate * (1 + adjustment));
     return video.paused && !video.ended && video.currentTime < duration;
 }

@@ -58,6 +58,7 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
     # Android intentionally uses the platform WebView, not Playwright's
     # Windows/Linux/macOS Chromium binaries.
     os.environ["STORELIMITLESS_ANDROID_RUNTIME"] = "1"
+    os.environ["STORELIMITLESS_PLATFORM"] = "android"
     config = json.loads(config_json)
     database_url = str(config.get("DATABASE_URL", "")).strip()
     secret_key = str(config.get("SECRET_KEY", "")).strip()
@@ -202,7 +203,7 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
             frontend_task: asyncio.Task[None] | None = None
 
             try:
-                await Redis.initialize()
+                await Redis.initialize(android=True)
                 await asyncio.to_thread(_verify_database)
                 await Storage.initialize_cache()
 

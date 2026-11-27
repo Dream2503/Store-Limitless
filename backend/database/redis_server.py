@@ -9,6 +9,7 @@ from time import monotonic, time
 from json import dumps, loads
 from pathlib import Path
 from os import environ
+from sys import platform
 from secrets import token_urlsafe
 from typing import Any, Literal, cast, TYPE_CHECKING
 
@@ -111,7 +112,7 @@ class Redis:
     FILE_LINK_TTL_SECONDS = 3600
 
     @classmethod
-    async def initialize(cls) -> None:
+    async def initialize(cls, *, android: bool = False) -> None:
         """Create the asynchronous Redis client and verify connectivity with PING. Existing Redis data is intentionally preserved."""
 
         from core.storage import Database
@@ -120,7 +121,15 @@ class Redis:
         # Previous epoch keys expire naturally; never flush shared Redis state.
         cls.auth_epoch = token_urlsafe(16)
 
-        if environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android":
+        # Embedded startup explicitly selects the local adapter; also recognize
+        # Chaquopy/Android when called by another entry point. Never require the
+        # redis-py package or a running Redis server on the phone.
+        if (
+            android
+            or platform == "android"
+            or environ.get("STORELIMITLESS_ANDROID_RUNTIME", "").strip() == "1"
+            or environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android"
+        ):
             from backend.database.sqlite_redis import SQLiteRedisClient
             from core.config import TRANSFER_PATH
 

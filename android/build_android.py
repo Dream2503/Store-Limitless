@@ -244,7 +244,7 @@ def android_source_fingerprint() -> str:
         ROOT / "android" / "gradle",
         ROOT / "android" / "build_android.py",
         ROOT / "scripts" / "internal" / "build-android.sh",
-        ROOT / "requirements-mobile.txt",
+        ANDROID_DIR / "requirements-mobile.txt",
         ROOT / "frontend" / "src",
         ROOT / "frontend" / "public",
         ROOT / "frontend" / "package.json",
@@ -266,7 +266,7 @@ def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:
         ROOT / "android" / "app" / "build.gradle.kts",
         ROOT / "android" / "build.gradle.kts",
         ROOT / "android" / "settings.gradle.kts",
-        ROOT / "requirements-mobile.txt",
+        ANDROID_DIR / "requirements-mobile.txt",
     ])
     frontend_fingerprint = fingerprint_sources([
         ROOT / "frontend" / "src",
@@ -406,14 +406,20 @@ def main() -> int:
     frontend_workspace = prepare_android_frontend_workspace()
     print(f"==> Android frontend workspace: {frontend_workspace}")
     gradle_tasks = ["assembleRelease"]
-    print("==> Performing an incremental Gradle build; existing outputs and caches are retained")
+    # Force regeneration when diagnosing a stale packaged Python module without
+    # deleting the user's build outputs, SDK downloads or app data.
+    force_rebuild = os.environ.get("STORELIMITLESS_ANDROID_REBUILD", "").strip() == "1"
+    if force_rebuild:
+        print("==> Rebuilding Android tasks without reusing Gradle build-cache entries")
+    else:
+        print("==> Performing an incremental Gradle build; existing outputs and caches are retained")
 
     subprocess.run(
         [
             gradle,
             "--stacktrace",
             "--parallel",
-            "--build-cache",
+            *(["--rerun-tasks", "--no-build-cache"] if force_rebuild else ["--build-cache"]),
             f"-PstorelimitlessVersionCode={version_code}",
             f"-PstorelimitlessVersionName={version_name}",
             *gradle_tasks,

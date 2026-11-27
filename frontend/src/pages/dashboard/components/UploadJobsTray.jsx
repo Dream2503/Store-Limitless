@@ -1641,8 +1641,8 @@ export default function UploadJobsTray({
             @media (prefers-reduced-motion: reduce) { .upload-tray-scrollbar::-webkit-scrollbar-thumb { transition: none; } }
         `}</style>
 
-        {trayMaximized && !fullscreen && <div className="fixed inset-0 z-[250] bg-black/60 backdrop-blur-sm" aria-hidden="true" style={{visibility: "visible", pointerEvents: "auto"}}/>}
-        <aside ref={trayRef} aria-label="Upload tray"
+        {trayMaximized && !fullscreen && <div data-no-pull-refresh="true" className="fixed inset-0 z-[250] bg-black/60 backdrop-blur-sm" aria-hidden="true" style={{visibility: "visible", pointerEvents: "auto"}}/>}
+        <aside ref={trayRef} aria-label="Upload tray" data-no-pull-refresh="true"
                style={{visibility: "visible", pointerEvents: "auto", ...trayPositionStyle}}
                className={`min-w-0 overflow-hidden bg-[#111713] ${fullscreen
                    ? "flex h-[100dvh] w-full flex-col"

@@ -89,7 +89,7 @@
 }
 
 /* Let the main dashboard scroller chain a top-edge pull to the browser viewport.
-   This restores native mobile pull-to-refresh from the workspace background.
+   This allows the custom mobile pull-to-refresh from the workspace background.
    Away from scrollTop 0, the gesture remains normal content scrolling. */
 .dashboard-main-scroll {
     overscroll-behavior-y: auto;
@@ -1564,3 +1564,72 @@ html[data-theme="light"] .clipboard-page {
     }
 }
 
+
+
+/* A small non-interactive indicator above page content, shared by mobile web
+   and the Android WebView. Colors follow the existing theme variables. */
+.sl-pull-refresh {
+    position: fixed;
+    top: max(8px, env(safe-area-inset-top, 0px));
+    left: 50%;
+    z-index: 2147483000;
+    width: min(180px, calc(100vw - 32px));
+    padding: 9px 13px;
+    border: 1px solid var(--sl-border);
+    border-radius: 12px;
+    background: var(--sl-surface);
+    color: var(--sl-text-muted);
+    box-shadow: 0 4px 18px #0003;
+    pointer-events: none;
+    text-align: center;
+    font: 500 11px/1.3 Inter, system-ui, sans-serif;
+    opacity: 0;
+    transform: translate(-50%, -110%);
+    transition: transform 160ms ease, opacity 160ms ease;
+    contain: layout paint;
+}
+.sl-pull-refresh[data-state="pulling"],
+.sl-pull-refresh[data-state="armed"],
+.sl-pull-refresh[data-state="loading"] {
+    opacity: 1;
+    transform: translate(-50%, var(--sl-pull-offset, 0px));
+}
+.sl-pull-refresh[data-state="pulling"],
+.sl-pull-refresh[data-state="armed"] {
+    transition: opacity 80ms linear;
+}
+.sl-pull-refresh-track {
+    display: block;
+    margin-bottom: 6px;
+    height: 3px;
+    background: var(--sl-surface-muted);
+    border-radius: 99px;
+    overflow: hidden;
+}
+.sl-pull-refresh-fill {
+    display: block;
+    height: 100%;
+    width: 100%;
+    background: var(--sl-accent);
+    border-radius: inherit;
+    transform: scaleX(var(--sl-pull-progress, 0));
+    transform-origin: left center;
+}
+.sl-pull-refresh[data-state="armed"] { color: var(--sl-accent); }
+.sl-pull-refresh[data-state="loading"] .sl-pull-refresh-fill {
+    width: 40%;
+    transform: translateX(-100%);
+    animation: sl-refresh-loading 900ms ease-in-out infinite;
+}
+@keyframes sl-refresh-loading {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(350%); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .sl-pull-refresh { transition: none; }
+    .sl-pull-refresh[data-state="loading"] .sl-pull-refresh-fill {
+        animation: none;
+        width: 100%;
+        transform: none;
+    }
+}

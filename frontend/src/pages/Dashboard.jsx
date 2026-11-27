@@ -2512,7 +2512,7 @@ export default function DashboardPage({active = true} = {}) {
             || selectedItems.size || touchSelectionModeRef.current) return;
         const target = event.target;
         if (!(target instanceof Element)
-            || target.closest("input, textarea, select, [contenteditable], [role='dialog'], input[type='range']")) return;
+            || target.closest("input, textarea, select, [contenteditable], [role='dialog'], [data-no-pull-refresh], input[type='range']")) return;
         // When closed, don't start gestures on interactive file action controls.
         // The drawer itself can be dismissed over its buttons without tapping them.
         if (!sidebarOpen && target.closest("button, a, [data-selection-ignore]")) return;

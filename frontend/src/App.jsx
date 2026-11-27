@@ -11,120 +11,9 @@ import UploadTrayPage from "./pages/dashboard/components/UploadTrayPage.jsx";
 import ClipboardPage from "./pages/dashboard/components/ClipboardPage.jsx";
 import {AUTH_SESSION_END_EVENT, AUTH_SESSION_START_EVENT, getToken} from "./pages/dashboard/utils.js";
 import {ThemeProvider} from "./ThemeContext.jsx";
+import {installTopEdgeRefresh, finishReloadIndicator} from "./pullToRefresh.js";
 import {syncClipboardCache} from "./pages/dashboard/clipboardCache.js";
 
-
-/**
- * Reload the current page after a deliberate downward touch pull at the top
- * of the entire scroll chain, including nested scroll areas.
- */
-function installTopEdgeRefresh() {
-    // Pull-to-refresh is a phone gesture, not a desktop trackpad/mouse interaction.
-    // Keep the listener entirely off desktop and coarse-pointer devices with a
-    // viewport wider than a typical phone.
-    const mobilePhoneQuery = window.matchMedia("(max-width: 767px) and (pointer: coarse)");
-    let listenersInstalled = false;
-    let touchStartY = 0;
-    let touchStartX = 0;
-    let touchDistance = 0;
-    let touchEligible = false;
-    let touchTriggered = false;
-
-    const isAtTopOfScrollChain = (target) => {
-        let element = target instanceof Element ? target : null;
-
-        while (element) {
-            const style = window.getComputedStyle(element);
-            const canScrollY = /(auto|scroll|overlay)/.test(style.overflowY)
-                && element.scrollHeight > element.clientHeight + 1;
-
-            if (canScrollY && element.scrollTop > 1) return false;
-            element = element.parentElement;
-        }
-
-        return window.scrollY <= 1
-            && document.documentElement.scrollTop <= 1
-            && document.body.scrollTop <= 1;
-    };
-
-    const refresh = () => {
-        window.location.reload();
-    };
-
-    const handleTouchStart = (event) => {
-        if (event.touches.length !== 1 || (event.target instanceof Element && event.target.closest(".ytp-player, [role=dialog]"))) {
-            touchEligible = false;
-            return;
-        }
-
-        touchStartY = event.touches[0].clientY;
-        touchStartX = event.touches[0].clientX;
-        touchDistance = 0;
-        touchTriggered = false;
-        touchEligible = isAtTopOfScrollChain(event.target);
-    };
-
-    const handleTouchMove = (event) => {
-        if (!touchEligible || event.touches.length !== 1 || touchTriggered) return;
-
-        touchDistance = event.touches[0].clientY - touchStartY;
-
-        const horizontal = Math.abs(event.touches[0].clientX - touchStartX);
-        if (touchDistance < 0 || horizontal > 20 && horizontal > Math.abs(touchDistance) || !isAtTopOfScrollChain(event.target)) {
-            touchEligible = false;
-            return;
-        }
-
-        if (touchDistance >= 110 && touchDistance > horizontal * 1.6) touchTriggered = true;
-    };
-
-    const handleTouchEnd = () => {
-        if (touchEligible && touchTriggered) refresh();
-        touchEligible = false;
-        touchTriggered = false;
-        touchDistance = 0;
-    };
-
-    const cancelTouchRefresh = () => {
-        touchEligible = false;
-        touchTriggered = false;
-        touchDistance = 0;
-    };
-
-    const addTouchListeners = () => {
-        if (listenersInstalled) return;
-        listenersInstalled = true;
-        window.addEventListener("touchstart", handleTouchStart, {passive: true});
-        window.addEventListener("touchmove", handleTouchMove, {passive: true});
-        window.addEventListener("touchend", handleTouchEnd, {passive: true});
-        window.addEventListener("touchcancel", cancelTouchRefresh, {passive: true});
-    };
-
-    const removeTouchListeners = () => {
-        if (!listenersInstalled) return;
-        listenersInstalled = false;
-        window.removeEventListener("touchstart", handleTouchStart);
-        window.removeEventListener("touchmove", handleTouchMove);
-        window.removeEventListener("touchend", handleTouchEnd);
-        window.removeEventListener("touchcancel", cancelTouchRefresh);
-        touchEligible = false;
-        touchTriggered = false;
-        touchDistance = 0;
-    };
-
-    const syncDeviceListeners = () => {
-        if (mobilePhoneQuery.matches) addTouchListeners();
-        else removeTouchListeners();
-    };
-
-    syncDeviceListeners();
-    mobilePhoneQuery.addEventListener("change", syncDeviceListeners);
-
-    return () => {
-        mobilePhoneQuery.removeEventListener("change", syncDeviceListeners);
-        removeTouchListeners();
-    };
-}
 
 /**
  * Convert a stored folder path into the dashboard route format.
@@ -248,7 +137,10 @@ function PersistentRoutePages() {
 }
 
 function App() {
-    useEffect(() => installTopEdgeRefresh(), []);
+    useEffect(() => {
+        finishReloadIndicator();
+        return installTopEdgeRefresh();
+    }, []);
 
     return (<ThemeProvider>
         <BrowserRouter>

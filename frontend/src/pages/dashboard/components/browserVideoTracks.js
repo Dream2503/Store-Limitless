@@ -514,7 +514,7 @@ export function selectNativeVideoTrack(video, kind, selectedId = null) {
     return false;
 }
 
-export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChanged, onPlaybackError, {guest = false, party = false} = {}) {
+export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChanged, onPlaybackError) {
     if (!video) throw new Error("The video element is not ready.");
 
     const shaka = await loadShaka();
@@ -594,9 +594,9 @@ export async function attachBrowserMatroskaPlayer(video, streamUrl, onTracksChan
             manifest: {retryParameters},
             streaming: {
                 retryParameters,
-                bufferingGoal: party ? 45 : guest ? 30 : 20,
-                rebufferingGoal: party ? 8 : guest ? 3 : 4,
-                bufferBehind: party ? 45 : 30,
+                bufferingGoal: 20,
+                rebufferingGoal: 4,
+                bufferBehind: 30,
                 stallEnabled: true,
                 stallThreshold: 3,
                 stallSkip: 0,

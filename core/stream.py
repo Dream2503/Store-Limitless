@@ -22,53 +22,6 @@ _PLAYBACK_SESSION_TTL_SECONDS = 30 * 60
 _MAX_PLAYBACK_SESSIONS = 256
 _PLAYBACK_SESSIONS: OrderedDict[tuple[int, str], dict[str, Any]] = OrderedDict()
 
-# Shared by watch streams in this worker. Memory is bounded independently of
-# the existing on-disk cache. In-flight reads are retained only while requested.
-_WATCH_CACHE_LIMIT = 64 * 1024 * 1024
-_WATCH_MAX_FLIGHTS = 64
-_WATCH_CACHE: OrderedDict[tuple, bytes] = OrderedDict()
-_WATCH_CACHE_BYTES = 0
-_WATCH_FLIGHTS: dict[tuple, tuple[Task, int]] = {}
-
-
-async def _watch_shared_read(key, operation):
-    global _WATCH_CACHE_BYTES
-    cached = _WATCH_CACHE.get(key)
-    if cached is not None:
-        _WATCH_CACHE.move_to_end(key)
-        return cached
-    entry = _WATCH_FLIGHTS.get(key)
-    if entry is None:
-        if len(_WATCH_FLIGHTS) >= _WATCH_MAX_FLIGHTS:
-            # Backpressure instead of creating unbounded tasks on a busy server.
-            raise OSError("Watch party media read queue is full")
-        task = create_task(operation())
-        count = 0
-    else:
-        task, count = entry
-    _WATCH_FLIGHTS[key] = (task, count + 1)
-    try:
-        data = await asyncio.shield(task)
-        if key not in _WATCH_CACHE:
-            _WATCH_CACHE[key] = data
-            _WATCH_CACHE_BYTES += len(data)
-            while _WATCH_CACHE_BYTES > _WATCH_CACHE_LIMIT:
-                _, evicted = _WATCH_CACHE.popitem(last=False)
-                _WATCH_CACHE_BYTES -= len(evicted)
-        return data
-    finally:
-        current = _WATCH_FLIGHTS.get(key)
-        if current is not None and current[0] is task:
-            if current[1] > 1:
-                _WATCH_FLIGHTS[key] = (task, current[1] - 1)
-            else:
-                _WATCH_FLIGHTS.pop(key, None)
-                if not task.done():
-                    task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-
-
-
 def _add_unique_interval(
     intervals: list[tuple[int, int]],
     start: int,
@@ -187,13 +140,12 @@ class Stream:
         *,
         is_media3: bool = False,
         playback_id: str | None = None,
-        is_watch_party: bool = False,
     ) -> Stream:
         """Build a range stream using persisted file metadata only."""
 
         if not file.links:
             raise OSError("File has no stored data parts")
-        return cls(file, range_header, is_media3=is_media3, playback_id=playback_id, is_watch_party=is_watch_party)
+        return cls(file, range_header, is_media3=is_media3, playback_id=playback_id)
 
     def __init__(
         self,
@@ -202,14 +154,12 @@ class Stream:
         *,
         is_media3: bool = False,
         playback_id: str | None = None,
-        is_watch_party: bool = False,
     ) -> None:
         self.file = file
         from core.utils.discord_ import Discord
         self.storage = Discord
         self.chunk_size = int(self.storage.MAX_SIZE)
         self.is_media3 = bool(is_media3)
-        self.is_watch_party = bool(is_watch_party)
         self.playback_id = _normalize_playback_id(playback_id) if self.is_media3 else None
         self.started_at = perf_counter()
         self.first_index = 0
@@ -588,101 +538,8 @@ class Stream:
             )
             raise
 
-    async def _watch_read(self, index: int, start: int, end: int) -> bytes:
-        """Coalesce concurrent reads and avoid full attachment reads for small ranges."""
-        from core.utils.download_manager import PRIORITY_PLAYBACK_REQUEST, download_with_slot
-
-        chunk = self.chunks[index]
-        size = chunk.end - chunk.start + 1
-        # Full chunks share a cache entry across host and guests. First and
-        # partial ranges use aligned 2 MiB windows, avoiding a 10 MiB startup fetch.
-        key = (self.file.username, str(self.file.id), chunk.message_reference, index, start, end)
-
-        async def load():
-            async def fetch():
-                return await self._load_chunk(index, start, end)
-            data = await download_with_slot(fetch, concurrency=self.storage.MAX_PARALLEL_DOWNLOADS,
-                                            priority=PRIORITY_PLAYBACK_REQUEST)
-            if len(data) != end - start + 1:
-                raise OSError("Incomplete watch party media range")
-            return data
-
-        # Prefer a previously cached complete part, including when a later
-        # Shaka request only needs a small subrange.
-        full_key = (self.file.username, str(self.file.id), chunk.message_reference, index, 0, size - 1)
-        full = _WATCH_CACHE.get(full_key)
-        if full is not None:
-            _WATCH_CACHE.move_to_end(full_key)
-            return full[start:end + 1]
-        return await _watch_shared_read(key, load)
-
-    async def _stream_watch_range(self) -> AsyncGenerator[bytes]:
-        """One-window lookahead, exact HTTP output, shared host/guest media reads."""
-        requested = self.byte_range
-        first = bisect_right(self._chunk_starts, requested.start) - 1
-        last = bisect_right(self._chunk_starts, requested.end) - 1
-        window = 2 * 1024 * 1024
-
-        def ranges():
-            for index in range(first, last + 1):
-                chunk = self.chunks[index]
-                start = max(0, requested.start - chunk.start)
-                end = min(requested.end, chunk.end) - chunk.start
-                size = chunk.end - chunk.start + 1
-                # Use aligned small reads for narrow or unaligned segments.
-                # Whole chunks remain reusable through the ordinary disk cache.
-                if index != first and start == 0 and end == size - 1:
-                    yield index, 0, end, 0, end
-                else:
-                    pos = start
-                    while pos <= end:
-                        low = pos // window * window
-                        high = min(size - 1, low + window - 1)
-                        yield index, low, high, pos - low, min(end, high) - low
-                        pos = high + 1
-
-        iterator = iter(ranges())
-        pending = []
-        def schedule():
-            item = next(iterator, None)
-            if item is not None:
-                index, start, end, low, high = item
-                pending.append((create_task(self._watch_read(index, start, end)), low, high))
-
-        expected = requested.end - requested.start + 1
-        sent = 0
-        try:
-            schedule()
-            while pending:
-                task, low, high = pending[0]
-                # Do not allow speculative reads to run ahead of the first request.
-                data = await task
-                pending.pop(0)
-                schedule()
-                for offset in range(low, high + 1, 256 * 1024):
-                    part = data[offset:min(high + 1, offset + 256 * 1024)]
-                    sent += len(part)
-                    self._record_delivered(len(part))
-                    yield part
-            if sent != expected:
-                raise OSError(f"Watch stream yielded {sent} bytes; expected {expected}")
-        finally:
-            for task, _, _ in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*(task for task, _, _ in pending), return_exceptions=True)
-
     async def stream(self) -> AsyncGenerator[bytes]:
         """Yield the first requested range immediately, then prefetch in a bounded window."""
-
-        if self.is_watch_party:
-            iterator = self._stream_watch_range()
-            try:
-                async for part in iterator:
-                    yield part
-            finally:
-                await iterator.aclose()
-            return
 
         # Only opt in Android Media3. Browser, FTP, SDK and ordinary download clients
         # keep the existing complete-part cache and ordered download behaviour.

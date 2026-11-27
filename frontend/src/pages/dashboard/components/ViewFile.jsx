@@ -5,11 +5,6 @@ import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils
 import {API_URL, STABLE_API_PROXY_ORIGIN} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
-import InviteDialog from "./InviteDialog.jsx";
-import {partyId, partyRequest, watchPartiesAvailable} from "../watchPartyApi.js";
-import useWatchPartyPlayback from "../hooks/useWatchPartyPlayback.js";
-import useNativeWatchPartyPlayback from "../hooks/useNativeWatchPartyPlayback.js";
-import {describePartyTracks, matchPartyTrack} from "../hooks/watchPartySync.js";
 import {subtitleLayout, positionDefaultCues} from "./subtitleLayout.js";
 import {describeVideoError, checkMatroskaStream} from "./videoPlaybackErrors.js";
 import {attachBrowserMatroskaPlayer, isMatroskaVideo, mapDetectedSourceTracks, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
@@ -127,11 +122,9 @@ const PLAYER_STYLES = ".ytp-player{--accent:#3ecf8e;position:relative;isolation:
 
 const PLAYER_SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
-export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange, party = null, onPosition}) {
+export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const wrapRef = useRef(null);
     const videoRef = useRef(null);
-    const partyViewer = Boolean(party && !party.owner);
-    const inWatchParty = Boolean(party);
     const progressRef = useRef(null);
     const controlsTimerRef = useRef(null);
     const feedbackTimerRef = useRef(null);
@@ -213,17 +206,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const activeSource = streamUrl;
     const [streamCheck, setStreamCheck] = useState(null);
     const nativeBridge = useMemo(() => window.AndroidTransfers, []);
-    const isNativeMedia3 = typeof nativeBridge?.openNativeVideo === "function"
-        && (!party || typeof nativeBridge?.openWatchPartyVideo === "function");
+    const isNativeMedia3 = typeof nativeBridge?.openNativeVideo === "function";
     const isAndroidWebView = Boolean(nativeBridge && typeof nativeBridge.downloadFile === "function");
     const matroskaSource = isMatroskaVideo(file?.name);
     const useBrowserShaka = Boolean(!isNativeMedia3 && matroskaSource && streamUrl && browserShakaFailedFor !== streamUrl);
     const playerTrackGroups = isNativeMedia3 ? nativeTracks : browserTracks;
     const nativeStateRef = useRef(null);
-    const {needsGesture, enablePlayback} = useWatchPartyPlayback(videoRef, isNativeMedia3 ? null : party, active, describePartyTracks(browserTracks));
-    useNativeWatchPartyPlayback(nativeStateRef, nativeBridge, isNativeMedia3 ? party : null,
-        active, describePartyTracks(nativeTracks), streamUrl);
-    const reportNativePosition = useEffectEvent(position => onPosition?.(position));
     const selectedBrowserAudioTrack = browserTracks.audio.find((track) => track.selected)
         || browserTracks.audio[0]
         || null;
@@ -259,7 +247,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             }
             if (video.paused) {
                 setBuffering(false);
-                if (partyViewer) return;
                 setPlaybackError("Playback did not start or resume. Check the connection, then retry playback.");
                 return;
             }
@@ -282,7 +269,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             setBuffering(false);
             setPlaybackError("The video stream stopped delivering data for 45 seconds. Check your connection, then retry playback. The retry will resume from the current position.");
         }, 45000);
-    }, [active, activeSource, clearBufferWatchdog, partyViewer]);
+    }, [active, activeSource, clearBufferWatchdog]);
 
 
     // Desktop browsers use Shaka's experimental Matroska path for MKV files.
@@ -319,7 +306,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                         setPlaying(false);
                         setPlaybackError("The MKV stream could not recover after repeated network retries. Check the connection and retry playback from the current position.");
                     },
-                    {guest: partyViewer, party: inWatchParty},
                 );
 
                 if (cancelled) {
@@ -399,7 +385,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 console.warn("Could not release the browser MKV player:", error);
             });
         };
-    }, [active, clearBufferWatchdog, inWatchParty, isAndroidWebView, partyViewer, streamUrl, useBrowserShaka]);
+    }, [active, clearBufferWatchdog, isAndroidWebView, streamUrl, useBrowserShaka]);
 
     // When Shaka rejects a Matroska codec (4032), let the browser's native
     // demuxer try the original range-stream URL instead of leaving the video
@@ -436,7 +422,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             if (Number.isFinite(Number(state.duration))) nativeStateRef.current = state;
             if (Number.isFinite(Number(state.currentTime))) {
                 setCurrentTime(Math.max(0, Number(state.currentTime)));
-                reportNativePosition(Math.max(0, Number(state.currentTime)));
             }
             if (Number.isFinite(Number(state.duration))) setDuration(Math.max(0, Number(state.duration)));
             if (Number.isFinite(Number(state.bufferedPercent))) setBufferedPercent(Math.max(0, Math.min(100, Number(state.bufferedPercent))));
@@ -487,8 +472,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         window.addEventListener("storelimitless:native-video-captions", handleNativeCaptions);
         window.addEventListener("storelimitless:native-video-error", handleNativeError);
         nativeStateRef.current = null;
-        if (party) nativeBridge.openWatchPartyVideo(streamUrl, file?.name || "Video");
-        else nativeBridge.openNativeVideo(streamUrl, file?.name || "Video");
+        nativeBridge.openNativeVideo(streamUrl, file?.name || "Video");
         applyInitialNativeSettings();
 
         return () => {
@@ -499,7 +483,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             nativeStateRef.current = null;
             nativeBridge.closeNativeVideo?.();
         };
-    }, [active, file?.name, isNativeMedia3, nativeBridge, streamUrl, Boolean(party)]);
+    }, [active, file?.name, isNativeMedia3, nativeBridge, streamUrl]);
 
     useEffect(() => {
         if (!isNativeMedia3) return;
@@ -507,9 +491,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [isNativeMedia3, muted, nativeBridge, volume]);
 
     useEffect(() => {
-        if (!isNativeMedia3 || partyViewer) return;
+        if (!isNativeMedia3) return;
         nativeBridge.setNativeVideoPlaybackRate?.(playbackRate);
-    }, [isNativeMedia3, nativeBridge, partyViewer, playbackRate]);
+    }, [isNativeMedia3, nativeBridge, playbackRate]);
 
     useEffect(() => {
         if (!isNativeMedia3 || !active) return undefined;
@@ -952,7 +936,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [applyBrowserVolume, isNativeMedia3, nativeBridge, showCenterFeedback]);
 
     const handleVolumeWheel = useCallback((event) => {
-        if (partyViewer || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
         if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
         if (event.target instanceof Element && event.target.closest(".ytp-modal")) return;
 
@@ -992,7 +976,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             return;
         }
         changeVolume(next);
-    }, [changeVolume, partyViewer]);
+    }, [changeVolume]);
 
     useEffect(() => {
         const player = wrapRef.current;
@@ -1129,44 +1113,13 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         setTrackMenuType("");
     }, [isNativeMedia3, nativeBridge]);
 
-    // Only the host selects media tracks. Guests apply the host's selection
-    // when its stable source/engine identity becomes available locally.
-    const sharedTrackAttempts = useRef({});
-    const sharedTracksSignature = partyViewer ? JSON.stringify(party.state?.tracks ?? null) : "null";
-    const sharedTracks = useMemo(() => JSON.parse(sharedTracksSignature), [sharedTracksSignature]);
-    const unavailablePartyTracks = sharedTracks ? ["audio","video","text"].filter(kind =>
-        sharedTracks[kind] && playerTrackGroups[kind].length > 0 && !matchPartyTrack(playerTrackGroups[kind], sharedTracks[kind])) : [];
-    useEffect(() => {
-        if (!partyViewer || !active || !sharedTracks) return;
-        for (const kind of ["audio","video","text"]) {
-            if (!Object.hasOwn(sharedTracks, kind)) continue;
-            const wanted = sharedTracks[kind];
-            const match = wanted ? matchPartyTrack(playerTrackGroups[kind], wanted) : null;
-            const needsOff = kind === "text" && !wanted && playerTrackGroups.text.some(track => track.selected);
-            if (!needsOff && (!match || match.selected)) {
-                delete sharedTrackAttempts.current[kind];
-                continue;
-            }
-            if (match && !isNativeMedia3 && !match.nativeTrack && !browserShakaRef.current) continue;
-            // Track-change events may be asynchronous. Avoid repeatedly
-            // flushing a track's buffer while the browser applies a selection.
-            const key = JSON.stringify([streamUrl, wanted, match?.id]);
-            const previous = sharedTrackAttempts.current[kind];
-            const now = performance.now();
-            if (previous?.key === key && now - previous.time < 30000) continue;
-            sharedTrackAttempts.current[kind] = {key, time: now};
-            if (needsOff) turnCaptionsOff();
-            else selectPlayerTrack(kind, match);
-        }
-    }, [active, isNativeMedia3, playerTrackGroups, partyViewer, selectPlayerTrack, sharedTracks, streamUrl, turnCaptionsOff]);
-
     const handleLoadedMetadata = useCallback((event) => {
         const video = event.currentTarget;
         setPlaybackError("");
         setDuration(Number.isFinite(video.duration) ? video.duration : 0);
         setCurrentTime(video.currentTime || 0);
         applyBrowserVolume(volume, muted, {allowCreate: false, allowResume: false});
-        if (!partyViewer) video.playbackRate = playbackRate;
+        video.playbackRate = playbackRate;
         updateBuffered();
         updateTrackState();
         const pending = restorePlaybackRef.current;
@@ -1175,7 +1128,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             restorePlaybackRef.current = null;
             if (pending.playing) void video.play().catch(() => {});
         }
-    }, [applyBrowserVolume, muted, partyViewer, playbackRate, updateBuffered, updateTrackState, volume]);
+    }, [applyBrowserVolume, muted, playbackRate, updateBuffered, updateTrackState, volume]);
 
     const handleVideoError = useCallback((event) => {
         // Shaka initialization can emit temporary media-element errors as
@@ -1298,7 +1251,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [isNativeMedia3, nativeBridge]);
 
     const handleSurfacePointerDown = useCallback((event) => {
-        if (partyViewer) return;
         if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
         if (event.pointerType !== "touch" || !event.isPrimary) return;
         surfaceTouchRef.current = {id: event.pointerId, x: event.clientX, y: event.clientY, moved: false};
@@ -1329,7 +1281,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             revealControls();
             longPressTimerRef.current = null;
         }, 500);
-    }, [isNativeMedia3, nativeBridge, partyViewer, playbackRate, playing, revealControls]);
+    }, [isNativeMedia3, nativeBridge, playbackRate, playing, revealControls]);
 
     // A release outside the video surface must still cancel the temporary speed.
     useEffect(() => {
@@ -1360,7 +1312,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [restoreLongPressSpeed]);
 
     const handleSurfacePointerUp = useCallback((event) => {
-        if (partyViewer) return;
         if (event.pointerType !== "touch" || !event.isPrimary) return;
         const start = surfaceTouchRef.current;
         surfaceTouchRef.current = null;
@@ -1401,7 +1352,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             toggleSurfaceControls();
             lastTouchTapRef.current = {side, time: now};
         }
-    }, [isNativeMedia3, partyViewer, restoreLongPressSpeed, revealControls, seekBy, toggleSurfaceControls]);
+    }, [isNativeMedia3, restoreLongPressSpeed, revealControls, seekBy, toggleSurfaceControls]);
 
     const handleVideoClick = useCallback((event) => {
         if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
@@ -1495,12 +1446,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         const focusInsidePlayer = document.activeElement instanceof Element
             && Boolean(document.activeElement.closest(".ytp-player"));
         const key = event.key;
-        if (partyViewer) {
-            if ((!targetInsidePlayer && !focusInsidePlayer) || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
-            if (key.toLowerCase() === "m") { event.preventDefault(); toggleMute(); }
-            else if (key.toLowerCase() === "f") { event.preventDefault(); void toggleFullscreen(); }
-            return;
-        }
         const isArrowSeekKey = key === "ArrowLeft" || key === "ArrowRight";
         if (!targetInsidePlayer && !focusInsidePlayer && !isArrowSeekKey) return;
         if (showShortcuts && key !== "Escape") return;
@@ -1609,7 +1554,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (key === "," && livePaused) { event.preventDefault(); seekBy(-1 / 30, false); return; }
         if (key === "." && livePaused) event.preventDefault(), seekBy(1 / 30, false);
     }, [
-        active, captionsOn, changeVolume, duration, fullscreen, isNativeMedia3, muted, partyViewer, trackMenuType,
+        active, captionsOn, changeVolume, duration, fullscreen, isNativeMedia3, muted, trackMenuType,
         nativeBridge, playbackRate, playing, revealControls, seekBy, seekTo, showShortcuts, showCenterFeedback,
         textTracks.length, toggleCaptions, toggleFullscreen, toggleMute, togglePlayback, volume,
     ]);
@@ -1847,11 +1792,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 className="ytp-video"
                 crossOrigin="anonymous"
                 src={isNativeMedia3 || useBrowserShaka ? undefined : activeSource}
-                preload={inWatchParty ? "auto" : "metadata"}
+                preload="metadata"
                 playsInline
                 controls={false}
-                disablePictureInPicture={partyViewer}
-                disableRemotePlayback={partyViewer}
                 aria-label={file?.name || "Video preview"}
                 onPointerDown={isNativeMedia3 ? undefined : handleSurfacePointerDown}
                 onPointerUp={isNativeMedia3 ? undefined : handleSurfacePointerUp}
@@ -1867,7 +1810,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                     if (Number.isFinite(event.currentTarget.duration)) setDuration(event.currentTarget.duration);
                     updateBuffered();
                 }}
-                onTimeUpdate={(event) => { const position = event.currentTarget.currentTime || 0; setCurrentTime(position); onPosition?.(position); updateBuffered(); }}
+                onTimeUpdate={(event) => { const position = event.currentTarget.currentTime || 0; setCurrentTime(position); updateBuffered(); }}
                 onProgress={updateBuffered}
                 onPlay={() => { setPlaying(true); setBuffering(false); clearBufferWatchdog(); revealControls(); }}
                 onPause={() => {
@@ -1891,7 +1834,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 }}
                 onRateChange={(event) => {
                     // The temporary 2× hold must not overwrite the user's saved speed.
-                    if (!partyViewer && !longPressActiveRef.current && !spaceHoldActiveRef.current) {
+                    if (!longPressActiveRef.current && !spaceHoldActiveRef.current) {
                         setPlaybackRate(event.currentTarget.playbackRate);
                     }
                 }}
@@ -1904,20 +1847,20 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 <p className="max-w-lg text-sm leading-6 text-white">{playbackError}</p>
                 {!isNativeMedia3 && matroskaSource && <p role="status" className="max-w-lg text-xs leading-5 text-[#a0b3a7]">{streamCheck?.source === streamUrl ? streamCheck.result : "Checking the original MKV stream header…"}</p>}
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                    <button type="button" onClick={partyViewer ? () => window.location.reload() : retryPlayback} className="rounded-md border border-[#3ecf8e]/50 bg-[#17643d] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d794a]">{partyViewer ? "Reconnect player" : "Retry playback"}</button>
-                    {!party && typeof window.AndroidTransfers?.openVideoExternally === "function" && <button type="button" onClick={openWithAnotherPlayer} className="rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15">Open with another player</button>}
+                    <button type="button" onClick={retryPlayback} className="rounded-md border border-[#3ecf8e]/50 bg-[#17643d] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d794a]">Retry playback</button>
+                    {typeof window.AndroidTransfers?.openVideoExternally === "function" && <button type="button" onClick={openWithAnotherPlayer} className="rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15">Open with another player</button>}
                 </div>
             </div>}
             {holdSpeedActive && <div className="pointer-events-none absolute left-1/2 top-4 z-[13] flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-black/75 px-4 py-2 text-sm font-semibold text-white shadow-lg backdrop-blur-sm" aria-live="polite">2× speed</div>}
             {centerFeedback && <div key={centerFeedback.sequence} className="ytp-feedback" aria-live="polite">{icon(centerFeedback.kind === "play" ? "play" : centerFeedback.kind === "pause" ? "pause" : centerFeedback.kind === "muted" ? "muted" : centerFeedback.kind === "speed" ? "speed" : "volume", 32)}{centerFeedback.label && <span>{centerFeedback.label}</span>}</div>}
             {seekFeedback && <div className={"ytp-seek " + seekFeedback.side} aria-live="polite">{icon(seekFeedback.side === "left" ? "back" : "forward", 28)}<span>{seekFeedback.label}</span></div>}
 
-            {!partyViewer && <button type="button" className="ytp-center" inert={pausedCleanView} aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause (K)" : "Play (K)"} onClick={(event) => { event.stopPropagation(); togglePlayback(); }}>
+            <button type="button" className="ytp-center" inert={pausedCleanView} aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause (K)" : "Play (K)"} onClick={(event) => { event.stopPropagation(); togglePlayback(); }}>
                 {icon(playing ? "pause" : "play", 38)}
-            </button>}
+            </button>
 
             <div className="ytp-controls" inert={pausedCleanView} aria-label="Video controls">
-                {!partyViewer && <div
+                <div
                     ref={progressRef}
                     className="ytp-progress"
                     role="slider"
@@ -1937,32 +1880,27 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                     <div className="ytp-track"><div className="ytp-buffered" style={{width: bufferedWidth + "%"}} /><div className="ytp-played" style={{width: playedWidth + "%"}} /></div>
                     <div className="ytp-knob" style={{left: playedWidth + "%"}} />
                     {hoverProgress.visible && <div className="ytp-tooltip" style={{left: hoverProgress.x}}>{formatTime(hoverProgress.time)}</div>}
-                </div>}
+                </div>
 
                 <div className="ytp-controls-row">
-                    {!partyViewer && <button type="button" className="ytp-button" aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause (K)" : "Play (K)"} onClick={togglePlayback}>{icon(playing ? "pause" : "play")}</button>}
-                    {partyViewer && <span className="px-1 text-[10px] text-white/80">Host controls playback</span>}
+                    <button type="button" className="ytp-button" aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause (K)" : "Play (K)"} onClick={togglePlayback}>{icon(playing ? "pause" : "play")}</button>
                     <div className="ytp-volume">
-                        <button type="button" className="ytp-button" aria-label={muted || volume === 0 ? "Unmute" : "Mute"} title={muted || volume === 0 ? "Unmute (M)" : "Mute (M)"} onClick={() => { toggleMute(); if (!partyViewer) setVolumeExpanded((value) => !value); }}>{icon(muted || volume === 0 ? "muted" : "volume")}</button>
-                        {!partyViewer && <input className="ytp-volume-slider" type="range" min={0} max={2} step={0.01} value={muted ? 0 : volume} aria-label="Volume" title={"Volume " + Math.round(volume * 100) + "%"} onChange={(event) => changeVolume(Number(event.target.value))} />}
+                        <button type="button" className="ytp-button" aria-label={muted || volume === 0 ? "Unmute" : "Mute"} title={muted || volume === 0 ? "Unmute (M)" : "Mute (M)"} onClick={() => { toggleMute(); setVolumeExpanded((value) => !value); }}>{icon(muted || volume === 0 ? "muted" : "volume")}</button>
+                        <input className="ytp-volume-slider" type="range" min={0} max={2} step={0.01} value={muted ? 0 : volume} aria-label="Volume" title={"Volume " + Math.round(volume * 100) + "%"} onChange={(event) => changeVolume(Number(event.target.value))} />
                     </div>
                     <span className="ytp-time" aria-live="off">{formatTime(currentTime)} / {formatTime(duration)}</span>
                     <div className="ytp-spacer" />
 
-                    {!partyViewer && <><button type="button" className="ytp-button ytp-track-button" aria-label={`Choose audio track, ${playerTrackGroups.audio.length} detected`} title={`Choose audio track (${playerTrackGroups.audio.length} detected)`} onClick={() => setTrackMenuType("audio")}>AUDIO{playerTrackGroups.audio.length > 0 ? " " + playerTrackGroups.audio.length : ""}</button>
+                    <button type="button" className="ytp-button ytp-track-button" aria-label={`Choose audio track, ${playerTrackGroups.audio.length} detected`} title={`Choose audio track (${playerTrackGroups.audio.length} detected)`} onClick={() => setTrackMenuType("audio")}>AUDIO{playerTrackGroups.audio.length > 0 ? " " + playerTrackGroups.audio.length : ""}</button>
                     {playerTrackGroups.video.length > 1 && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose video track" title="Choose video track" onClick={() => setTrackMenuType("video")}>VIDEO {playerTrackGroups.video.length}</button>}
 
-                    <button type="button" className="ytp-button ytp-track-button" aria-label={`Choose subtitles, ${playerTrackGroups.text.length} detected`} aria-pressed={captionsOn} title={`Choose subtitles (${playerTrackGroups.text.length} detected)`} onClick={toggleCaptions}><span style={{fontSize:12,fontWeight:800,letterSpacing:"-.5px",border:captionsOn?"1px solid #fff":"1px solid transparent",borderRadius:3,padding:"2px 3px"}}>CC{playerTrackGroups.text.length > 0 ? " " + playerTrackGroups.text.length : ""}</span></button></>}
+                    <button type="button" className="ytp-button ytp-track-button" aria-label={`Choose subtitles, ${playerTrackGroups.text.length} detected`} aria-pressed={captionsOn} title={`Choose subtitles (${playerTrackGroups.text.length} detected)`} onClick={toggleCaptions}><span style={{fontSize:12,fontWeight:800,letterSpacing:"-.5px",border:captionsOn?"1px solid #fff":"1px solid transparent",borderRadius:3,padding:"2px 3px"}}>CC{playerTrackGroups.text.length > 0 ? " " + playerTrackGroups.text.length : ""}</span></button>
 
                     <button type="button" className="ytp-button" aria-label={fullscreen ? "Exit fullscreen" : "Full screen"} title={fullscreen ? "Exit fullscreen (F)" : "Full screen (F)"} onClick={() => void toggleFullscreen()}>{icon(fullscreen ? "exitFullscreen" : "fullscreen")}</button>
                 </div>
             </div>
 
-            {partyViewer && unavailablePartyTracks.length > 0 && <div className="pointer-events-none absolute left-2 right-2 top-2 z-[16] rounded bg-black/75 p-2 text-center text-xs text-white" role="status">Your player cannot access the host-selected {unavailablePartyTracks.join(", ")} track(s).</div>}
-            {partyViewer && needsGesture && party?.state?.playing && <div className="absolute inset-0 z-[35] flex items-center justify-center bg-black/50">
-                <button type="button" onClick={enablePlayback} className="rounded-lg bg-[#17643d] px-5 py-3 text-sm font-semibold text-white">Enable synchronized playback</button>
-            </div>}
-            {!partyViewer && trackMenuType && <div className="ytp-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setTrackMenuType(""); }}>
+            {trackMenuType && <div className="ytp-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setTrackMenuType(""); }}>
                 <div className="ytp-modal" role="dialog" aria-modal="true" aria-labelledby="ytp-track-title">
                     <div className="ytp-modal-header">
                         <div id="ytp-track-title" className="ytp-modal-title">{trackMenuType === "audio" ? "Audio track" : trackMenuType === "video" ? "Video track" : "Subtitles"}</div>
@@ -2096,9 +2034,6 @@ export default function ViewFile({active = true} = {}) {
     const [shareStatus, setShareStatus] = useState("");
     const [shareError, setShareError] = useState("");
     const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
-    const [inviteOpen, setInviteOpen] = useState(false);
-    const inviteRoomIdRef = useRef(null);
-    const invitePositionRef = useRef(0);
     const [previewActions, setPreviewActions] = useState(null);
     const shareCopyTimer = useRef(null);
     const mobileActionsRef = useRef(null);
@@ -2127,20 +2062,6 @@ export default function ViewFile({active = true} = {}) {
     const privateFile = privateFileMetadata?.routeId === String(fileId) ? privateFileMetadata : null;
     const name = searchParams.get("name") || publicFile?.name || privateFile?.name || "Untitled";
     const kind = searchParams.get("kind") || getFileKind(publicFile?.name || privateFile?.name || name);
-    const canInvite = watchPartiesAvailable() && Boolean(fileId && !publicToken && privateFile && kind === "video");
-    const createWatchParty = async (username) => {
-        const roomId = inviteRoomIdRef.current || (inviteRoomIdRef.current = partyId());
-        const data = await partyRequest("", {method: "POST", body: {room_id: roomId, file_id: Number(fileId), username, position: invitePositionRef.current}});
-        // The room is a separate route: carry the folder context, not the video URL.
-        let returnPath = canReturnToFolder ? folderPathToRoute(fileNavigation.directory) : "/home";
-        if (!canReturnToFolder) {
-            try {
-                const saved = JSON.parse(sessionStorage.getItem(DASHBOARD_SELECTION_STORAGE_KEY) || "null");
-                if (saved?.pathname === "/home" || saved?.pathname?.startsWith("/home/")) returnPath = saved.pathname;
-            } catch { /* keep the safe dashboard fallback */ }
-        }
-        navigate("/watch-party/" + data.room_id, {state: {returnPath}});
-    };
     // Video previews reserve left/right arrows: they must not seek or switch files.
     // Other preview types keep the folder's previous/next-file keyboard navigation.
     useEffect(() => {
@@ -2623,7 +2544,7 @@ export default function ViewFile({active = true} = {}) {
                 </button>
             </div>}
 
-            <div className={canInvite ? "hidden" : "hidden shrink-0 items-center gap-2 lg:flex"}>
+            <div className="hidden shrink-0 items-center gap-2 lg:flex">
                 {previewActions?.saveError && <span role="alert" className="max-w-56 truncate text-xs text-[#ff7278]" title={previewActions.saveError}>{previewActions.saveError}</span>}
                 <button type="button" onClick={startBrowserDownload} disabled={downloadPending || !downloadUrl}
                         title={downloadError || (downloadPending ? "Preparing download" : "Download this file")}
@@ -2659,7 +2580,7 @@ export default function ViewFile({active = true} = {}) {
                 <ThemeToggle className="ml-1"/>
             </div>
 
-            <div className={"relative shrink-0 " + (canInvite ? "" : "lg:hidden")} ref={mobileActionsRef}>
+            <div className="relative shrink-0 lg:hidden" ref={mobileActionsRef}>
                 <button type="button" aria-label="More file actions" aria-haspopup="menu" aria-expanded={mobileActionsOpen}
                         onClick={() => setMobileActionsOpen((open) => !open)}
                         className="flex h-9 w-9 items-center justify-center rounded-md border border-[#344239] text-[#e7eee9] transition-colors hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]">
@@ -2686,10 +2607,6 @@ export default function ViewFile({active = true} = {}) {
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">content_copy</span>
                         {copyStatus || "Copy stream URL"}
                     </button>}
-                    {canInvite && <button role="menuitem" type="button" onClick={() => { setMobileActionsOpen(false); setInviteOpen(true); }}
-                        className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm text-[#e7eee9] hover:bg-white/5">
-                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">person_add</span>Invite
-                    </button>}
                     {previewActions?.canEdit && <div className="my-1 border-t border-[#344239]" />}
                     {previewActions?.canEdit && (previewActions.editing ? <>
                         <button role="menuitem" type="button" onClick={() => { setMobileActionsOpen(false); void previewActions.onSave(); }}
@@ -2712,10 +2629,9 @@ export default function ViewFile({active = true} = {}) {
                     {previewActions?.saveError && <div role="alert" className="border-t border-[#344239] px-3 py-2 text-xs text-[#ff7278]">{previewActions.saveError}</div>}
                 </div>}
             </div>
-            <ThemeToggle className={canInvite ? "ml-auto" : "ml-auto lg:hidden"}/>
+            <ThemeToggle className="ml-auto lg:hidden"/>
         </header>
 
-        {inviteOpen && canInvite && <InviteDialog onInvite={createWatchParty} onClose={() => setInviteOpen(false)}/>}
         <main className="min-h-0 flex-1 overflow-hidden p-0">
             {fileId && !publicToken && privateFilePending ? (
                 <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
@@ -2758,7 +2674,6 @@ export default function ViewFile({active = true} = {}) {
                                 heightClass="h-full"
                                 active={active}
                                 onFullscreenChange={handleVideoFullscreenChange}
-                                onPosition={position => { invitePositionRef.current = position; }}
                             />
                         </div>
                     </div>)}

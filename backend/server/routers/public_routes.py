@@ -146,7 +146,7 @@ async def _stream_while_connected(stream: Stream) -> AsyncGenerator[bytes]:
         await iterator.aclose()
 
 
-async def _file_response(file: File, request: Request, *, attachment: bool, head_only: bool = False, is_watch_party: bool = False) -> Response:
+async def _file_response(file: File, request: Request, *, attachment: bool, head_only: bool = False) -> Response:
     """Build a byte-range response with validators suitable for interrupted downloads."""
 
     cors_headers: dict[str, str] = _public_cors_headers(request)
@@ -175,7 +175,6 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
             range_header,
             is_media3=is_media3,
             playback_id=playback_id,
-            is_watch_party=is_watch_party,
         )
 
     except ValueError as error:
@@ -206,7 +205,7 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
 
     if range_header and if_range and if_range.strip() != etag:
         range_header = None
-        stream = Stream(file, None, is_media3=is_media3, playback_id=playback_id, is_watch_party=is_watch_party)
+        stream = Stream(file, None, is_media3=is_media3, playback_id=playback_id)
 
     content_type = get_file_mime_type(file.name, file.type or "application/octet-stream")
     headers: dict[str, str] = {
@@ -464,38 +463,16 @@ async def public_file_metadata(token: str, request: Request) -> JSONResponse:
 async def public_stream(token: str, request: Request) -> Response:
     """Stream a file with single-range and validator support for seeking/resuming."""
 
-    if token.startswith("watch-"):
-        from .watch_parties import resolve_stream
-        try:
-            file = await resolve_stream(token)
-        except HTTPException as error:
-            raise HTTPException(error.status_code, error.detail, headers=_public_cors_headers(request)) from error
-    else:
-        file = await _owned_public_file(token, request)
-    response = await _file_response(file, request, attachment=False, is_watch_party=token.startswith("watch-"))
-    if token.startswith("watch-"):
-        response.headers["Cache-Control"] = "private, no-store, no-transform"
-    return response
+    file = await _owned_public_file(token, request)
+    return await _file_response(file, request, attachment=False)
 
 
 @router.head("/stream/{token}")
 async def public_stream_head(token: str, request: Request) -> Response:
     """Expose media type, size, and range support without streaming the file body."""
 
-    if token.startswith("watch-"):
-        from .watch_parties import resolve_stream
-        try:
-            file = await resolve_stream(token)
-        except HTTPException as error:
-            raise HTTPException(error.status_code, error.detail, headers=_public_cors_headers(request)) from error
-    else:
-        file = await _owned_public_file(token, request)
-    response = await _file_response(file, request, attachment=False, head_only=True, is_watch_party=token.startswith("watch-"))
-    if token.startswith("watch-"):
-        response.headers["Cache-Control"] = "private, no-store, no-transform"
-    return response
-
-
+    file = await _owned_public_file(token, request)
+    return await _file_response(file, request, attachment=False, head_only=True)
 
 
 @router.post("/stream/{token}/metrics")

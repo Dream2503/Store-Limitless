@@ -963,11 +963,7 @@ bundled UI uses the production frontend origin for existing CORS compatibility;
 private runtime assets are never exposed. If the probe fails, the existing embedded
 FastAPI/frontend runtime starts on loopback. Hosted and local tokens are separate;
 backend selection stays fixed for the app startup session. An existing local
-transfer keeps its backend. Watch-party host back navigation retains the folder
-route, and the player keeps its ordinary control layout. Android users connected
-to the hosted backend can host or join the same watch parties as website users;
-Media3 follows the same host-authoritative timeline and guest buffer correction
-policy. Local embedded mode cannot join those Redis rooms.
+transfer keeps its backend. The ordinary video player retains its control layout and folder return navigation.
 
 ### Authentication session storage
 
@@ -975,7 +971,7 @@ HTTP bearer sessions are transient Redis keys (the SQLite Redis facade on Androi
 scoped to a randomly generated backend-startup epoch and expiring after 24 hours.
 The key uses a SHA-256 digest of the signed bearer token, not the raw credential.
 Logout deletes the active key; missing, expired, revoked or previous-epoch sessions
-require a new login. Private download/stream/ZIP links and watch-party stream tickets
+require a new login. Private download/stream/ZIP links
 require the same live session. Intentional public shares are unaffected.
 PostgreSQL still owns users, directories and files. Existing installations can run
 `DROP TABLE IF EXISTS public.auth_sessions;` after all old backend instances have

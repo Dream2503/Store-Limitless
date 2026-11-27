@@ -7,7 +7,6 @@ import DashboardPage from "./pages/Dashboard.jsx";
 import UploadPage from "./pages/dashboard/components/UploadModal.jsx";
 import ViewFile from "./pages/dashboard/components/ViewFile.jsx";
 import PublicFolder from "./pages/PublicFolder.jsx";
-import WatchPartyPage from "./pages/WatchPartyPage.jsx";
 import UploadTrayPage from "./pages/dashboard/components/UploadTrayPage.jsx";
 import ClipboardPage from "./pages/dashboard/components/ClipboardPage.jsx";
 import {AUTH_SESSION_END_EVENT, AUTH_SESSION_START_EVENT, getToken} from "./pages/dashboard/utils.js";
@@ -233,7 +232,6 @@ function PersistentRoutePages() {
             <Route path="/upload" element={hasStoredSession ? <UploadPage/> : <Navigate to="/" replace/>}/>
             <Route path="/home/*" element={hasStoredSession ? null : <Navigate to="/" replace/>}/>
             <Route path="/view/:fileId" element={!hasStoredSession && !isPublicViewRoute ? <Navigate to="/" replace/> : null}/>
-            <Route path="/watch-party/:roomId" element={hasStoredSession ? <WatchPartyPage key={location.pathname}/> : <Navigate to="/login" replace/>}/>
             <Route path="/f/:shareId" element={<PublicFolder/>}/>
             <Route path="/s/:shareId" element={null}/>
         </Routes>

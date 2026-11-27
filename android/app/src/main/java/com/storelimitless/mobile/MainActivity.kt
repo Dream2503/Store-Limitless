@@ -547,14 +547,14 @@ class MainActivity : Activity() {
 
     private fun scheduleUpdateCheck() {
         updateHandler.removeCallbacks(updateCheckTask)
-        if (!updateForeground || updateChecking || readyUpdate != null || isFinishing || isDestroyed) return
+        if (!updateForeground || updateChecking || readyUpdate != null || pendingUpdateApk != null || isFinishing || isDestroyed) return
         val delay = (nextUpdateCheckAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
         updateHandler.postDelayed(updateCheckTask, delay)
     }
 
     private fun checkForAppUpdate() {
         val updater = appUpdater ?: return
-        if (!updateForeground || updateChecking || readyUpdate != null || isFinishing || isDestroyed) return
+        if (!updateForeground || updateChecking || readyUpdate != null || pendingUpdateApk != null || isFinishing || isDestroyed) return
         updateChecking = true
         updater.checkForUpdate(
             onProgress = { progress ->
@@ -578,7 +578,8 @@ class MainActivity : Activity() {
                         }
                         lastUpdateError = reason
                         // Transient checks retry early; respect GitHub rate limits.
-                        maxOf(result.retryAfterMs, (15_000L shl (updateFailures - 1)).coerceAtMost(240_000L))
+                        if (result.permanentForAsset) UPDATE_INTERVAL_MS
+                        else maxOf(result.retryAfterMs, (15_000L shl (updateFailures - 1)).coerceAtMost(240_000L))
                     }
                     else -> {
                         updateFailures = 0
@@ -617,8 +618,8 @@ class MainActivity : Activity() {
                     dismissedBuild = update.versionCode
                     readyUpdate = null
                     renderUpdateDialog()
-                    scheduleUpdateCheck()
                     installAppUpdate(update.apkFile)
+                    scheduleUpdateCheck()
                 },
                 onLater = {
                     dismissedBuild = update.versionCode
@@ -900,6 +901,7 @@ class MainActivity : Activity() {
             } else {
                 showMessage("Allow StoreLimitless to install unknown apps in Android settings, then try the update again.")
             }
+            scheduleUpdateCheck()
             return
         }
 

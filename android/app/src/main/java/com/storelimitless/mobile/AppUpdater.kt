@@ -30,7 +30,7 @@ internal sealed class AppUpdateCheckResult {
     data class Available(val update: AppUpdate) : AppUpdateCheckResult()
     data object UpToDate : AppUpdateCheckResult()
     data object NoReleaseAsset : AppUpdateCheckResult()
-    data class Failed(val reason: String, val retryAfterMs: Long = 0L) : AppUpdateCheckResult()
+    data class Failed(val reason: String, val retryAfterMs: Long = 0L, val permanentForAsset: Boolean = false) : AppUpdateCheckResult()
 }
 
 internal data class UpdateProgress(
@@ -86,7 +86,8 @@ internal class AppUpdater(context: Context) {
         if (completedKey == key) {
             val result = completedResult
             if (result is AppUpdateCheckResult.UpToDate ||
-                result is AppUpdateCheckResult.Available && result.update.apkFile.isFile) return result
+                result is AppUpdateCheckResult.Available && result.update.apkFile.isFile ||
+                result is AppUpdateCheckResult.Failed && result.permanentForAsset) return result
         }
         fun remember(result: AppUpdateCheckResult): AppUpdateCheckResult {
             completedKey = key
@@ -142,12 +143,17 @@ internal class AppUpdater(context: Context) {
             return remember(AppUpdateCheckResult.UpToDate)
         }
 
+        fun reject(reason: String): AppUpdateCheckResult {
+            downloadedApk.delete()
+            // A deterministic package/version/signature rejection will not
+            // become installable until the release asset changes.
+            return remember(AppUpdateCheckResult.Failed(reason, permanentForAsset = true))
+        }
         val candidatePackage = packageManager.getPackageArchiveInfo(downloadedApk.absolutePath, signatureFlags)
-            ?: throw IllegalStateException("GitHub's APK is not a valid Android package.")
+            ?: return reject("GitHub's APK is not a valid Android package.")
 
         if (candidatePackage.packageName != appContext.packageName) {
-            downloadedApk.delete()
-            throw IllegalStateException(
+            return reject(
                 "The downloaded APK belongs to ${candidatePackage.packageName}, not ${appContext.packageName}."
             )
         }
@@ -161,8 +167,7 @@ internal class AppUpdater(context: Context) {
                 "installed version=${installedPackage.versionName} versionCode=$currentVersionCode sha256=$installedDigest"
         )
         if (candidateVersionCode <= currentVersionCode) {
-            downloadedApk.delete()
-            throw IllegalStateException(
+            return reject(
                 "GitHub has a different APK, but its Android versionCode ($candidateVersionCode) " +
                     "is not newer than the installed version ($currentVersionCode). " +
                     "Build and upload it again so the versionCode increases."
@@ -176,8 +181,7 @@ internal class AppUpdater(context: Context) {
             candidateSignatures.isEmpty() ||
             !sameSignatures(installedSignatures, candidateSignatures)
         ) {
-            downloadedApk.delete()
-            throw IllegalStateException(
+            return reject(
                 "The update was signed with a different Android signing key. " +
                     "Build updates with the same signing key used for the installed app."
             )
@@ -325,7 +329,7 @@ internal class AppUpdater(context: Context) {
                 throw IllegalStateException("GitHub redirected the APK download to an insecure URL.")
             }
 
-            val totalBytes = connection.contentLengthLong.takeIf { it > 0L } ?: asset.size
+            val totalBytes = asset.size.takeIf { it > 0L } ?: connection.contentLengthLong
             var downloadedBytes = 0L
             var lastReport = 0L
             val digest = MessageDigest.getInstance("SHA-256")
@@ -341,6 +345,7 @@ internal class AppUpdater(context: Context) {
                         output.write(buffer, 0, count)
                         digest.update(buffer, 0, count)
                         downloadedBytes += count
+                        if (asset.size > 0L && downloadedBytes > asset.size) throw IllegalStateException("The APK exceeded its published size.")
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (now - lastReport >= 200L) {
                             lastReport = now

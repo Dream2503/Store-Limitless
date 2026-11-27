@@ -84,7 +84,7 @@ export function restoreReloadIndicator() {
         if (!marker || marker.url !== location.href || age < 0 || age > MARKER_TTL) return;
         bootIndicator = true;
         // Apply the stored theme before React mounts, avoiding a dark flash.
-        if (localStorage.getItem("storelimitless-theme") === "light") document.documentElement.dataset.theme = "light";
+        try { if (localStorage.getItem("storelimitless-theme") === "light") document.documentElement.dataset.theme = "light"; } catch { /* theme storage optional */ }
         showIndicator("loading", 1);
         bootTimeout = window.setTimeout(finishReloadIndicator, MARKER_TTL);
     } catch { /* Storage may be restricted. The pre-reload indicator still works. */ }
@@ -92,10 +92,14 @@ export function restoreReloadIndicator() {
 
 export function finishReloadIndicator() {
     if (!bootIndicator) return;
-    bootIndicator = false;
     window.clearTimeout(bootTimeout);
-    // Allow the committed React layout to paint before removing the marker.
-    window.requestAnimationFrame(() => window.requestAnimationFrame(hideIndicator));
+    // Keep the boot flag through StrictMode effect cleanup and the first
+    // committed paint. A newly started pull is not hidden by this callback.
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+        if (!bootIndicator) return;
+        bootIndicator = false;
+        if (indicator?.dataset.state === "loading") hideIndicator();
+    }));
 }
 
 export function installTopEdgeRefresh() {
@@ -113,7 +117,7 @@ export function installTopEdgeRefresh() {
     const blocked = target => target instanceof Element && Boolean(target.closest(BLOCKED));
 
     const start = event => {
-        if (reloading) return;
+        if (reloading || bootIndicator) return;
         reset();
         if (event.touches.length !== 1 || event.defaultPrevented || blocked(event.target)
             || !isAtTopOfScrollChain(event.target)) return;
@@ -140,7 +144,14 @@ export function installTopEdgeRefresh() {
         }
         current.state = decision.state;
         if (decision.state === "waiting") {
-            hideIndicator();
+            // At scrollTop zero the downward direction cannot scroll content.
+            // Reserve that direction on the first small motion, before Chromium
+            // makes the rest of the gesture non-cancelable. Upward/horizontal
+            // scrolling remains available and a reversed pull never reloads.
+            const dx = touch.clientX - current.x;
+            const dy = touch.clientY - current.y;
+            if (dy > 0 && dy >= Math.abs(dx) * 1.6 && event.cancelable) event.preventDefault();
+            if (!bootIndicator) hideIndicator();
             return;
         }
         if (!event.cancelable && !current.claimed) {
@@ -220,7 +231,7 @@ export function installTopEdgeRefresh() {
     return () => {
         phone.removeEventListener("change", sync);
         remove();
-        if (!bootIndicator) {
+        if (!bootIndicator && indicator?.dataset.state !== "loading") {
             indicator?.remove();
             indicator = null;
         }

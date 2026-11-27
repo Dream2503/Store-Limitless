@@ -254,7 +254,13 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             if (isNativeMedia3) nativeBridge.setNativeVideoBounds?.(0, 0, 0, 0);
             return;
         }
-        const geometry = videoLayout(stageBounds.width, stageBounds.height, aspectRef.current, reserve);
+        // Fullscreen must not reserve space for controls, even when visible.
+        // Read the actual DOM state, including native fullscreen, so rotation
+        // and browser-initiated exits cannot leave stale inline geometry.
+        const full = wrap.classList.contains("ytp-native-fullscreen") ||
+            (document.fullscreenElement || document.webkitFullscreenElement) === wrap;
+        wrap.toggleAttribute("data-fullscreen-layout", full);
+        const geometry = videoLayout(stageBounds.width, stageBounds.height, aspectRef.current, reserve, full);
         const setRect = (element, bounds, sizeHeight = true) => {
             element.style.left = bounds.left + "px";
             element.style.top = bounds.top + "px";
@@ -267,7 +273,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         controls.style.maxHeight = availableControlsHeight + "px";
         controls.style.overflowY = controls.scrollHeight > availableControlsHeight + 1 ? "auto" : "visible";
         if (isNativeMedia3) {
-            const bounds = geometry.picture;
+            // In fullscreen let Media3 contain the picture inside a black
+            // viewport-sized native surface, rather than exposing the app
+            // background around the fitted picture.
+            const bounds = full
+                ? {left: 0, top: 0, width: stageBounds.width, height: stageBounds.height}
+                : geometry.picture;
             nativeBridge.setNativeVideoBounds?.(stageBounds.left + bounds.left, stageBounds.top + bounds.top,
                 bounds.width, bounds.height);
         }
@@ -659,6 +670,11 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             if (isNativeMedia3) nativeBridge.setNativeVideoBounds?.(0, 0, 0, 0);
         };
     }, [active, isNativeMedia3, nativeBridge, streamUrl, syncVideoLayout]);
+
+    // Re-measure on fullscreen changes even if no viewport resize fires.
+    useEffect(() => {
+        if (active) syncVideoLayout();
+    }, [active, fullscreen, syncVideoLayout]);
 
     const formatTime = (value) => {
         if (!Number.isFinite(value) || value < 0) return "0:00";
@@ -2026,7 +2042,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
                 + ".ytp-paused-clean .ytp-center,.ytp-paused-clean .ytp-feedback,.ytp-paused-clean .ytp-seek,.ytp-paused-clean .ytp-controls{visibility:hidden;opacity:0;pointer-events:none}"
                 + "@media(any-pointer:coarse){.ytp-video,.ytp-native-media3{touch-action:none;overscroll-behavior:contain}}"
                 + ".ytp-stage{position:absolute;inset:0;overflow:hidden;border-radius:inherit;background:#000}.ytp-native-media3 .ytp-stage{background:transparent}.ytp-player[data-motion=true]{overflow:visible;background:transparent;z-index:40}.ytp-player[data-motion=true] .ytp-stage{z-index:40;touch-action:none}.ytp-player:fullscreen::backdrop{background:#000}"
-                + ".ytp-player:not(.ytp-native-fullscreen){height:var(--sl-inline-height,auto)}.ytp-player:fullscreen{height:100dvh}.ytp-player:-webkit-full-screen{height:100dvh}.ytp-picture{position:absolute;inset:0;overflow:hidden;background:#000;border-radius:inherit}.ytp-native-media3 .ytp-picture{background:transparent}.ytp-picture-controls{inset:auto;box-sizing:border-box;background:#111713;padding:5px 8px;width:100%;overflow:visible;overscroll-behavior:contain}.ytp-picture-controls .ytp-controls-row{flex-wrap:wrap;row-gap:3px}.ytp-picture-controls .ytp-volume-slider{max-width:48px}.ytp-picture-controls .ytp-time{display:inline;font-size:10px}.ytp-picture-controls .ytp-progress{margin-bottom:2px}.ytp-picture-controls .ytp-spacer{min-width:0}.ytp-picture-controls .ytp-button{flex-shrink:0}"
+                + ".ytp-player:not(.ytp-native-fullscreen){height:var(--sl-inline-height,auto)}.ytp-player:fullscreen{height:100dvh}.ytp-player:-webkit-full-screen{height:100dvh}.ytp-picture{position:absolute;inset:0;overflow:hidden;background:#000;border-radius:inherit}.ytp-native-media3 .ytp-picture{background:transparent}.ytp-picture-controls{inset:auto;box-sizing:border-box;background:#111713;padding:5px 8px;width:100%;overflow:visible;overscroll-behavior:contain}.ytp-picture-controls .ytp-controls-row{flex-wrap:wrap;row-gap:3px}.ytp-picture-controls .ytp-volume-slider{max-width:48px}.ytp-picture-controls .ytp-time{display:inline;font-size:10px}.ytp-picture-controls .ytp-progress{margin-bottom:2px}.ytp-picture-controls .ytp-spacer{min-width:0}.ytp-picture-controls .ytp-button{flex-shrink:0}.ytp-player[data-fullscreen-layout] .ytp-picture-controls{background:linear-gradient(0deg,rgba(0,0,0,.94),rgba(0,0,0,.66) 60%,transparent);padding:16px 8px 5px}"
                 + ".ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px;}"
                 + ".ytp-video::cue{font-size:var(--caption-size,18px);background-color:rgba(0,0,0,.55)!important;text-shadow:0 1px 2px #000;}"
                 + (isNativeMedia3

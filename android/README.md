@@ -280,3 +280,17 @@ Explorer to inspect them when the local servers fail to start.
 ### In-app update checks
 
 The app checks its configured GitHub release when opened and approximately every 90 seconds while visible, with shorter bounded retries for temporary errors and longer waits when GitHub rate-limits requests. Asset metadata is revalidated using ETag when available. A new APK downloads automatically with progress and checksum verification, followed by a themed Install update / Later dialog. Android's system installer still requires confirmation. Existing app data is not cleared. The updater cannot detect an APK until GitHub has finished publishing the replacement asset.
+
+
+### Colab-assisted startup
+
+The APK first checks the hosted registry and backend health. An active local transfer retains its local backend. If the hosted service is unavailable, the app opens the configured notebook in the system browser. Sign in to Google if necessary, choose Runtime > Run all, and return to StoreLimitless. The app shows an indeterminate progress bar with elapsed time, polls the hosted registry and health, and selects the hosted backend when ready. Choose Start local server instead to skip the wait, or wait up to approximately three minutes (plus any in-flight health request). Local startup then uses the existing 120-second readiness check. Android may suspend the activity in the background, so return to the app after initiating execution.
+
+The notebook can be shared as Viewer. Public Editor access is unsafe. The APK does not execute notebook code, store Google credentials, inject browser JavaScript, or bypass Google authorization. Official Colab CLI currently supports Linux/macOS, not Android; unattended execution requires a separately authorized, supported launcher. Colab usage remains subject to Google's runtime terms.
+
+Standalone JVM check (from the repository root, with Kotlin installed):
+
+```sh
+kotlinc android/app/src/main/java/com/storelimitless/mobile/ColabStartupWait.kt android/tests/ColabStartupWaitTest.kt -include-runtime -d /tmp/colab-startup-test.jar
+java -jar /tmp/colab-startup-test.jar
+```

@@ -1,16 +1,21 @@
 """Authenticated cloud watch parties. Redis stores all temporary collaboration state."""
 from __future__ import annotations
 
+import asyncio
+import json
 from asyncio import to_thread
+from time import monotonic
 from math import isfinite
 from typing import Literal
 
 from time import time
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from jose import JWTError, jwt
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from redis.exceptions import RedisError
+from backend.database.redis_server import Redis
 
 from backend.database.connection import POOL
 from backend.database import watch_party_store as store
@@ -352,7 +357,7 @@ async def set_playback(room_id: UUID, body: Playback, username: str = Depends(we
             current["tracks"] = {kind: track.model_dump() if track else None for kind, track in body.tracks.items()}
         change.dirty = True
 
-    await store.mutate(room_id, playback)
+    await store.mutate(room_id, playback, event="playback")
     return {"ok": True}
 
 
@@ -385,6 +390,248 @@ async def end_party(room_id: UUID, username: str = Depends(website_user)):
 
     await store.mutate(room_id, end)
     return {"ok": True}
+
+
+
+# WebSocket messages are deliberately small. Media remains on HTTP Range.
+WS_AUTH_TIMEOUT = 8
+WS_SEND_TIMEOUT = 5
+WS_HEARTBEAT = 5
+WS_RECONCILE = 20
+WS_MAX_MESSAGE = 16384
+
+
+async def socket_send(socket, data):
+    await asyncio.wait_for(socket.send_json(data), timeout=WS_SEND_TIMEOUT)
+
+
+async def socket_receive(socket):
+    text = await socket.receive_text()
+    if len(text.encode("utf-8")) > WS_MAX_MESSAGE:
+        fail(413, "Watch party message is too large.")
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        fail(400, "Invalid watch party message.")
+    if not isinstance(data, dict):
+        fail(400, "Invalid watch party message.")
+    return data
+
+
+async def socket_auth(socket):
+    if IS_ANDROID:
+        fail(404, "Watch party requires the hosted backend.")
+    data = await asyncio.wait_for(socket_receive(socket), timeout=WS_AUTH_TIMEOUT)
+    token = data.get("token")
+    if data.get("type") != "auth" or not isinstance(token, str) or len(token) > 8192:
+        fail(401, "Authentication is required.")
+    username = await get_current_username(token)
+    return data, token, username
+
+
+async def subscribe_ready(pubsub, channel):
+    # Wait for the subscription acknowledgement before reading the initial
+    # snapshot; otherwise a mutation between read and subscribe can disappear.
+    await pubsub.subscribe(channel)
+    async def wait_ack():
+        while True:
+            event = await pubsub.get_message(ignore_subscribe_messages=False, timeout=1)
+            if event and event["type"] == "subscribe":
+                return
+    await asyncio.wait_for(wait_ack(), timeout=WS_AUTH_TIMEOUT)
+
+
+async def next_invalidation(pubsub):
+    # Redis blocks waiting for the next published event; no HTTP snapshot polling.
+    while True:
+        event = await pubsub.get_message(ignore_subscribe_messages=True, timeout=None)
+        if event and event["type"] == "message":
+            return event["data"]
+
+
+async def socket_loop(socket, pubsub, on_message, on_event, on_check):
+    """One writer per connection, bounded sends, no unbounded application queue."""
+    read_task = asyncio.create_task(socket_receive(socket))
+    event_task = asyncio.create_task(next_invalidation(pubsub))
+    deadline = monotonic() + WS_HEARTBEAT
+    try:
+        while True:
+            done, _ = await asyncio.wait((read_task, event_task), timeout=max(0, deadline - monotonic()),
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if read_task in done:
+                data = read_task.result()
+                await on_message(data)
+                read_task = asyncio.create_task(socket_receive(socket))
+            if event_task in done:
+                event = event_task.result()
+                # Drain a bounded burst, collapsing superseded timeline updates.
+                # A structural change takes priority over playback-only updates.
+                for _ in range(31):
+                    extra = await pubsub.get_message(ignore_subscribe_messages=True, timeout=0)
+                    if not extra:
+                        break
+                    if extra["type"] == "message" and extra["data"] != "playback":
+                        event = extra["data"]
+                await on_event(event)
+                event_task = asyncio.create_task(next_invalidation(pubsub))
+            if monotonic() >= deadline:
+                await on_check()
+                deadline = monotonic() + WS_HEARTBEAT
+    finally:
+        for task in (read_task, event_task):
+            task.cancel()
+        await asyncio.gather(read_task, event_task, return_exceptions=True)
+
+
+async def socket_failure(socket, error):
+    if isinstance(error, HTTPException):
+        code, detail = error.status_code, str(error.detail)
+    elif isinstance(error, ValidationError):
+        code, detail = 422, "Invalid watch party message."
+    else:
+        code, detail = 503, "Watch party connection interrupted. Reconnecting."
+    try:
+        await socket_send(socket, {"type": "error", "status": code, "detail": detail})
+        await asyncio.wait_for(socket.close(code=4000 + code if code in (401, 403, 404, 410, 413, 422) else 1013),
+                               timeout=WS_SEND_TIMEOUT)
+    except (WebSocketDisconnect, RuntimeError, OSError, asyncio.TimeoutError):
+        pass
+
+
+@router.websocket("/ws/notifications")
+async def notifications_socket(socket: WebSocket):
+    await socket.accept()
+    try:
+        _, token, username = await socket_auth(socket)
+        async with Redis.redis.pubsub() as pubsub:
+            await subscribe_ready(pubsub, store.inbox_channel(username))
+            async def send_notifications():
+                await socket_send(socket, {"type": "notifications", **await notifications(username)})
+            await send_notifications()
+            last_full = monotonic()
+
+            async def on_message(data):
+                if data.get("type") != "ping":
+                    fail(422, "Unsupported notification message.")
+                await socket_send(socket, {"type": "pong", "id": data.get("id")})
+
+            async def on_event(_):
+                nonlocal last_full
+                await get_current_username(token)
+                await send_notifications()
+                last_full = monotonic()
+
+            async def on_check():
+                nonlocal last_full
+                await get_current_username(token)
+                # Pub/Sub is not durable. Reconcile infrequently on the server
+                # to recover missed events, file deletion and room expiry.
+                if monotonic() - last_full >= WS_RECONCILE:
+                    await send_notifications()
+                    last_full = monotonic()
+
+            await socket_loop(socket, pubsub, on_message, on_event, on_check)
+    except WebSocketDisconnect:
+        pass
+    except (HTTPException, ValidationError, RedisError, asyncio.TimeoutError, OSError, RuntimeError) as error:
+        await socket_failure(socket, error)
+
+
+@router.websocket("/ws/{room_id}")
+async def room_socket(socket: WebSocket, room_id: UUID):
+    await socket.accept()
+    username = None
+    presence_id = None
+    try:
+        auth, token, username = await socket_auth(socket)
+        try:
+            presence_id = UUID(str(auth.get("presence_id")))
+            cursor = auth.get("after", 0)
+            if type(cursor) is not int or not 0 <= cursor <= 2**53 - 1:
+                raise ValueError()
+        except (ValueError, TypeError):
+            fail(422, "Invalid room connection parameters.")
+        room, _, _ = await checked_room(room_id, username)
+        generation = room["generation"]
+        async with Redis.redis.pubsub() as pubsub:
+            await subscribe_ready(pubsub, store.room_channel(room_id))
+            await request_join(room_id, username)
+            last_full = 0.0
+
+            async def full_snapshot():
+                nonlocal cursor, last_full
+                current = await store.get_room(room_id)
+                authorize(current, username, generation=generation)
+                while True:
+                    data = await snapshot(room_id, after=cursor, username=username, token=token, presence_id=presence_id)
+                    await socket_send(socket, {"type": "snapshot", "data": data})
+                    messages = data.get("messages", [])
+                    if messages:
+                        cursor = messages[-1]["id"]
+                    if len(messages) < 200:
+                        break
+                last_full = monotonic()
+
+            async def push_playback():
+                current = await store.get_room(room_id)
+                status = authorize(current, username, generation=generation)
+                if status in ("owner", "approved"):
+                    await socket_send(socket, {"type": "playback", "state": playback_snapshot(current, time())})
+
+            await full_snapshot()
+
+            async def on_message(data):
+                kind = data.get("type")
+                if kind == "ping":
+                    await socket_send(socket, {"type": "pong", "id": data.get("id")})
+                    return
+                if kind != "playback":
+                    fail(422, "Unsupported watch party message.")
+                # Never trust a client-provided role, room ID or sender.
+                await get_current_username(token)
+                current = await store.get_room(room_id)
+                authorize(current, username, owner_only=True, generation=generation)
+                body = Playback.model_validate(data.get("state"))
+                await set_playback(room_id, body, username)
+                await socket_send(socket, {"type": "ack", "id": data.get("id")})
+
+            async def on_event(event):
+                if event == "playback":
+                    await push_playback()
+                else:
+                    await get_current_username(token)
+                    await full_snapshot()
+
+            async def on_check():
+                await get_current_username(token)
+                if monotonic() - last_full >= WS_RECONCILE:
+                    await full_snapshot()
+                else:
+                    # Presence lease refresh and host timeout without asking the
+                    # browser to fetch a snapshot. No chat/file SQL on each tick.
+                    def heartbeat(change):
+                        status = authorize(change.room, username, generation=generation)
+                        if status in ("owner", "approved"):
+                            now = time()
+                            expire_presence(change, now)
+                            if status == "approved":
+                                touch_presence(change, username, presence_id, now)
+                    await store.mutate(room_id, heartbeat)
+                    await push_playback()
+
+            await socket_loop(socket, pubsub, on_message, on_event, on_check)
+    except WebSocketDisconnect:
+        pass
+    except (HTTPException, ValidationError, RedisError, asyncio.TimeoutError, OSError, RuntimeError) as error:
+        await socket_failure(socket, error)
+    finally:
+        if username is not None and presence_id is not None:
+            try:
+                # Account-level presence is deduplicated across tabs. Remove
+                # the disconnected tab; reconnect uses a fresh presence UUID.
+                await asyncio.wait_for(leave_party(room_id, Presence(presence_id=presence_id), username), timeout=3)
+            except (HTTPException, RedisError, asyncio.TimeoutError, OSError, RuntimeError):
+                pass
 
 
 def validate_stream_file(room):

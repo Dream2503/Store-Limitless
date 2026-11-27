@@ -46,6 +46,14 @@ export default function useNativeWatchPartyPlayback(stateRef, bridge, party, act
                 memory.serial = state.seekSerial;
                 memory.seekId = partyId();
             }
+            // Check local Media3 state frequently, but send only on a control
+            // transition or heartbeat. Do not create a network polling loop.
+            const signature = JSON.stringify([Boolean(state.playing), Boolean(state.playWhenReady),
+                Boolean(state.buffering), Boolean(state.ended), state.playbackRate, memory.seekId, tracks]);
+            const now = performance.now();
+            if (signature === memory.signature && now - memory.lastPublish < 1500) return;
+            memory.signature = signature;
+            memory.lastPublish = now;
             party.publish({
                 position: Math.max(0, Number(state.currentTime) || 0),
                 playing: Boolean(state.playing) && !state.ended,
@@ -63,8 +71,8 @@ export default function useNativeWatchPartyPlayback(stateRef, bridge, party, act
 
     useEffect(() => {
         if (!roomId || !active || !bridge) return;
-        history.current = {initialized:false, serial:null, seekId:null, guest:createGuestSyncState()};
-        const timer = window.setInterval(tick, owner ? 1000 : 500);
+        history.current = {initialized:false, serial:null, seekId:null, guest:createGuestSyncState(), signature:null, lastPublish:-Infinity};
+        const timer = window.setInterval(tick, owner ? 250 : 500);
         return () => {
             window.clearInterval(timer);
             history.current = null;

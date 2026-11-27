@@ -26,6 +26,14 @@ def index_key(username):
     return PREFIX + "inbox:" + username
 
 
+def room_channel(room_id):
+    return PREFIX + "events:room:" + str(room_id)
+
+
+def inbox_channel(username):
+    return PREFIX + "events:inbox:" + username
+
+
 def room_keys(room):
     prefix = room_key(room["id"]) + ":" + room["generation"] + ":"
     return prefix + "messages", prefix + "host-messages", prefix + "chat-ids"
@@ -77,7 +85,7 @@ class Change:
         self.dirty = True
 
 
-async def mutate(room_id, operation, *, initial=None, chat_id=None):
+async def mutate(room_id, operation, *, initial=None, chat_id=None, event=None):
     """Retry conflicts; callbacks must only change their in-memory Change object.
 
     The room key is the version guard for every associated key. Even presence
@@ -97,6 +105,7 @@ async def mutate(room_id, operation, *, initial=None, chat_id=None):
                     room = loads(raw) if raw is not None else loads(encode(initial))
                     public, private, dedup = room_keys(room)
                     duplicate = bool(chat_id is not None and await pipe.sismember(dedup, chat_id))
+                    previous_members = dict(room['members'])
                     change = Change(room, created=raw is None, duplicate=duplicate)
                     result = operation(change)
                     if not change.dirty:
@@ -122,6 +131,20 @@ async def mutate(room_id, operation, *, initial=None, chat_id=None):
                         pipe.zrem(index_key(username), room["id"])
                     if change.clear_messages:
                         pipe.delete(public, private, dedup)
+                    # Publish invalidations only after the authoritative writes
+                    # in the same Redis transaction. Never publish private data.
+                    membership_changed = previous_members != room["members"]
+                    if event == "playback":
+                        pipe.publish(room_channel(room_id), "playback")
+                    elif change.created or change.messages or membership_changed or change.index_add or change.index_remove or change.clear_messages:
+                        pipe.publish(room_channel(room_id), "room")
+                    affected = set(change.index_add) | set(change.index_remove)
+                    if membership_changed:
+                        affected.update(name for name in set(previous_members) | set(room["members"])
+                                        if previous_members.get(name) != room["members"].get(name))
+                        affected.add(room["owner"])
+                    for username in affected:
+                        pipe.publish(inbox_channel(username), "notifications")
                     await pipe.execute()
                     return room, result
             except WatchError:

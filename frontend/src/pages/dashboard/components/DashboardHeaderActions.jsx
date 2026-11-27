@@ -2,7 +2,7 @@ import {useEffect, useRef, useState} from "react";
 import {useNavigate} from "react-router-dom";
 import {useTheme} from "../../../theme-context.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
-import {partyRequest, watchPartiesAvailable} from "../watchPartyApi.js";
+import {connectPartySocket, watchPartiesAvailable} from "../watchPartyApi.js";
 
 export default function DashboardHeaderActions({active, loadingFiles, onForceRefresh}) {
     const navigate = useNavigate();
@@ -14,23 +14,12 @@ export default function DashboardHeaderActions({active, loadingFiles, onForceRef
     const enabled = watchPartiesAvailable();
     useEffect(() => {
         if (!active || !enabled) return;
-        const controller = new AbortController();
-        let timer;
-        const poll = async () => {
-            try {
-                const data = await partyRequest("/notifications", {signal: controller.signal});
-                if (!controller.signal.aborted) {
-                    setItems(data.items || []);
-                    setError("");
-                }
-            } catch {
-                if (!controller.signal.aborted) setError("Unable to refresh notifications.");
-            } finally {
-                if (!controller.signal.aborted) timer = window.setTimeout(poll, 4000);
-            }
-        };
-        void poll();
-        return () => { controller.abort(); window.clearTimeout(timer); };
+        const connection = connectPartySocket("/notifications", {
+            onData: data => { if (data.type === "notifications") setItems(data.items || []); },
+            onConnection: connected => setError(connected ? "" : "Reconnecting to notifications…"),
+            onTerminal: detail => setError(detail),
+        });
+        return () => connection.close();
     }, [active, enabled]);
     useEffect(() => {
         if (!menu) return;

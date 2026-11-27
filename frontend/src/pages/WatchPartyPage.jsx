@@ -2,7 +2,7 @@ import {useCallback, useEffect, useRef, useState} from "react";
 import {useLocation, useNavigate, useParams} from "react-router-dom";
 import {VideoPlayer} from "./dashboard/components/ViewFile.jsx";
 import InviteDialog from "./dashboard/components/InviteDialog.jsx";
-import {createPartyPresence, partyId, partyRequest, watchPartiesAvailable, watchStreamUrl} from "./dashboard/watchPartyApi.js";
+import {connectPartySocket, partyId, partyRequest, watchPartiesAvailable, watchStreamUrl} from "./dashboard/watchPartyApi.js";
 
 function EndRoomDialog({busy, error, onCancel, onConfirm}) {
     const dialogRef = useRef(null);
@@ -78,97 +78,47 @@ export default function WatchPartyPage() {
     const cursor = useRef(0);
     const chatList = useRef(null);
     const pinned = useRef(true);
-    const pollRef = useRef(null);
-    const playbackQueue = useRef({latest: null, running: false, controller: null});
+    const socketRef = useRef(null);
     const chatRetry = useRef(null);
 
     useEffect(() => {
         if (!enabled) return;
-        const controller = new AbortController();
-        const presence = createPartyPresence(base);
-        let timer, joined = false, running = false, requestedPresence = false;
-        const leave = () => {
-            controller.abort();
-            window.clearTimeout(timer);
-            if (requestedPresence) presence.leave();
-        };
-        // A bfcache page can resume the same polling effect. Let the server
-        // expire it naturally instead of permanently closing its presence ID.
-        const pageHide = event => { if (!event.persisted) leave(); };
-        const poll = async () => {
-            if (controller.signal.aborted || running) return;
-            window.clearTimeout(timer);
-            running = true;
-            let more = false;
-            try {
-                if (!joined) {
-                    await partyRequest(base + "/join", {method:"POST", signal:controller.signal});
-                    joined = true;
+        cursor.current = 0;
+        const connection = connectPartySocket(base, {
+            auth: () => ({presence_id: partyId(), after: cursor.current}),
+            onConnection: connected => setConnectionError(connected ? "" : "Connection interrupted. Reconnecting to the watch party…"),
+            onTerminal: detail => setTerminal(detail),
+            onData: (event, received) => {
+                if (event.type === "snapshot") {
+                    const data = event.data;
+                    setReceivedAt(received);
+                    setRoom(data);
+                    if (data.messages?.length) {
+                        const incoming = data.messages.filter(message => message.id > cursor.current);
+                        if (incoming.length) {
+                            cursor.current = incoming.at(-1).id;
+                            setMessages(previous => [...previous, ...incoming]);
+                        }
+                    }
+                    if (data.status === "declined") connection.close();
+                } else if (event.type === "playback") {
+                    setReceivedAt(received);
+                    setRoom(previous => previous?.state && event.state.revision >= previous.state.revision
+                        ? {...previous, state: event.state} : previous);
                 }
-                const sentAt = performance.now();
-                requestedPresence = true;
-                const data = await partyRequest(base + "?after=" + cursor.current + "&presence_id=" + presence.id, {signal:controller.signal});
-                if (controller.signal.aborted) return;
-                setReceivedAt(performance.now() - Math.min(1000, (performance.now() - sentAt) / 2));
-                setRoom(data);
-                setConnectionError("");
-                if (data.status === "declined") { controller.abort(); return; }
-                if (data.messages?.length) {
-                    const incoming = data.messages;
-                    cursor.current = incoming.at(-1).id;
-                    more = incoming.length === 200;
-                    setMessages(previous => [...previous, ...incoming]);
-                }
-            } catch (err) {
-                if (controller.signal.aborted) return;
-                if ([401,403,404,410,422].includes(err.status)) {
-                    setTerminal(err.message);
-                    controller.abort();
-                } else setConnectionError("Connection interrupted. Reconnecting to the watch party…");
-            } finally {
-                running = false;
-                if (!controller.signal.aborted) timer = window.setTimeout(poll, more ? 0 : 1000);
-            }
-        };
-        pollRef.current = poll;
+            },
+        });
+        socketRef.current = connection;
+        const pageHide = event => { if (!event.persisted) connection.close(); };
         window.addEventListener("pagehide", pageHide);
-        void poll();
         return () => {
             window.removeEventListener("pagehide", pageHide);
-            leave();
-            pollRef.current = null;
+            connection.close();
+            socketRef.current = null;
         };
     }, [base, enabled]);
 
-    const publish = useCallback((state) => {
-        // Keep at most one in-flight host update; superseded samples are
-        // replaced by the newest state so a slow tunnel cannot reorder seeks.
-        const queue = playbackQueue.current;
-        if (!queue.controller || queue.controller.signal.aborted) return;
-        queue.latest = state;
-        if (queue.running) return;
-        queue.running = true;
-        const drain = async () => {
-            while (queue.latest && !queue.controller.signal.aborted) {
-                const next = queue.latest;
-                queue.latest = null;
-                try {
-                    await partyRequest(base + "/playback", {method:"PUT", body:next, signal:queue.controller.signal});
-                } catch (err) {
-                    if (!queue.controller.signal.aborted) setActionError(err.message || "Playback synchronization interrupted.");
-                    break;
-                }
-            }
-            queue.running = false;
-        };
-        void drain();
-    }, [base]);
-
-    useEffect(() => {
-        const queue = {latest: null, running: false, controller: new AbortController()};
-        playbackQueue.current = queue;
-        return () => queue.controller.abort();
-    }, [base]);
+    const publish = useCallback(state => socketRef.current?.publish(state), []);
 
     useEffect(() => {
         if (pinned.current && chatList.current) chatList.current.scrollTop = chatList.current.scrollHeight;
@@ -177,7 +127,6 @@ export default function WatchPartyPage() {
     const act = async (path, body) => {
         setActionError("");
         await partyRequest(base + path, {method:"POST", body});
-        void pollRef.current?.();
     };
     const decide = async (username, approve) => {
         if (decisionBusy) return;

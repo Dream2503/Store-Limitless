@@ -121,7 +121,7 @@ internal object BackendSelection {
             path == "vite.svg" || path.startsWith("assets/") -> path
             path == "index.html" || path.isEmpty() || first in setOf(
                 "home", "guide", "login", "signup", "upload", "upload-tray",
-                "clipboard", "dashboard", "view", "watch-party", "f", "s"
+                "clipboard", "dashboard", "view", "f", "s"
             ) -> "index.html"
             else -> return denied()
         }

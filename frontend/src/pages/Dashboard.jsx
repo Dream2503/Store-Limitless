@@ -17,6 +17,7 @@ import useGlobalFileSearch from "./dashboard/hooks/useGlobalFileSearch.js";
 import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
 import {syncClipboardCache} from "./dashboard/clipboardCache.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
+import {sidebarSwipe} from "./dashboard/mobileGestures.js";
 import {decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, makeSelectionViewKey} from "./dashboard/utils.js";
 
 /** @typedef {"files" | "trash"} DashboardTab */
@@ -2499,36 +2500,52 @@ export default function DashboardPage({active = true} = {}) {
     const isEmpty = filteredFiles.length === 0 && filteredFolders.length === 0;
     const isSearchBusy = isSearching && searchLoading;
 
-    // Rightward swipe on mobile web; retain the native app's existing leftward gesture.
-    // Keep native scrolling and the file long-press/drag gesture independent.
+    // Both horizontal directions open the mobile drawer. Swipe left on an
+    // open drawer to dismiss it. Do not steal scroll, long-press or form input.
     const startSidebarSwipe = (event) => {
         sidebarSwipeRef.current = null;
         sidebarSwipeClickUntilRef.current = 0;
-        if (!active || !isDashboardRoute || sidebarOpen || !window.matchMedia("(max-width: 767px)").matches
+        if (!active || !isDashboardRoute || !window.matchMedia("(max-width: 767px) and (any-pointer: coarse)").matches
             || event.touches.length !== 1 || showFolderModal || showUploadModal || showStorageAnalyzer
             || shareDialog || zipDownloadPrompt || pasteDialogOpen || confirmAction || moveDialogItems
             || renameTarget || detailsTarget || detailsSelection || contextMenu || movingItems
             || selectedItems.size || touchSelectionModeRef.current) return;
         const target = event.target;
-        if (!(target instanceof Element) || !selectionSurfaceRef.current?.contains(target)
-            || target.closest("button, input, textarea, select, a, [contenteditable], [role='dialog'], [data-selection-ignore]")) return;
-        const direction = window.AndroidTransfers ? -1 : 1;
-        // Do not steal a swipe that can scroll a horizontally overflowing table.
-        for (let node = target; node && node !== selectionSurfaceRef.current; node = node.parentElement) {
-            if (/auto|scroll/.test(window.getComputedStyle(node).overflowX)
-                && (direction === 1 ? node.scrollLeft > 2 : node.scrollLeft < node.scrollWidth - node.clientWidth - 2)) return;
+        if (!(target instanceof Element)
+            || target.closest("input, textarea, select, [contenteditable], [role='dialog'], input[type='range']")) return;
+        // When closed, don't start gestures on interactive file action controls.
+        // The drawer itself can be dismissed over its buttons without tapping them.
+        if (!sidebarOpen && target.closest("button, a, [data-selection-ignore]")) return;
+        let allowLeft = true, allowRight = true;
+        for (let node = target; node && node !== event.currentTarget; node = node.parentElement) {
+            if (/auto|scroll/.test(window.getComputedStyle(node).overflowX)) {
+                if (node.scrollLeft > 2) allowRight = false;
+                if (node.scrollLeft < node.scrollWidth - node.clientWidth - 2) allowLeft = false;
+            }
         }
         const touch = event.touches[0];
-        sidebarSwipeRef.current = {id: touch.identifier, x: touch.clientX, y: touch.clientY, time: event.timeStamp, direction};
+        sidebarSwipeRef.current = {id: touch.identifier, x: touch.clientX, y: touch.clientY,
+            time: event.timeStamp, open: sidebarOpen, allowLeft, allowRight};
     };
 
     const moveSidebarSwipe = (event) => {
         const start = sidebarSwipeRef.current;
         if (!start) return;
         const touch = event.touches[0];
-        if (event.touches.length !== 1 || touch.identifier !== start.id
-            || Math.abs(touch.clientY - start.y) > 40 || (touch.clientX - start.x) * start.direction < -20) {
+        if (event.touches.length !== 1 || !touch || touch.identifier !== start.id) {
             sidebarSwipeRef.current = null;
+            return;
+        }
+        const dx = touch.clientX - start.x;
+        const dy = touch.clientY - start.y;
+        if (Math.abs(dy) > 30 && Math.abs(dy) > Math.abs(dx)) sidebarSwipeRef.current = null;
+        else if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.6
+            && (dx < 0 ? start.allowLeft : start.allowRight)) {
+            // A recognized horizontal motion cancels the pending file long press.
+            if (touchGestureRef.current && !touchGestureRef.current.longPressed) {
+                window.clearTimeout(touchGestureRef.current.timer);
+                touchGestureRef.current = null;
+            }
         }
     };
 
@@ -2536,18 +2553,17 @@ export default function DashboardPage({active = true} = {}) {
         const start = sidebarSwipeRef.current;
         sidebarSwipeRef.current = null;
         if (!start || event.touches.length || touchGestureRef.current?.longPressed
-            || moveDragRef.current || dragStateRef.current?.dragging || !active || sidebarOpen) return;
+            || moveDragRef.current || dragStateRef.current?.dragging || !active || start.open !== sidebarOpen) return;
         const touch = Array.from(event.changedTouches).find((item) => item.identifier === start.id);
         if (!touch) return;
-        const distance = (touch.clientX - start.x) * start.direction;
-        const vertical = Math.abs(touch.clientY - start.y);
-        if (distance < 72 || distance < vertical * 1.6 || event.timeStamp - start.time > 650) return;
+        const next = sidebarSwipe(touch.clientX - start.x, touch.clientY - start.y,
+            event.timeStamp - start.time, start.open, start.allowLeft, start.allowRight);
+        if (next === null) return;
         if (event.cancelable) event.preventDefault();
-        // Stop any pending long-press and ignore the swipe's synthesized click.
         if (touchGestureRef.current) window.clearTimeout(touchGestureRef.current.timer);
         touchGestureRef.current = null;
         sidebarSwipeClickUntilRef.current = Date.now() + 400;
-        setSidebarOpen(true);
+        setSidebarOpen(next);
     };
 
     return (<div
@@ -2562,7 +2578,7 @@ export default function DashboardPage({active = true} = {}) {
         onTouchEndCapture={finishSidebarSwipe}
         onTouchCancelCapture={() => { sidebarSwipeRef.current = null; }}
         onClickCapture={(event) => {
-            if (Date.now() < sidebarSwipeClickUntilRef.current && selectionSurfaceRef.current?.contains(event.target)) {
+            if (Date.now() < sidebarSwipeClickUntilRef.current && event.detail !== 0) {
                 event.preventDefault();
                 event.stopPropagation();
                 sidebarSwipeClickUntilRef.current = 0;
@@ -2609,7 +2625,7 @@ export default function DashboardPage({active = true} = {}) {
         </div>
 
         {/* Mobile sidebar */}
-        {sidebarOpen && (<div className="fixed inset-0 z-50 flex md:hidden">
+        {sidebarOpen && (<div className="fixed inset-0 z-50 flex touch-pan-y md:hidden">
             <div className="flex-shrink-0">
                 <Sidebar
                     activeTab={activeTab}

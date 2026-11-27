@@ -893,7 +893,7 @@ internal class NativeMedia3Controller(
             )
             savedOrientation = activity.requestedOrientation
             contentRoot.setPadding(0, 0, 0, 0)
-            activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR
+            activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
             activity.window.decorView.systemUiVisibility =
                 android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
                     android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or

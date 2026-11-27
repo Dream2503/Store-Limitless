@@ -5,6 +5,7 @@ import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils
 import {API_URL, STABLE_API_PROXY_ORIGIN} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
+import {fullscreenSwipe} from "../mobileGestures.js";
 import {subtitleLayout, positionDefaultCues} from "./subtitleLayout.js";
 import {describeVideoError, checkMatroskaStream} from "./videoPlaybackErrors.js";
 import {attachBrowserMatroskaPlayer, isMatroskaVideo, mapDetectedSourceTracks, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
@@ -1001,24 +1002,38 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         showCenterFeedback(nextMuted ? "muted" : "volume", nextMuted ? "Muted" : Math.round(volume * 100) + "%");
     }, [applyBrowserVolume, isNativeMedia3, muted, nativeBridge, showCenterFeedback, volume]);
 
-    const toggleFullscreen = useCallback(async () => {
+    const setPlayerFullscreen = useCallback(async (enabled) => {
         const target = wrapRef.current;
-        if (!target) return;
+        if (!target || !active) return;
         if (isNativeMedia3) {
-            const nextFullscreen = !fullscreen;
-            setFullscreen(nextFullscreen);
-            nativeBridge.setNativeVideoFullscreen?.(nextFullscreen);
+            // Media3 stays attached; only the native surface and React layout change.
+            setFullscreen(enabled);
+            nativeBridge.setNativeVideoFullscreen?.(enabled);
             revealControls();
             return;
         }
         try {
-            if (document.fullscreenElement) await document.exitFullscreen();
-            else if (target.requestFullscreen) await target.requestFullscreen();
-            else if (target.webkitRequestFullscreen) target.webkitRequestFullscreen();
+            const current = document.fullscreenElement || document.webkitFullscreenElement;
+            if (!enabled && current === target) {
+                if (document.exitFullscreen) await document.exitFullscreen();
+                else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+            } else if (enabled && !current) {
+                if (target.requestFullscreen) await target.requestFullscreen();
+                else if (target.webkitRequestFullscreen) await target.webkitRequestFullscreen();
+                // Do not lock a phone to one landscape direction. The browser
+                // and OS decide the current rotation; portrait remains valid.
+                if (window.matchMedia("(any-pointer: coarse)").matches) {
+                    try { window.screen.orientation?.unlock?.(); } catch { /* browser policy */ }
+                }
+            }
         } catch {
             // Fullscreen can be unavailable in embedded or permission-restricted browsers.
         }
-    }, [fullscreen, isNativeMedia3, nativeBridge, revealControls]);
+    }, [active, isNativeMedia3, nativeBridge, revealControls]);
+
+    const toggleFullscreen = useCallback(() => setPlayerFullscreen(
+        isNativeMedia3 ? !fullscreen : !(document.fullscreenElement || document.webkitFullscreenElement)
+    ), [fullscreen, isNativeMedia3, setPlayerFullscreen]);
 
     const toggleCaptions = useCallback(() => {
         setTrackMenuType("text");
@@ -1251,9 +1266,16 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
     }, [isNativeMedia3, nativeBridge]);
 
     const handleSurfacePointerDown = useCallback((event) => {
-        if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
-        if (event.pointerType !== "touch" || !event.isPrimary) return;
-        surfaceTouchRef.current = {id: event.pointerId, x: event.clientX, y: event.clientY, moved: false};
+        if (event.pointerType !== "touch") return;
+        if (!event.isPrimary) {
+            surfaceTouchRef.current = null;
+            restoreLongPressSpeed();
+            return;
+        }
+        if (event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button, input, select, a")) return;
+        surfaceTouchRef.current = {id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp, moved: false};
+        // Capture only a touch that starts on the video surface, never controls.
+        try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch { /* optional */ }
 
         window.clearTimeout(longPressTimerRef.current);
         longPressActiveRef.current = false;
@@ -1281,7 +1303,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             revealControls();
             longPressTimerRef.current = null;
         }, 500);
-    }, [isNativeMedia3, nativeBridge, playbackRate, playing, revealControls]);
+    }, [isNativeMedia3, nativeBridge, playbackRate, playing, revealControls, restoreLongPressSpeed]);
 
     // A release outside the video surface must still cancel the temporary speed.
     useEffect(() => {
@@ -1317,7 +1339,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         surfaceTouchRef.current = null;
         const longPressed = restoreLongPressSpeed();
         if (!start || start.id !== event.pointerId) return;
-        if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
         const video = videoRef.current;
         const surface = isNativeMedia3 ? wrapRef.current : video;
         if (!surface) return;
@@ -1332,7 +1353,19 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         ignoreNextClickRef.current = true;
         window.clearTimeout(ignoreClickTimerRef.current);
         ignoreClickTimerRef.current = window.setTimeout(() => { ignoreNextClickRef.current = false; }, 500);
-        if (longPressed || start.moved || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 12) {
+        const dx = event.clientX - start.x;
+        const dy = event.clientY - start.y;
+        const isFullscreen = isNativeMedia3 ? fullscreen
+            : (document.fullscreenElement || document.webkitFullscreenElement) === wrapRef.current;
+        const swipe = !longPressed && fullscreenSwipe(dx, dy, now - start.time, isFullscreen);
+        if (typeof swipe === "boolean" && !longPressed) {
+            lastTouchTapRef.current = {side: "", time: 0};
+            window.clearTimeout(clickTimerRef.current);
+            clickTimerRef.current = null;
+            void setPlayerFullscreen(swipe);
+            return;
+        }
+        if (longPressed || start.moved || Math.hypot(dx, dy) > 12) {
             lastTouchTapRef.current = {side: "", time: 0};
             if (longPressed) revealControls();
             return;
@@ -1352,7 +1385,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             toggleSurfaceControls();
             lastTouchTapRef.current = {side, time: now};
         }
-    }, [isNativeMedia3, restoreLongPressSpeed, revealControls, seekBy, toggleSurfaceControls]);
+    }, [fullscreen, isNativeMedia3, restoreLongPressSpeed, revealControls, seekBy, setPlayerFullscreen, toggleSurfaceControls]);
 
     const handleVideoClick = useCallback((event) => {
         if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
@@ -1660,14 +1693,17 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
     }, [muted, playbackRate, volume]);
 
     useEffect(() => {
-        const handleFullscreenChange = () => setFullscreen(Boolean(document.fullscreenElement));
+        if (isNativeMedia3) return;
+        const handleFullscreenChange = () => setFullscreen(
+            (document.fullscreenElement || document.webkitFullscreenElement) === wrapRef.current);
+
         document.addEventListener("fullscreenchange", handleFullscreenChange);
         document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
         return () => {
             document.removeEventListener("fullscreenchange", handleFullscreenChange);
             document.removeEventListener("webkitfullscreenchange", handleFullscreenChange);
         };
-    }, []);
+    }, [isNativeMedia3]);
 
     useEffect(() => {
         if (playing && !showShortcuts) {
@@ -1782,6 +1818,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         >
             <style>{PLAYER_STYLES
                 + ".ytp-paused-clean .ytp-center,.ytp-paused-clean .ytp-feedback,.ytp-paused-clean .ytp-seek,.ytp-paused-clean .ytp-controls{visibility:hidden;opacity:0;pointer-events:none}"
+                + "@media(any-pointer:coarse){.ytp-video,.ytp-native-media3{touch-action:none;overscroll-behavior:contain}}"
                 + ".ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px;}"
                 + ".ytp-video::cue{font-size:var(--caption-size,18px);background-color:rgba(0,0,0,.55)!important;text-shadow:0 1px 2px #000;}"
                 + (isNativeMedia3

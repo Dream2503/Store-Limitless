@@ -12,3 +12,31 @@ export function sidebarSwipe(dx, dy, elapsed, open, allowLeft = true, allowRight
     if (!open) return true;
     return dx < 0 ? false : null;
 }
+
+
+export function drawerProgress(dx, width, open, direction) {
+    if (!Number.isFinite(dx) || !Number.isFinite(width) || width <= 0) return open ? 1 : 0;
+    const distance = open ? dx : dx * direction;
+    return Math.max(0, Math.min(1, (open ? 1 : 0) + distance / width));
+}
+
+export function interpolateVideoRect(from, to, progress) {
+    const t = Math.max(0, Math.min(1, progress));
+    return Object.fromEntries(["left", "top", "width", "height"].map(key =>
+        [key, from[key] + (to[key] - from[key]) * t]));
+}
+
+export function videoSwipeProgress(dy, height, fullscreen) {
+    if (!Number.isFinite(dy) || !Number.isFinite(height) || height <= 0) return 0;
+    const distance = fullscreen ? dy : -dy;
+    return Math.max(0, Math.min(.92, distance / Math.max(180, height * .45)));
+}
+
+/** Reconstruct the inline rectangle after a physical rotation. */
+export function inlineVideoRect(saved, viewport) {
+    if (saved && Math.abs(saved.viewportWidth - viewport.width) < 2 &&
+        Math.abs(saved.viewportHeight - viewport.height) < 2) return saved.rect;
+    const width = Math.min(viewport.width, Math.max(1, viewport.height - 56) * 16 / 9);
+    return {left:(viewport.width - width)/2, top:Math.min(56, viewport.height/4),
+        width, height:width * 9 / 16};
+}

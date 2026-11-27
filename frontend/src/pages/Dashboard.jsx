@@ -17,7 +17,7 @@ import useGlobalFileSearch from "./dashboard/hooks/useGlobalFileSearch.js";
 import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
 import {syncClipboardCache} from "./dashboard/clipboardCache.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
-import {sidebarSwipe} from "./dashboard/mobileGestures.js";
+import {drawerProgress, sidebarSwipe} from "./dashboard/mobileGestures.js";
 import {decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, makeSelectionViewKey} from "./dashboard/utils.js";
 
 /** @typedef {"files" | "trash"} DashboardTab */
@@ -243,6 +243,7 @@ export default function DashboardPage({active = true} = {}) {
     const suppressClickRef = useRef(false);
     const touchGestureRef = useRef(null);
     const sidebarSwipeRef = useRef(null);
+    const mobileDrawerRef = useRef(null);
     const sidebarSwipeClickUntilRef = useRef(0);
     const lastTouchInteractionRef = useRef(0);
     const touchSelectionModeRef = useRef(false);
@@ -2500,10 +2501,22 @@ export default function DashboardPage({active = true} = {}) {
     const isEmpty = filteredFiles.length === 0 && filteredFolders.length === 0;
     const isSearchBusy = isSearching && searchLoading;
 
+    const clearDrawerDrag = () => {
+        const drawer = mobileDrawerRef.current;
+        if (!drawer) return;
+        delete drawer.dataset.dragging;
+        drawer.style.removeProperty("--sl-drawer-x");
+        drawer.style.removeProperty("--sl-drawer-opacity");
+    };
+    const cancelSidebarSwipe = () => {
+        sidebarSwipeRef.current = null;
+        clearDrawerDrag();
+    };
+
     // Both horizontal directions open the mobile drawer. Swipe left on an
     // open drawer to dismiss it. Do not steal scroll, long-press or form input.
     const startSidebarSwipe = (event) => {
-        sidebarSwipeRef.current = null;
+        cancelSidebarSwipe();
         sidebarSwipeClickUntilRef.current = 0;
         if (!active || !isDashboardRoute || !window.matchMedia("(max-width: 767px) and (any-pointer: coarse)").matches
             || event.touches.length !== 1 || showFolderModal || showUploadModal || showStorageAnalyzer
@@ -2525,7 +2538,7 @@ export default function DashboardPage({active = true} = {}) {
         }
         const touch = event.touches[0];
         sidebarSwipeRef.current = {id: touch.identifier, x: touch.clientX, y: touch.clientY,
-            time: event.timeStamp, open: sidebarOpen, allowLeft, allowRight};
+            time: event.timeStamp, open: sidebarOpen, allowLeft, allowRight, direction: 0};
     };
 
     const moveSidebarSwipe = (event) => {
@@ -2533,30 +2546,56 @@ export default function DashboardPage({active = true} = {}) {
         if (!start) return;
         const touch = event.touches[0];
         if (event.touches.length !== 1 || !touch || touch.identifier !== start.id) {
-            sidebarSwipeRef.current = null;
+            cancelSidebarSwipe();
             return;
         }
         const dx = touch.clientX - start.x;
         const dy = touch.clientY - start.y;
-        if (Math.abs(dy) > 30 && Math.abs(dy) > Math.abs(dx)) sidebarSwipeRef.current = null;
-        else if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.6
-            && (dx < 0 ? start.allowLeft : start.allowRight)) {
+        if (touchGestureRef.current?.longPressed || moveDragRef.current || dragStateRef.current?.dragging) {
+            cancelSidebarSwipe();
+            return;
+        }
+        if (!start.direction && Math.abs(dy) > 30 && Math.abs(dy) > Math.abs(dx)) {
+            cancelSidebarSwipe();
+            return;
+        }
+        if (!start.direction && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.6
+            && (dx < 0 ? start.allowLeft : start.allowRight) && (!start.open || dx < 0)) {
+            start.direction = dx < 0 ? -1 : 1;
+        }
+        if (start.direction) {
             // A recognized horizontal motion cancels the pending file long press.
             if (touchGestureRef.current && !touchGestureRef.current.longPressed) {
                 window.clearTimeout(touchGestureRef.current.timer);
                 touchGestureRef.current = null;
+            }
+            const drawer = mobileDrawerRef.current;
+            const width = drawer?.querySelector(".sl-mobile-drawer-panel")?.offsetWidth || 240;
+            const progress = drawerProgress(dx, width, start.open, start.direction);
+            if (drawer) {
+                drawer.dataset.dragging = "true";
+                drawer.style.setProperty("--sl-drawer-x", `${(progress - 1) * 100}%`);
+                drawer.style.setProperty("--sl-drawer-opacity", String(progress * .6));
             }
         }
     };
 
     const finishSidebarSwipe = (event) => {
         const start = sidebarSwipeRef.current;
-        sidebarSwipeRef.current = null;
+        cancelSidebarSwipe();
+        if (start?.direction) sidebarSwipeClickUntilRef.current = Date.now() + 400;
         if (!start || event.touches.length || touchGestureRef.current?.longPressed
             || moveDragRef.current || dragStateRef.current?.dragging || !active || start.open !== sidebarOpen) return;
         const touch = Array.from(event.changedTouches).find((item) => item.identifier === start.id);
         if (!touch) return;
-        const next = sidebarSwipe(touch.clientX - start.x, touch.clientY - start.y,
+        const dx = touch.clientX - start.x;
+        const dy = touch.clientY - start.y;
+        // A deliberate slow drag can commit if it crosses half the drawer.
+        // A quick swipe retains the existing short-distance threshold.
+        const width = mobileDrawerRef.current?.querySelector(".sl-mobile-drawer-panel")?.offsetWidth || 240;
+        const slowCommit = start.direction && Math.abs(dx) >= width / 2 && Math.abs(dx) > Math.abs(dy) * 1.6
+            && Math.sign(dx) === start.direction;
+        const next = slowCommit ? !start.open : sidebarSwipe(dx, dy,
             event.timeStamp - start.time, start.open, start.allowLeft, start.allowRight);
         if (next === null) return;
         if (event.cancelable) event.preventDefault();
@@ -2576,7 +2615,7 @@ export default function DashboardPage({active = true} = {}) {
         onTouchStartCapture={startSidebarSwipe}
         onTouchMoveCapture={moveSidebarSwipe}
         onTouchEndCapture={finishSidebarSwipe}
-        onTouchCancelCapture={() => { sidebarSwipeRef.current = null; }}
+        onTouchCancelCapture={cancelSidebarSwipe}
         onClickCapture={(event) => {
             if (Date.now() < sidebarSwipeClickUntilRef.current && event.detail !== 0) {
                 event.preventDefault();
@@ -2625,8 +2664,8 @@ export default function DashboardPage({active = true} = {}) {
         </div>
 
         {/* Mobile sidebar */}
-        {sidebarOpen && (<div className="fixed inset-0 z-50 flex touch-pan-y md:hidden">
-            <div className="flex-shrink-0">
+        <div ref={mobileDrawerRef} data-open={sidebarOpen ? "true" : "false"} aria-hidden={!sidebarOpen} className="sl-mobile-drawer fixed inset-0 z-50 flex touch-pan-y md:hidden">
+            <div className="sl-mobile-drawer-panel flex-shrink-0" inert={!sidebarOpen}>
                 <Sidebar
                     activeTab={activeTab}
                     onTabSelect={(tab) => {
@@ -2651,11 +2690,11 @@ export default function DashboardPage({active = true} = {}) {
                 />
             </div>
             <div
-                className="flex-1 bg-black/60"
+                className="sl-mobile-drawer-scrim absolute inset-0 bg-black"
                 onClick={() => setSidebarOpen(false)}
                 aria-hidden="true"
             />
-        </div>)}
+        </div>
 
         <DashboardWorkspace
             active={active}

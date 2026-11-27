@@ -1633,3 +1633,33 @@ html[data-theme="light"] .clipboard-page {
         transform: none;
     }
 }
+
+
+/* The closed drawer stays mounted so opening and closing never snap into view. */
+.sl-mobile-drawer {
+    --sl-drawer-x: -100%;
+    --sl-drawer-opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: visibility 0s linear 280ms;
+}
+.sl-mobile-drawer[data-open="true"] {
+    --sl-drawer-x: 0%;
+    --sl-drawer-opacity: .6;
+    visibility: visible;
+    pointer-events: auto;
+    transition-delay: 0s;
+}
+.sl-mobile-drawer[data-dragging="true"] { visibility: visible; transition-delay: 0s; }
+.sl-mobile-drawer-panel {
+    position: relative;
+    z-index: 1;
+    transform: translate3d(var(--sl-drawer-x),0,0);
+    transition: transform 280ms cubic-bezier(.2,.8,.2,1);
+}
+.sl-mobile-drawer-scrim { opacity: var(--sl-drawer-opacity); transition: opacity 280ms ease; }
+.sl-mobile-drawer[data-dragging="true"] .sl-mobile-drawer-panel,
+.sl-mobile-drawer[data-dragging="true"] .sl-mobile-drawer-scrim { transition: none; }
+@media(prefers-reduced-motion:reduce) {
+    .sl-mobile-drawer,.sl-mobile-drawer-panel,.sl-mobile-drawer-scrim { transition: none; }
+}

@@ -553,6 +553,9 @@ internal class NativeMedia3Controller(
         val pixelHeight = (height * density).roundToInt().coerceAtLeast(1)
         val params = (container.layoutParams as? FrameLayout.LayoutParams)
             ?: FrameLayout.LayoutParams(pixelWidth, pixelHeight)
+        if (params.width == pixelWidth && params.height == pixelHeight &&
+            params.leftMargin == left && params.topMargin == top &&
+            container.visibility == android.view.View.VISIBLE) return@onMain
         params.width = pixelWidth
         params.height = pixelHeight
         params.leftMargin = left

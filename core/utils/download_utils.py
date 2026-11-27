@@ -39,6 +39,7 @@ from core.config import TRANSFER_PATH
 from core.utils.discord_ import Discord
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.progress import Progress, TransferRateTracker
+from core.utils.torrent_performance import create_torrent_session, TorrentPerformanceMonitor, torrent_performance_settings
 from core.utils.upload_manager import (
     UPLOAD_CONCURRENCY,
     IngestionUploadTicket,
@@ -842,13 +843,7 @@ async def preview_torrent_files(link: str, timeout_seconds: int = 120) -> JsonOb
     deadline: float = monotonic() + timeout_seconds
 
     try:
-        session = cast("TorrentSession", libtorrent.session({
-            "listen_interfaces": "0.0.0.0:0",
-            "enable_dht": True,
-            "enable_lsd": True,
-            "enable_upnp": True,
-            "enable_natpmp": True,
-        }))
+        session = cast("TorrentSession", create_torrent_session(libtorrent, metadata_only=True))
         handle = session.add_torrent({"url": link, "save_path": str(preview_dir)})
 
         while True:
@@ -974,13 +969,7 @@ async def download_torrent_to_disk(
     processed_download: bool = False
 
     try:
-        torrent_session = cast("TorrentSession", libtorrent.session({
-            "listen_interfaces": "0.0.0.0:0",
-            "enable_dht": True,
-            "enable_lsd": True,
-            "enable_upnp": True,
-            "enable_natpmp": True,
-        }))
+        torrent_session = cast("TorrentSession", create_torrent_session(libtorrent))
         handle = torrent_session.add_torrent({"url": link, "save_path": str(temp_dir)})
 
         async for progress_value in wait_for_torrent_metadata(handle, progress, fallback_name):
@@ -1648,6 +1637,9 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
         file_offset = int(torrent_files.file_offset(index))
         chunk_size = max(1, int(storage.MAX_SIZE))
         available = 0
+        # Advance over pieces already verified for this file. Avoid scanning the
+        # same completed pieces on every 100 ms wake-up or chunk boundary.
+        next_piece = file_offset // piece_length
 
         while available < local_size:
             next_available = min(local_size, available + chunk_size)
@@ -1659,18 +1651,14 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 if current_handle is None:
                     raise RuntimeError("Torrent stopped before all file chunks were downloaded")
 
-                missing_piece = next(
-                    (
-                        piece
-                        for piece in range(first_piece, last_piece + 1)
-                        if not current_handle.have_piece(piece)
-                    ),
-                    None,
-                )
-                if missing_piece is None:
+                next_piece = max(next_piece, first_piece)
+                while next_piece <= last_piece and current_handle.have_piece(next_piece):
+                    next_piece += 1
+                if next_piece > last_piece:
                     break
 
-                raise_torrent_error(current_handle.status())
+                # The parent progress loop checks torrent errors centrally.
+                # This producer only advances verified contiguous ranges.
                 await sleep(0.1)
 
             # have_piece() is true only after the complete piece has passed its hash
@@ -1824,14 +1812,14 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
 
     try:
         write_log("INFO", storage, "TORRENT", file.username, f"Starting magnet download: {safe_link}")
-        torrent_session = cast("TorrentSession", libtorrent.session({
-            "listen_interfaces": "0.0.0.0:0",
-            "enable_dht": True,
-            "enable_lsd": True,
-            "enable_upnp": True,
-            "enable_natpmp": True,
-        }))
+        torrent_session = cast("TorrentSession", create_torrent_session(libtorrent))
         handle = torrent_session.add_torrent({"url": link, "save_path": str(temp_dir)})
+        monitor = TorrentPerformanceMonitor()
+        settings = torrent_performance_settings()
+        write_log("INFO", storage, "TORRENT", file.username,
+                  f"Torrent tuning: connections={settings.get('connections_limit', 'default')}, "
+                  f"request_queue={settings.get('max_out_request_queue', 'default')}, "
+                  f"download_limit={settings['download_rate_limit']} (0=unlimited)")
 
         async for progress_value in wait_for_torrent_metadata(handle, progress, file.name or "Torrent"):
             yield progress_value
@@ -2362,6 +2350,10 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             )
             progress.torrent_items = [dict(item) for item in tray_items]
 
+            diagnostic = monitor.sample(torrent_session, status, aggregate_download_speed, aggregate_upload_speed)
+            if diagnostic is not None:
+                write_log("INFO", storage, "TORRENT", file.username, diagnostic)
+
             peers = int(getattr(status, "num_peers", 0) or 0)
             seeds = int(getattr(status, "num_seeds", 0) or 0)
             uploading_any = any(item.get("status") == "uploading" for item in tray_items)
@@ -2386,7 +2378,9 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             # deliberately waits for every selected file upload task to finish.
             # Each producer exposes only verified contiguous 10 MiB ranges, and
             # upload_growing_file waits for the next safe range before sending it.
-            await sleep(0.1)
+            # Native network/disk threads continue independently; the Python
+            # progress and file-discovery loop need not query them ten times/sec.
+            await sleep(0.25)
 
         file.id = first_saved_id
         failed_count = sum(item.get("status") == "error" for item in tray_items)

@@ -292,7 +292,12 @@ def stream_ticket(room, username, session_id):
 @router.get("/{room_id}")
 async def snapshot(room_id: UUID, after: int = Query(0, ge=0), username: str = Depends(website_user),
                    token: str = Depends(OAuth2_scheme), presence_id: UUID | None = None):
+    return await room_snapshot(room_id, after, username, token, presence_id)
+
+
+async def room_snapshot(room_id, after, username, token, presence_id, generation=None):
     room, _, file = await checked_room(room_id, username)
+    authorize(room, username, generation=generation)
 
     def presence(change):
         status = authorize(change.room, username, generation=room["generation"])
@@ -319,10 +324,14 @@ async def snapshot(room_id: UUID, after: int = Query(0, ge=0), username: str = D
 
 @router.post("/{room_id}/leave")
 async def leave_party(room_id: UUID, body: Presence, username: str = Depends(website_user)):
+    return await remove_presence(room_id, body, username)
+
+
+async def remove_presence(room_id, body, username, generation=None):
     def leave(change):
         room = change.room
-        status = authorize(room, username)
-        if status == "owner":
+        status = authorize(room, username, generation=generation)
+        if status != "approved":
             return
         now = time()
         expire_presence(change, now)
@@ -342,13 +351,17 @@ async def leave_party(room_id: UUID, body: Presence, username: str = Depends(web
 
 @router.put("/{room_id}/playback")
 async def set_playback(room_id: UUID, body: Playback, username: str = Depends(website_user)):
+    room, _, _ = await checked_room(room_id, username, owner_only=True)
+    return await write_playback(room_id, body, username, room["generation"])
+
+
+async def write_playback(room_id, body, username, generation):
     if not isfinite(body.position) or not isfinite(body.rate):
         fail(400, "Invalid playback state.")
-    room, _, _ = await checked_room(room_id, username, owner_only=True)
 
     def playback(change):
         current = change.room
-        authorize(current, username, owner_only=True, generation=room["generation"])
+        authorize(current, username, owner_only=True, generation=generation)
         current.update(position=body.position, playing=body.playing and not body.buffering,
                        rate=body.rate, buffering=body.buffering, stamp=time(), revision=current["revision"] + 1)
         if body.seek_id is not None:
@@ -406,7 +419,12 @@ async def socket_send(socket, data):
 
 
 async def socket_receive(socket):
-    text = await socket.receive_text()
+    message = await socket.receive()
+    if message["type"] == "websocket.disconnect":
+        raise WebSocketDisconnect(message.get("code", 1000))
+    text = message.get("text")
+    if not isinstance(text, str):
+        fail(400, "Only JSON text messages are supported.")
     if len(text.encode("utf-8")) > WS_MAX_MESSAGE:
         fail(413, "Watch party message is too large.")
     try:
@@ -492,7 +510,7 @@ async def socket_failure(socket, error):
         code, detail = 503, "Watch party connection interrupted. Reconnecting."
     try:
         await socket_send(socket, {"type": "error", "status": code, "detail": detail})
-        await asyncio.wait_for(socket.close(code=4000 + code if code in (401, 403, 404, 410, 413, 422) else 1013),
+        await asyncio.wait_for(socket.close(code=4000 + code if code in (400, 401, 403, 404, 410, 413, 422) else 1013),
                                timeout=WS_SEND_TIMEOUT)
     except (WebSocketDisconnect, RuntimeError, OSError, asyncio.TimeoutError):
         pass
@@ -542,6 +560,7 @@ async def room_socket(socket: WebSocket, room_id: UUID):
     await socket.accept()
     username = None
     presence_id = None
+    generation = None
     try:
         auth, token, username = await socket_auth(socket)
         try:
@@ -563,7 +582,7 @@ async def room_socket(socket: WebSocket, room_id: UUID):
                 current = await store.get_room(room_id)
                 authorize(current, username, generation=generation)
                 while True:
-                    data = await snapshot(room_id, after=cursor, username=username, token=token, presence_id=presence_id)
+                    data = await room_snapshot(room_id, cursor, username, token, presence_id, generation)
                     await socket_send(socket, {"type": "snapshot", "data": data})
                     messages = data.get("messages", [])
                     if messages:
@@ -589,10 +608,12 @@ async def room_socket(socket: WebSocket, room_id: UUID):
                     fail(422, "Unsupported watch party message.")
                 # Never trust a client-provided role, room ID or sender.
                 await get_current_username(token)
-                current = await store.get_room(room_id)
-                authorize(current, username, owner_only=True, generation=generation)
                 body = Playback.model_validate(data.get("state"))
-                await set_playback(room_id, body, username)
+                # The initial snapshot and periodic reconciliation validate the
+                # file against PostgreSQL; the transaction checks the exact
+                # room generation and owner on every update. Stream requests
+                # continue to validate file access independently.
+                await write_playback(room_id, body, username, generation)
                 await socket_send(socket, {"type": "ack", "id": data.get("id")})
 
             async def on_event(event):
@@ -625,11 +646,11 @@ async def room_socket(socket: WebSocket, room_id: UUID):
     except (HTTPException, ValidationError, RedisError, asyncio.TimeoutError, OSError, RuntimeError) as error:
         await socket_failure(socket, error)
     finally:
-        if username is not None and presence_id is not None:
+        if username is not None and presence_id is not None and generation is not None:
             try:
                 # Account-level presence is deduplicated across tabs. Remove
                 # the disconnected tab; reconnect uses a fresh presence UUID.
-                await asyncio.wait_for(leave_party(room_id, Presence(presence_id=presence_id), username), timeout=3)
+                await asyncio.wait_for(remove_presence(room_id, Presence(presence_id=presence_id), username, generation), timeout=3)
             except (HTTPException, RedisError, asyncio.TimeoutError, OSError, RuntimeError):
                 pass
 

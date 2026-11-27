@@ -191,6 +191,7 @@ export function connectPartySocket(path, {auth = () => ({}), onData, onConnectio
             else reconnect();
         }
     };
+    onConnection?.(false);
     void open();
     return {close, publish(state) {
         if (!ready) return; // Never replay stale positions after reconnect.

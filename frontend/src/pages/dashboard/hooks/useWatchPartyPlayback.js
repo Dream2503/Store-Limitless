@@ -77,6 +77,12 @@ export default function useWatchPartyPlayback(videoRef, party, active, tracks) {
         };
     }, [roomId, owner, active, videoRef]);
 
+    // Apply newly pushed state immediately rather than waiting for the
+    // local drift-correction timer. The timer still covers buffering.
+    useEffect(() => {
+        if (active && !owner && history.current) follow();
+    }, [active, owner, party?.receivedAt, party?.connected]);
+
     const enablePlayback = () => {
         const video = videoRef.current;
         if (!video || owner || !party?.connected || !party?.state?.playing) return;

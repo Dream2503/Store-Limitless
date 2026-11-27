@@ -78,4 +78,8 @@ export default function useNativeWatchPartyPlayback(stateRef, bridge, party, act
             history.current = null;
         };
     }, [roomId, owner, active, bridge, streamUrl]);
+
+    useEffect(() => {
+        if (active && !owner && history.current) tick();
+    }, [active, owner, party?.receivedAt, party?.connected]);
 }

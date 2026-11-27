@@ -64,7 +64,7 @@ export default function WatchPartyPage() {
     const base = "/" + encodeURIComponent(roomId || "");
     const [room, setRoom] = useState(null);
     const [messages, setMessages] = useState([]);
-    const [connectionError, setConnectionError] = useState("");
+    const [connectionError, setConnectionError] = useState("Connecting to the watch party…");
     const [terminal, setTerminal] = useState("");
     const [actionError, setActionError] = useState("");
     const [receivedAt, setReceivedAt] = useState(0);

@@ -1,4 +1,4 @@
-"""Run without libtorrent, network, Discord or PostgreSQL."""
+"""Mock tests need no network, Discord or database; optional local binding smoke test."""
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -55,6 +55,27 @@ class TorrentPerformanceTests(unittest.TestCase):
     def test_optional_binding_apis_are_not_required(self):
         minimal = SimpleNamespace(session=lambda settings: SimpleNamespace(settings=settings))
         self.assertEqual(create_torrent_session(minimal, profile="fast").settings["download_rate_limit"], 0)
+        without_alerts = SimpleNamespace(session=lambda settings: FakeSession(settings, MIB))
+        self.assertEqual(create_torrent_session(without_alerts, profile="fast").settings["max_queued_disk_bytes"], DISK_QUEUE_FLOOR)
+
+    def test_real_binding_if_installed(self):
+        # No magnet, trackers, downloads or external network: initialize the
+        # installed engine with loopback-only discovery disabled.
+        try:
+            import libtorrent
+        except ImportError:
+            self.skipTest("libtorrent is not installed")
+        def local_session(settings):
+            return libtorrent.session(dict(settings, listen_interfaces="127.0.0.1:0",
+                                          enable_dht=False, enable_lsd=False,
+                                          enable_upnp=False, enable_natpmp=False))
+        real = SimpleNamespace(session=local_session, alert=libtorrent.alert)
+        session = create_torrent_session(real, profile="fast")
+        settings = session.get_settings()
+        self.assertEqual(settings["download_rate_limit"], 0)
+        self.assertEqual(settings["connections_limit"], 320)
+        self.assertEqual(settings["max_out_request_queue"], 1024)
+        self.assertGreaterEqual(settings["max_queued_disk_bytes"], DISK_QUEUE_FLOOR)
 
     def test_diagnostics_report_separate_rates_and_warning_codes(self):
         now = [0.0]

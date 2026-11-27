@@ -1637,10 +1637,6 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
         file_offset = int(torrent_files.file_offset(index))
         chunk_size = max(1, int(storage.MAX_SIZE))
         available = 0
-        # Advance over pieces already verified for this file. Avoid scanning the
-        # same completed pieces on every 100 ms wake-up or chunk boundary.
-        next_piece = file_offset // piece_length
-
         while available < local_size:
             next_available = min(local_size, available + chunk_size)
             first_piece = (file_offset + available) // piece_length
@@ -1651,14 +1647,11 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 if current_handle is None:
                     raise RuntimeError("Torrent stopped before all file chunks were downloaded")
 
-                next_piece = max(next_piece, first_piece)
-                while next_piece <= last_piece and current_handle.have_piece(next_piece):
-                    next_piece += 1
-                if next_piece > last_piece:
+                # Revalidate every piece in each outgoing chunk, including
+                # pieces shared by adjacent chunks or files. The parent checks
+                # status centrally, avoiding a full status query per producer.
+                if all(current_handle.have_piece(piece) for piece in range(first_piece, last_piece + 1)):
                     break
-
-                # The parent progress loop checks torrent errors centrally.
-                # This producer only advances verified contiguous ranges.
                 await sleep(0.1)
 
             # have_piece() is true only after the complete piece has passed its hash

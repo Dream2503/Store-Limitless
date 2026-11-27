@@ -6,6 +6,7 @@ change Discord upload concurrency.
 """
 from __future__ import annotations
 
+import math
 import os
 from time import monotonic
 
@@ -57,7 +58,7 @@ def create_torrent_session(engine, *, metadata_only=False, profile=None):
         if "max_queued_disk_bytes" in current and current["max_queued_disk_bytes"] < DISK_QUEUE_FLOOR:
             changes["max_queued_disk_bytes"] = DISK_QUEUE_FLOOR
         # Retain the default alert categories and opt into performance warnings.
-        category = getattr(getattr(engine.alert, "category_t", None), "performance_warning", None)
+        category = getattr(getattr(getattr(engine, "alert", None), "category_t", None), "performance_warning", None)
         if category is not None and "alert_mask" in current:
             changes["alert_mask"] = int(current["alert_mask"]) | int(category)
         if changes:
@@ -71,7 +72,8 @@ def create_torrent_session(engine, *, metadata_only=False, profile=None):
 
 def _nonnegative(value):
     try:
-        return max(0.0, float(value or 0))
+        number = float(value or 0)
+        return max(0.0, number) if math.isfinite(number) else 0.0
     except (TypeError, ValueError, OverflowError):
         return 0.0
 

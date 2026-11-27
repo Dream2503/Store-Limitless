@@ -42,3 +42,9 @@ export function inlineVideoRect(saved, viewport, aspect = 16 / 9, controlHeight 
     const height = Math.min(viewport.height - top, width / ratio + Math.max(0, controlHeight));
     return {left:0, top, width, height};
 }
+
+/** A backdrop tap is a fresh physical pointer, not the end of an opening swipe. */
+export function drawerBackdropTap(start, end) {
+    return Boolean(start && end && start.id === end.id &&
+        Math.hypot(end.x - start.x, end.y - start.y) <= 12);
+}

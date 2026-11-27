@@ -244,7 +244,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         const parent = wrap.parentElement;
         // Reserve the actual toolbar height, including a wrapped button row.
         // A 64px minimum keeps the layout stable while controls fade out.
-        const reserve = Math.max(64, controls.offsetHeight);
+        const reserve = Math.max(64, controls.scrollHeight, controls.offsetHeight);
         if (parent && parent.clientWidth > 0 && parent.clientHeight > 0) {
             wrap.style.setProperty("--sl-inline-height", inlinePlayerHeight(
                 parent.clientWidth, parent.clientHeight, aspectRef.current, reserve) + "px");
@@ -263,7 +263,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         };
         setRect(picture, geometry.picture);
         setRect(controls, geometry.controls, false);
-        controls.style.maxHeight = Math.max(1, stageBounds.height - geometry.controls.top) + "px";
+        const availableControlsHeight = Math.max(1, stageBounds.height - geometry.controls.top);
+        controls.style.maxHeight = availableControlsHeight + "px";
+        controls.style.overflowY = controls.scrollHeight > availableControlsHeight + 1 ? "auto" : "visible";
         if (isNativeMedia3) {
             const bounds = geometry.picture;
             nativeBridge.setNativeVideoBounds?.(stageBounds.left + bounds.left, stageBounds.top + bounds.top,
@@ -1178,7 +1180,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         if (!enabled) {
             // Shrink the actual playing surface before leaving the browser top
             // layer / restoring Android system bars. No cloned video element.
-            animateVideoRect(origin, () => inlineVideoRect(motion.inline, viewportRect(), aspectRef.current, Math.max(64, controlsRef.current?.offsetHeight || 0)), async () => {
+            animateVideoRect(origin, () => inlineVideoRect(motion.inline, viewportRect(), aspectRef.current, Math.max(64, controlsRef.current?.scrollHeight || 0)), async () => {
                 try { await changeFullscreen(); } catch { /* exit denied */ }
                 finally {
                     // Browser fullscreenchange may have already cleared the
@@ -1513,7 +1515,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             (start.full ? dy <= 0 : dy >= 0))) return;
         start.preview = true;
         const viewport = viewportRect();
-        const destination = start.full ? inlineVideoRect(motionRef.current.inline, viewport, aspectRef.current, Math.max(64, controlsRef.current?.offsetHeight || 0)) : viewport;
+        const destination = start.full ? inlineVideoRect(motionRef.current.inline, viewport, aspectRef.current, Math.max(64, controlsRef.current?.scrollHeight || 0)) : viewport;
         applyVideoRect(interpolateVideoRect(start.initial, destination, videoSwipeProgress(dy, viewport.height, start.full)));
     }, [applyVideoRect, restoreLongPressSpeed]);
 
@@ -2024,7 +2026,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
                 + ".ytp-paused-clean .ytp-center,.ytp-paused-clean .ytp-feedback,.ytp-paused-clean .ytp-seek,.ytp-paused-clean .ytp-controls{visibility:hidden;opacity:0;pointer-events:none}"
                 + "@media(any-pointer:coarse){.ytp-video,.ytp-native-media3{touch-action:none;overscroll-behavior:contain}}"
                 + ".ytp-stage{position:absolute;inset:0;overflow:hidden;border-radius:inherit;background:#000}.ytp-native-media3 .ytp-stage{background:transparent}.ytp-player[data-motion=true]{overflow:visible;background:transparent;z-index:40}.ytp-player[data-motion=true] .ytp-stage{z-index:40;touch-action:none}.ytp-player:fullscreen::backdrop{background:#000}"
-                + ".ytp-player:not(.ytp-native-fullscreen){height:var(--sl-inline-height,auto)}.ytp-player:fullscreen{height:100dvh}.ytp-player:-webkit-full-screen{height:100dvh}.ytp-picture{position:absolute;inset:0;overflow:hidden;background:#000;border-radius:inherit}.ytp-native-media3 .ytp-picture{background:transparent}.ytp-picture-controls{inset:auto;box-sizing:border-box;background:#111713;padding:5px 8px;overflow:auto;overscroll-behavior:contain}.ytp-picture-controls .ytp-controls-row{flex-wrap:wrap;row-gap:3px}.ytp-picture-controls .ytp-volume-slider{max-width:48px}.ytp-picture-controls .ytp-time{display:inline;font-size:10px}.ytp-picture-controls .ytp-progress{margin-bottom:2px}.ytp-picture-controls .ytp-spacer{min-width:0}.ytp-picture-controls .ytp-button{flex-shrink:0}"
+                + ".ytp-player:not(.ytp-native-fullscreen){height:var(--sl-inline-height,auto)}.ytp-player:fullscreen{height:100dvh}.ytp-player:-webkit-full-screen{height:100dvh}.ytp-picture{position:absolute;inset:0;overflow:hidden;background:#000;border-radius:inherit}.ytp-native-media3 .ytp-picture{background:transparent}.ytp-picture-controls{inset:auto;box-sizing:border-box;background:#111713;padding:5px 8px;width:100%;overflow:visible;overscroll-behavior:contain}.ytp-picture-controls .ytp-controls-row{flex-wrap:wrap;row-gap:3px}.ytp-picture-controls .ytp-volume-slider{max-width:48px}.ytp-picture-controls .ytp-time{display:inline;font-size:10px}.ytp-picture-controls .ytp-progress{margin-bottom:2px}.ytp-picture-controls .ytp-spacer{min-width:0}.ytp-picture-controls .ytp-button{flex-shrink:0}"
                 + ".ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px;}"
                 + ".ytp-video::cue{font-size:var(--caption-size,18px);background-color:rgba(0,0,0,.55)!important;text-shadow:0 1px 2px #000;}"
                 + (isNativeMedia3

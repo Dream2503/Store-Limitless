@@ -321,3 +321,5 @@ Required maintenance procedure:
 - **2026-11-27:** Mobile drawer remains mounted and follows horizontal swipe progress; release animates to open/closed with scrim. Video swipes interpolate live surface bounds, then animate fullscreen transitions or snap back; existing Media3 TextureView receives updated bounds without reopening media. Reduced-motion preferences skip video interpolation and drawer transitions. Browser/Android device checks pending.
 
 - **2026-11-27:** A new outside pointer-down clears stale drawer swipe click suppression; one tap closes with the existing transition. Player uses real intrinsic browser dimensions or Media3 display aspect ratio; fit picture within available space and reserve a separate control strip immediately below it, widening only to keep narrow-video buttons usable. Native captions, touch seek regions and texture bounds follow the picture. Full builds and devices pending.
+
+- Backdrop closes on a fresh pointer release rather than relying solely on a synthetic click, while swipes retain their click suppression. Control height uses natural scrollHeight to avoid clipping wrapped controls.

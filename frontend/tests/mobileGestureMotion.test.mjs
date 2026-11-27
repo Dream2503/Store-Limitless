@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {drawerProgress, interpolateVideoRect, videoSwipeProgress, inlineVideoRect} from "../src/pages/dashboard/mobileGestures.js";
+import {drawerBackdropTap, drawerProgress, interpolateVideoRect, videoSwipeProgress, inlineVideoRect} from "../src/pages/dashboard/mobileGestures.js";
 
 test("drawer follows either opening direction and closing movement", () => {
     assert.equal(drawerProgress(120,240,false,1),.5);
@@ -32,4 +32,12 @@ test("inline target remains valid after rotation", () => {
     assert.ok(rotated.width<=800 && rotated.top+rotated.height<=360);
     const tiny=inlineVideoRect(null,{width:360,height:45});
     assert.ok(tiny.top+tiny.height<=45);
+});
+
+test("one fresh backdrop tap closes but a swipe release or unrelated pointer does not", () => {
+    const start={id:1,x:320,y:220};
+    assert.equal(drawerBackdropTap(start,{id:1,x:324,y:224}),true);
+    assert.equal(drawerBackdropTap(null,{id:1,x:324,y:224}),false);
+    assert.equal(drawerBackdropTap(start,{id:2,x:324,y:224}),false);
+    assert.equal(drawerBackdropTap(start,{id:1,x:200,y:220}),false);
 });

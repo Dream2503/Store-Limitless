@@ -17,7 +17,7 @@ import useGlobalFileSearch from "./dashboard/hooks/useGlobalFileSearch.js";
 import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
 import {syncClipboardCache} from "./dashboard/clipboardCache.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
-import {drawerProgress, sidebarSwipe} from "./dashboard/mobileGestures.js";
+import {drawerBackdropTap, drawerProgress, sidebarSwipe} from "./dashboard/mobileGestures.js";
 import {decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, makeSelectionViewKey} from "./dashboard/utils.js";
 
 /** @typedef {"files" | "trash"} DashboardTab */
@@ -244,6 +244,7 @@ export default function DashboardPage({active = true} = {}) {
     const touchGestureRef = useRef(null);
     const sidebarSwipeRef = useRef(null);
     const mobileDrawerRef = useRef(null);
+    const drawerBackdropPointerRef = useRef(null);
     const sidebarSwipeClickUntilRef = useRef(0);
     const lastTouchInteractionRef = useRef(0);
     const touchSelectionModeRef = useRef(false);
@@ -2705,13 +2706,30 @@ export default function DashboardPage({active = true} = {}) {
             </div>
             <div
                 className="sl-mobile-drawer-scrim absolute inset-0 bg-black"
-                onPointerDown={() => {
+                onPointerDown={(event) => {
+                    if (!event.isPrimary || event.button !== 0) return;
                     // A new physical tap is not the synthesized click from
                     // the swipe that opened the drawer.
                     sidebarSwipeClickUntilRef.current = 0;
+                    drawerBackdropPointerRef.current = {id:event.pointerId, x:event.clientX, y:event.clientY};
+                }}
+                onPointerCancel={() => { drawerBackdropPointerRef.current = null; }}
+                onPointerUp={(event) => {
+                    const start = drawerBackdropPointerRef.current;
+                    drawerBackdropPointerRef.current = null;
+                    if (!sidebarOpen || !drawerBackdropTap(start, {id:event.pointerId, x:event.clientX, y:event.clientY})) return;
+                    // Close on the physical release even when WebView delays
+                    // or suppresses its synthesized click.
+                    if (event.cancelable) event.preventDefault();
+                    event.stopPropagation();
+                    cancelSidebarSwipe();
+                    sidebarSwipeClickUntilRef.current = Date.now() + 400;
+                    setSidebarOpen(false);
                 }}
                 onClick={(event) => {
                     event.stopPropagation();
+                    if (!sidebarOpen) return;
+                    // Fallback for browsers/accessibility tools without a pointer sequence.
                     cancelSidebarSwipe();
                     setSidebarOpen(false);
                 }}

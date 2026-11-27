@@ -36,7 +36,8 @@ export function videoSwipeProgress(dy, height, fullscreen) {
 export function inlineVideoRect(saved, viewport) {
     if (saved && Math.abs(saved.viewportWidth - viewport.width) < 2 &&
         Math.abs(saved.viewportHeight - viewport.height) < 2) return saved.rect;
-    const width = Math.min(viewport.width, Math.max(1, viewport.height - 56) * 16 / 9);
-    return {left:(viewport.width - width)/2, top:Math.min(56, viewport.height/4),
+    const top = Math.min(56, viewport.height/4);
+    const width = Math.min(viewport.width, Math.max(1, viewport.height - top) * 16 / 9);
+    return {left:(viewport.width - width)/2, top,
         width, height:width * 9 / 16};
 }

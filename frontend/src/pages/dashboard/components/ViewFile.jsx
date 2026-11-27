@@ -123,6 +123,13 @@ const PLAYER_STYLES = ".ytp-player{--accent:#3ecf8e;position:relative;isolation:
 
 const PLAYER_SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
+const viewportRect = () => ({left:0, top:0, width:window.innerWidth, height:window.innerHeight});
+const readRect = (element) => {
+    const rect = element?.getBoundingClientRect();
+    return rect && rect.width > 0 && rect.height > 0
+        ? {left:rect.left, top:rect.top, width:rect.width, height:rect.height} : null;
+};
+
 export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const wrapRef = useRef(null);
     const stageRef = useRef(null);
@@ -224,12 +231,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         || 0
     );
 
-    const viewportRect = () => ({left:0, top:0, width:window.innerWidth, height:window.innerHeight});
-    const readRect = (element) => {
-        const rect = element?.getBoundingClientRect();
-        return rect && rect.width > 0 && rect.height > 0
-            ? {left:rect.left, top:rect.top, width:rect.width, height:rect.height} : null;
-    };
     const applyVideoRect = useCallback((rect) => {
         const stage = stageRef.current;
         const wrap = wrapRef.current;
@@ -263,7 +264,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         window.cancelAnimationFrame(motion.frame);
         const sequence = ++motion.sequence;
         motion.busy = true;
-        if (!from || !to || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        const destination = typeof to === "function" ? to : () => to;
+        if (!from || !destination() || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
             done();
             return;
         }
@@ -271,7 +273,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         const step = now => {
             if (sequence !== motion.sequence) return;
             const progress = Math.min(1, (now - start) / 280);
-            applyVideoRect(interpolateVideoRect(from, to, 1 - (1 - progress) ** 3));
+            const next = destination();
+            if (!next) { done(); return; }
+            applyVideoRect(interpolateVideoRect(from, next, 1 - (1 - progress) ** 3));
             if (progress < 1) motion.frame = window.requestAnimationFrame(step);
             else { motion.frame = 0; done(); }
         };
@@ -290,8 +294,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             }
         };
         window.addEventListener("orientationchange", onResize);
+        window.addEventListener("resize", onResize);
         return () => {
             window.removeEventListener("orientationchange", onResize);
+            window.removeEventListener("resize", onResize);
             stopVideoMotion();
         };
     }, [active, streamUrl, stopVideoMotion]);
@@ -1121,10 +1127,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         if (!enabled) {
             // Shrink the actual playing surface before leaving the browser top
             // layer / restoring Android system bars. No cloned video element.
-            animateVideoRect(origin, inlineVideoRect(motion.inline, viewport), async () => {
+            animateVideoRect(origin, () => inlineVideoRect(motion.inline, viewportRect()), async () => {
                 try { await changeFullscreen(); } catch { /* exit denied */ }
                 finally {
-                    // Wait for React and system UI to restore the inline layout.
+                    // Browser fullscreenchange may have already cleared the
+                    // animation. Native layout still needs its next paint.
+                    if (!motion.busy) return;
                     const exitSequence = motion.sequence;
                     motion.frame = window.requestAnimationFrame(() => {
                         motion.frame = window.requestAnimationFrame(() => {
@@ -1141,7 +1149,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
                 motion.frame = window.requestAnimationFrame(() => {
                     motion.frame = window.requestAnimationFrame(() => {
                         if (sequence !== motion.sequence) return;
-                        animateVideoRect(motion.rect || origin, readRect(target) || viewportRect(), finish);
+                        animateVideoRect(motion.rect || origin, () => readRect(target) || viewportRect(), finish);
                     });
                 });
             } catch { finish(); }
@@ -1475,9 +1483,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         if (!start || start.id !== event.pointerId) return;
         const video = videoRef.current;
         const surface = isNativeMedia3 ? wrapRef.current : video;
-        if (!surface) return;
+        if (!surface) { stopVideoMotion(); return; }
         const bounds = surface.getBoundingClientRect();
-        if (!bounds.width) return;
+        if (!bounds.width) { stopVideoMotion(); return; }
         const x = (event.clientX - bounds.left) / bounds.width;
         const side = x < 1 / 3 ? "left" : x > 2 / 3 ? "right" : "center";
         const now = event.timeStamp;
@@ -1491,7 +1499,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         const dy = event.clientY - start.y;
         const isFullscreen = isNativeMedia3 ? fullscreen
             : (document.fullscreenElement || document.webkitFullscreenElement) === wrapRef.current;
-        const swipe = !longPressed && !start.held && fullscreenSwipe(dx, dy, now - start.time, isFullscreen);
+        const slowCommit = start.preview && videoSwipeProgress(dy, viewportRect().height, isFullscreen) >= .5
+            && Math.abs(dy) > Math.abs(dx) * 1.5;
+        const swipe = !longPressed && !start.held
+            ? (slowCommit ? !isFullscreen : fullscreenSwipe(dx, dy, now - start.time, isFullscreen)) : null;
         if (typeof swipe === "boolean" && !longPressed) {
             lastTouchTapRef.current = {side: "", time: 0};
             window.clearTimeout(clickTimerRef.current);
@@ -1829,8 +1840,14 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
 
     useEffect(() => {
         if (isNativeMedia3) return;
-        const handleFullscreenChange = () => setFullscreen(
-            (document.fullscreenElement || document.webkitFullscreenElement) === wrapRef.current);
+        const handleFullscreenChange = () => {
+            const full = (document.fullscreenElement || document.webkitFullscreenElement) === wrapRef.current;
+            setFullscreen(full);
+            if (!full) {
+                surfaceTouchRef.current = null;
+                stopVideoMotion();
+            }
+        };
 
         document.addEventListener("fullscreenchange", handleFullscreenChange);
         document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
@@ -1838,7 +1855,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             document.removeEventListener("fullscreenchange", handleFullscreenChange);
             document.removeEventListener("webkitfullscreenchange", handleFullscreenChange);
         };
-    }, [isNativeMedia3]);
+    }, [isNativeMedia3, stopVideoMotion]);
 
     useEffect(() => {
         if (playing && !showShortcuts) {

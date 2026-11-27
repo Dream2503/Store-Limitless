@@ -2501,17 +2501,28 @@ export default function DashboardPage({active = true} = {}) {
     const isEmpty = filteredFiles.length === 0 && filteredFolders.length === 0;
     const isSearchBusy = isSearching && searchLoading;
 
-    const clearDrawerDrag = () => {
+    const clearDrawerDrag = useCallback(() => {
         const drawer = mobileDrawerRef.current;
         if (!drawer) return;
         delete drawer.dataset.dragging;
         drawer.style.removeProperty("--sl-drawer-x");
         drawer.style.removeProperty("--sl-drawer-opacity");
-    };
-    const cancelSidebarSwipe = () => {
+    }, []);
+    const cancelSidebarSwipe = useCallback(() => {
         sidebarSwipeRef.current = null;
         clearDrawerDrag();
-    };
+    }, [clearDrawerDrag]);
+
+    useEffect(() => {
+        if (!active || !isDashboardRoute) cancelSidebarSwipe();
+        const cancel = () => cancelSidebarSwipe();
+        window.addEventListener("blur", cancel);
+        window.addEventListener("orientationchange", cancel);
+        return () => {
+            window.removeEventListener("blur", cancel);
+            window.removeEventListener("orientationchange", cancel);
+        };
+    }, [active, isDashboardRoute, cancelSidebarSwipe]);
 
     // Both horizontal directions open the mobile drawer. Swipe left on an
     // open drawer to dismiss it. Do not steal scroll, long-press or form input.
@@ -2590,6 +2601,7 @@ export default function DashboardPage({active = true} = {}) {
         if (!touch) return;
         const dx = touch.clientX - start.x;
         const dy = touch.clientY - start.y;
+        if (start.direction && Math.sign(dx) !== start.direction) return;
         // A deliberate slow drag can commit if it crosses half the drawer.
         // A quick swipe retains the existing short-distance threshold.
         const width = mobileDrawerRef.current?.querySelector(".sl-mobile-drawer-panel")?.offsetWidth || 240;
@@ -2664,7 +2676,7 @@ export default function DashboardPage({active = true} = {}) {
         </div>
 
         {/* Mobile sidebar */}
-        <div ref={mobileDrawerRef} data-open={sidebarOpen ? "true" : "false"} aria-hidden={!sidebarOpen} className="sl-mobile-drawer fixed inset-0 z-50 flex touch-pan-y md:hidden">
+        <div ref={mobileDrawerRef} data-no-pull-refresh="true" data-open={sidebarOpen ? "true" : "false"} aria-hidden={!sidebarOpen} className="sl-mobile-drawer fixed inset-0 z-50 flex touch-pan-y md:hidden">
             <div className="sl-mobile-drawer-panel flex-shrink-0" inert={!sidebarOpen}>
                 <Sidebar
                     activeTab={activeTab}

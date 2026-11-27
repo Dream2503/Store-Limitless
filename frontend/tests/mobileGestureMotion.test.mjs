@@ -30,4 +30,6 @@ test("inline target remains valid after rotation", () => {
     assert.deepEqual(inlineVideoRect(saved,{width:360,height:800}),rect);
     const rotated=inlineVideoRect(saved,{width:800,height:360});
     assert.ok(rotated.width<=800 && rotated.top+rotated.height<=360);
+    const tiny=inlineVideoRect(null,{width:360,height:45});
+    assert.ok(tiny.top+tiny.height<=45);
 });

@@ -41,9 +41,11 @@ export function synchronizeGuest(video, state, age, connected, history, now) {
     const target = Math.max(0, hostPosition - (state.playing ? GUEST_DELAY_SECONDS : 0));
     const seekId = state.seek_id ?? null;
     const explicitSeek = !history.initialized || seekId !== history.seekId;
+    // Explicit pause always takes precedence over a pending local seek.
+    if (!state.playing && !state.buffering && !video.paused) video.pause();
     if (video.readyState < 1 || video.seeking) return false;
-    const seek = () => {
-        if (now < history.pendingSeekUntil) return false;
+    const seek = (force = false) => {
+        if (!force && now < history.pendingSeekUntil) return false;
         try {
             video.currentTime = target;
             history.lastCorrection = now;
@@ -54,7 +56,7 @@ export function synchronizeGuest(video, state, age, connected, history, now) {
     // Explicit host seeks are the only normal reason to request unbuffered
     // media. Initial alignment is also allowed; never seek on a host stall.
     if (explicitSeek) {
-        if (Math.abs(video.currentTime - target) > 0.5 && !seek()) return false;
+        if (Math.abs(video.currentTime - target) > 0.5 && !seek(true)) return false;
         history.initialized = true;
         history.seekId = seekId;
         history.pausedTarget = state.playing || state.buffering ? null : target;

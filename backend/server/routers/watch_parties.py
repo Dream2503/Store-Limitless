@@ -594,7 +594,7 @@ async def room_socket(socket: WebSocket, room_id: UUID):
             async def push_playback():
                 current = await store.get_room(room_id)
                 status = authorize(current, username, generation=generation)
-                if status in ("owner", "approved"):
+                if status == "approved":
                     await socket_send(socket, {"type": "playback", "state": playback_snapshot(current, time())})
 
             await full_snapshot()

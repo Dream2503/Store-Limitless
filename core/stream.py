@@ -594,8 +594,8 @@ class Stream:
 
         chunk = self.chunks[index]
         size = chunk.end - chunk.start + 1
-        # Full chunks share a cache entry across host and guests. Small explicit
-        # ranges use aligned 1 MiB windows, avoiding a 10 MiB metadata fetch.
+        # Full chunks share a cache entry across host and guests. First and
+        # partial ranges use aligned 2 MiB windows, avoiding a 10 MiB startup fetch.
         key = (self.file.username, str(self.file.id), chunk.message_reference, index, start, end)
 
         async def load():
@@ -617,11 +617,11 @@ class Stream:
         return await _watch_shared_read(key, load)
 
     async def _stream_watch_range(self) -> AsyncGenerator[bytes]:
-        """Two-window lookahead, exact HTTP output, shared host/guest media reads."""
+        """One-window lookahead, exact HTTP output, shared host/guest media reads."""
         requested = self.byte_range
         first = bisect_right(self._chunk_starts, requested.start) - 1
         last = bisect_right(self._chunk_starts, requested.end) - 1
-        window = 1024 * 1024
+        window = 2 * 1024 * 1024
 
         def ranges():
             for index in range(first, last + 1):
@@ -631,7 +631,7 @@ class Stream:
                 size = chunk.end - chunk.start + 1
                 # Use aligned small reads for narrow or unaligned segments.
                 # Whole chunks remain reusable through the ordinary disk cache.
-                if start == 0 and end == size - 1:
+                if index != first and start == 0 and end == size - 1:
                     yield index, 0, end, 0, end
                 else:
                     pos = start
@@ -676,8 +676,12 @@ class Stream:
         """Yield the first requested range immediately, then prefetch in a bounded window."""
 
         if self.is_watch_party:
-            async for part in self._stream_watch_range():
-                yield part
+            iterator = self._stream_watch_range()
+            try:
+                async for part in iterator:
+                    yield part
+            finally:
+                await iterator.aclose()
             return
 
         # Only opt in Android Media3. Browser, FTP, SDK and ordinary download clients

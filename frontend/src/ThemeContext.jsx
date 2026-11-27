@@ -23,6 +23,7 @@ export function ThemeProvider({children}) {
         } catch {
             // Keep the selected appearance for this session if storage is unavailable.
         }
+        try { window.AndroidTransfers?.setAppTheme?.(theme); } catch { /* Older native bridge. */ }
     }, [theme]);
 
     const toggleTheme = () => setTheme((current) => current === "dark" ? "light" : "dark");

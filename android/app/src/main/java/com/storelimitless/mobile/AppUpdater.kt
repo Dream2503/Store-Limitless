@@ -16,6 +16,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class AppUpdate(
     val apkFile: File,
@@ -29,8 +30,15 @@ internal sealed class AppUpdateCheckResult {
     data class Available(val update: AppUpdate) : AppUpdateCheckResult()
     data object UpToDate : AppUpdateCheckResult()
     data object NoReleaseAsset : AppUpdateCheckResult()
-    data class Failed(val reason: String) : AppUpdateCheckResult()
+    data class Failed(val reason: String, val retryAfterMs: Long = 0L) : AppUpdateCheckResult()
 }
+
+internal data class UpdateProgress(
+    val stage: String,
+    val percent: Int = -1,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L
+)
 
 /**
  * Checks the one configured GitHub release and downloads its StoreLimitless.apk
@@ -43,28 +51,48 @@ internal class AppUpdater(context: Context) {
         Thread(runnable, "storelimitless-app-updater").apply { isDaemon = true }
     }
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val closed = AtomicBoolean(false)
+    private var releaseETag: String? = null
+    private var cachedAsset: ReleaseAsset? = null
+    private var completedKey: String? = null
+    private var completedResult: AppUpdateCheckResult? = null
 
     fun checkForUpdate(
-        onProgress: (Int) -> Unit,
+        onProgress: (UpdateProgress) -> Unit,
         onComplete: (AppUpdateCheckResult) -> Unit
     ) {
+        if (closed.get()) return
         executor.execute {
             val result = try {
                 checkAndDownload(onProgress)
+            } catch (error: RateLimited) {
+                AppUpdateCheckResult.Failed(error.message ?: "GitHub rate limit reached.", error.retryAfterMs)
             } catch (error: Exception) {
                 Log.w(TAG, "Update check failed: ${error.message}", error)
                 AppUpdateCheckResult.Failed(error.message ?: "Unknown update error")
             }
-            mainHandler.post { onComplete(result) }
+            mainHandler.post { if (!closed.get()) onComplete(result) }
         }
     }
 
     fun shutdown() {
-        executor.shutdown()
+        closed.set(true)
+        executor.shutdownNow()
     }
 
-    private fun checkAndDownload(onProgress: (Int) -> Unit): AppUpdateCheckResult {
+    private fun checkAndDownload(onProgress: (UpdateProgress) -> Unit): AppUpdateCheckResult {
         val asset = fetchReleaseAsset() ?: return AppUpdateCheckResult.NoReleaseAsset
+        val key = "${asset.id}:${asset.sha256}:${asset.updatedAt}:${asset.size}"
+        if (completedKey == key) {
+            val result = completedResult
+            if (result is AppUpdateCheckResult.UpToDate ||
+                result is AppUpdateCheckResult.Available && result.update.apkFile.isFile) return result
+        }
+        fun remember(result: AppUpdateCheckResult): AppUpdateCheckResult {
+            completedKey = key
+            completedResult = result
+            return result
+        }
         val packageManager = appContext.packageManager
         val signatureFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             PackageManager.GET_SIGNING_CERTIFICATES
@@ -83,11 +111,12 @@ internal class AppUpdater(context: Context) {
         val installedDigest = getCachedInstalledDigest(installedApk)
         if (asset.sha256 != null && installedDigest.equals(asset.sha256, ignoreCase = true)) {
             Log.i(TAG, "The installed APK matches the GitHub release asset.")
-            return AppUpdateCheckResult.UpToDate
+            return remember(AppUpdateCheckResult.UpToDate)
         }
 
+        postProgress(onProgress, UpdateProgress("Preparing download", totalBytes = asset.size))
         val updateDirectory = File(appContext.cacheDir, "updates").apply { mkdirs() }
-        val cacheKey = asset.sha256 ?: asset.updatedAt.replace(Regex("[^A-Za-z0-9]"), "_")
+        val cacheKey = asset.sha256 ?: asset.id.toString() + "-" + asset.updatedAt.replace(Regex("[^A-Za-z0-9]"), "_")
         val downloadedApk = File(updateDirectory, "StoreLimitless-$cacheKey.apk")
         // Without GitHub's immutable SHA-256 digest, never trust a previously
         // cached APK merely because its byte count happens to match.
@@ -96,21 +125,21 @@ internal class AppUpdater(context: Context) {
             downloadedApk.length() > 0L &&
             (asset.size <= 0L || downloadedApk.length() == asset.size)
 
-        if (!cachedFileIsUsable) {
+        val downloadedDigest = if (!cachedFileIsUsable) {
             downloadedApk.delete()
             downloadAsset(asset, downloadedApk, onProgress)
         } else {
-            postProgress(onProgress, 100)
+            postProgress(onProgress, UpdateProgress("Verifying update", 100, downloadedApk.length(), asset.size))
+            sha256(downloadedApk)
         }
-
-        val downloadedDigest = sha256(downloadedApk)
+        postProgress(onProgress, UpdateProgress("Verifying update", 100, downloadedApk.length(), asset.size))
         if (asset.sha256 != null && !downloadedDigest.equals(asset.sha256, ignoreCase = true)) {
             downloadedApk.delete()
             throw IllegalStateException("The downloaded APK failed GitHub's SHA-256 verification.")
         }
         if (downloadedDigest.equals(installedDigest, ignoreCase = true)) {
             downloadedApk.delete()
-            return AppUpdateCheckResult.UpToDate
+            return remember(AppUpdateCheckResult.UpToDate)
         }
 
         val candidatePackage = packageManager.getPackageArchiveInfo(downloadedApk.absolutePath, signatureFlags)
@@ -154,7 +183,9 @@ internal class AppUpdater(context: Context) {
             )
         }
 
-        return AppUpdateCheckResult.Available(
+        // Keep only the current verified candidate, not a growing archive of APKs.
+        updateDirectory.listFiles()?.filter { it != downloadedApk && it.name.startsWith("StoreLimitless-") && it.extension == "apk" }?.forEach { it.delete() }
+        return remember(AppUpdateCheckResult.Available(
             AppUpdate(
                 apkFile = downloadedApk,
                 versionName = candidatePackage.versionName ?: "new version",
@@ -162,17 +193,19 @@ internal class AppUpdater(context: Context) {
                 assetUpdatedAt = asset.updatedAt,
                 releasePageUrl = asset.releasePageUrl
             )
-        )
+        ))
     }
 
     private fun fetchReleaseAsset(): ReleaseAsset? {
         val endpoint = "$API_BASE/repos/$REPOSITORY/releases/tags/$RELEASE_TAG"
         val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            useCaches = false
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
             instanceFollowRedirects = true
             setRequestProperty("Accept", "application/vnd.github+json")
+            releaseETag?.let { setRequestProperty("If-None-Match", it) }
             setRequestProperty("Cache-Control", "no-cache, no-store")
             setRequestProperty("Pragma", "no-cache")
             setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
@@ -181,20 +214,38 @@ internal class AppUpdater(context: Context) {
 
         try {
             val status = connection.responseCode
-            if (status == HttpURLConnection.HTTP_NOT_FOUND) return null
+            if (status == HttpURLConnection.HTTP_NOT_MODIFIED) return cachedAsset
+            if (status == HttpURLConnection.HTTP_NOT_FOUND) {
+                releaseETag = null
+                cachedAsset = null
+                return null
+            }
+            if (status == 429 || status == 403) {
+                val retry = connection.getHeaderField("Retry-After")?.toLongOrNull()?.times(1000)
+                val reset = connection.getHeaderField("X-RateLimit-Reset")?.toLongOrNull()?.times(1000)
+                    ?.minus(System.currentTimeMillis())
+                throw RateLimited(maxOf(120_000L, retry ?: 0L, reset ?: 0L) + 1000L)
+            }
             if (status != HttpURLConnection.HTTP_OK) {
                 throw IllegalStateException("GitHub returned HTTP $status while checking the release.")
             }
 
             val release = connection.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
+            val etag = connection.getHeaderField("ETag")
+            // Only commit an ETag after parsing a successful response.
+            fun rememberAsset(asset: ReleaseAsset?): ReleaseAsset? {
+                cachedAsset = asset
+                releaseETag = etag
+                return asset
+            }
             if (
                 release.optString("tag_name") != RELEASE_TAG ||
                 release.optBoolean("draft") ||
                 release.optBoolean("prerelease")
             ) {
-                return null
+                return rememberAsset(null)
             }
-            val assets = release.optJSONArray("assets") ?: return null
+            val assets = release.optJSONArray("assets") ?: return rememberAsset(null)
             for (index in 0 until assets.length()) {
                 val asset = assets.optJSONObject(index) ?: continue
                 if (
@@ -223,7 +274,8 @@ internal class AppUpdater(context: Context) {
                     else -> throw IllegalStateException("GitHub returned an unsupported APK digest format.")
                 }
 
-                return ReleaseAsset(
+                return rememberAsset(ReleaseAsset(
+                    id = asset.optLong("id", 0L),
                     downloadUrl = downloadUrl,
                     sha256 = digest,
                     size = asset.optLong("size", 0L),
@@ -232,9 +284,9 @@ internal class AppUpdater(context: Context) {
                         "html_url",
                         "https://github.com/$REPOSITORY/releases/tag/$RELEASE_TAG"
                     )
-                )
+                ))
             }
-            return null
+            return rememberAsset(null)
         } finally {
             connection.disconnect()
         }
@@ -243,14 +295,19 @@ internal class AppUpdater(context: Context) {
     private fun downloadAsset(
         asset: ReleaseAsset,
         destination: File,
-        onProgress: (Int) -> Unit
-    ) {
+        onProgress: (UpdateProgress) -> Unit
+    ): String {
         val temporaryFile = File(destination.parentFile, destination.name + ".part")
         temporaryFile.delete()
 
-        val connection = (URL(asset.downloadUrl).openConnection() as HttpURLConnection).apply {
+        // The release asset name is reused. Give each new asset ID a distinct
+        // download URL to avoid reusing cached redirects for replaced binaries.
+        val separator = if (asset.downloadUrl.contains('?')) "&" else "?"
+        val downloadUrl = asset.downloadUrl + separator + "asset_id=" + asset.id
+        val connection = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = CONNECT_TIMEOUT_MS
+            useCaches = false
+            connectTimeout = 15_000
             readTimeout = DOWNLOAD_READ_TIMEOUT_MS
             instanceFollowRedirects = true
             setRequestProperty("Accept", "application/octet-stream")
@@ -270,29 +327,25 @@ internal class AppUpdater(context: Context) {
 
             val totalBytes = connection.contentLengthLong.takeIf { it > 0L } ?: asset.size
             var downloadedBytes = 0L
-            var lastProgress = -1
-            postProgress(onProgress, 0)
+            var lastReport = 0L
+            val digest = MessageDigest.getInstance("SHA-256")
+            postProgress(onProgress, UpdateProgress("Downloading update", if (totalBytes > 0) 0 else -1, 0, totalBytes))
 
             connection.inputStream.use { input ->
                 FileOutputStream(temporaryFile).use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    val buffer = ByteArray(256 * 1024)
                     while (true) {
+                        if (closed.get() || Thread.currentThread().isInterrupted) throw InterruptedException("Update download interrupted")
                         val count = input.read(buffer)
                         if (count < 0) break
                         output.write(buffer, 0, count)
+                        digest.update(buffer, 0, count)
                         downloadedBytes += count
-
-                        if (totalBytes > 0L) {
-                            val progress = ((downloadedBytes * 100L) / totalBytes)
-                                .coerceIn(0L, 100L)
-                                .toInt()
-                            if (progress != lastProgress) {
-                                lastProgress = progress
-                                postProgress(onProgress, progress)
-                            }
-                        } else if (downloadedBytes > 0L && lastProgress != -1) {
-                            lastProgress = -1
-                            postProgress(onProgress, -1)
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastReport >= 200L) {
+                            lastReport = now
+                            val progress = if (totalBytes > 0) ((downloadedBytes * 100L) / totalBytes).coerceIn(0L, 100L).toInt() else -1
+                            postProgress(onProgress, UpdateProgress("Downloading update", progress, downloadedBytes, totalBytes))
                         }
                     }
                     output.fd.sync()
@@ -308,7 +361,8 @@ internal class AppUpdater(context: Context) {
                 temporaryFile.copyTo(destination, overwrite = true)
                 temporaryFile.delete()
             }
-            postProgress(onProgress, 100)
+            postProgress(onProgress, UpdateProgress("Verifying update", 100, downloadedBytes, totalBytes))
+            return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
         } catch (error: Exception) {
             temporaryFile.delete()
             destination.delete()
@@ -373,11 +427,14 @@ internal class AppUpdater(context: Context) {
         }
     }
 
-    private fun postProgress(callback: (Int) -> Unit, progress: Int) {
-        mainHandler.post { callback(progress) }
+    private fun postProgress(callback: (UpdateProgress) -> Unit, progress: UpdateProgress) {
+        mainHandler.post { if (!closed.get()) callback(progress) }
     }
 
+    private class RateLimited(val retryAfterMs: Long) : IllegalStateException("GitHub rate limit reached; the next check will wait.")
+
     private data class ReleaseAsset(
+        val id: Long,
         val downloadUrl: String,
         val sha256: String?,
         val size: Long,
@@ -394,8 +451,8 @@ internal class AppUpdater(context: Context) {
         private const val PREFERENCES_NAME = "storelimitless_updater"
         private const val KEY_INSTALLED_APK_FINGERPRINT = "installed_apk_fingerprint"
         private const val KEY_INSTALLED_APK_SHA256 = "installed_apk_sha256"
-        private const val CONNECT_TIMEOUT_MS = 15_000
-        private const val READ_TIMEOUT_MS = 20_000
+        private const val CONNECT_TIMEOUT_MS = 6_000
+        private const val READ_TIMEOUT_MS = 8_000
         private const val DOWNLOAD_READ_TIMEOUT_MS = 60_000
     }
 }

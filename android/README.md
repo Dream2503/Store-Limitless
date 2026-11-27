@@ -276,3 +276,7 @@ The app writes the Python bootstrap traceback to
 `files/mobile-startup.log` in its application-private storage. Runtime logs
 are written to `files/logs.log`. Use Android Studio's Logcat and Device File
 Explorer to inspect them when the local servers fail to start.
+
+### In-app update checks
+
+The app checks its configured GitHub release when opened and approximately every 90 seconds while visible, with shorter bounded retries for temporary errors and longer waits when GitHub rate-limits requests. Asset metadata is revalidated using ETag when available. A new APK downloads automatically with progress and checksum verification, followed by a themed Install update / Later dialog. Android's system installer still requires confirmation. Existing app data is not cleared. The updater cannot detect an APK until GitHub has finished publishing the replacement asset.

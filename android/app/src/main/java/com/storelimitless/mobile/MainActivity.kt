@@ -3,7 +3,9 @@ package com.storelimitless.mobile
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.ProgressDialog
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -51,7 +53,17 @@ class MainActivity : Activity() {
     private lateinit var nativeMedia3Controller: NativeMedia3Controller;
     private val startupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var appUpdater: AppUpdater? = null
-    private var updateProgressDialog: ProgressDialog? = null
+    private var updateDialog: AppUpdateDialog? = null
+    private var updateProgress: UpdateProgress? = null
+    private var readyUpdate: AppUpdate? = null
+    private var dismissedBuild: Long? = null
+    private var updateChecking = false
+    private var updateForeground = false
+    private var updateFailures = 0
+    private var nextUpdateCheckAt = 0L
+    private var lastUpdateError: String? = null
+    private val updateHandler = Handler(Looper.getMainLooper())
+    private val updateCheckTask = Runnable { checkForAppUpdate() }
     private var pendingUpdateApk: File? = null
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var fullscreenCustomView: View? = null
@@ -87,12 +99,11 @@ class MainActivity : Activity() {
         configureWebView()
         nativeMedia3Controller = NativeMedia3Controller(this, contentRoot, webView)
 
+        appUpdater = AppUpdater(applicationContext)
         startPreferredBackend()
 
         MobileTransferScheduler.restoreActiveState(this)
         requestNotificationPermission()
-        appUpdater = AppUpdater(applicationContext)
-        checkForAppUpdate()
     }
 
     private fun configureWebView() {
@@ -519,70 +530,105 @@ class MainActivity : Activity() {
         showInContent(screen)
     }
 
+    override fun onStart() {
+        super.onStart()
+        updateForeground = true
+        renderUpdateDialog()
+        scheduleUpdateCheck()
+    }
+
+    override fun onStop() {
+        updateForeground = false
+        updateHandler.removeCallbacks(updateCheckTask)
+        updateDialog?.dismiss()
+        updateDialog = null
+        super.onStop()
+    }
+
+    private fun scheduleUpdateCheck() {
+        updateHandler.removeCallbacks(updateCheckTask)
+        if (!updateForeground || updateChecking || readyUpdate != null || isFinishing || isDestroyed) return
+        val delay = (nextUpdateCheckAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        updateHandler.postDelayed(updateCheckTask, delay)
+    }
+
     private fun checkForAppUpdate() {
-        appUpdater?.checkForUpdate(
+        val updater = appUpdater ?: return
+        if (!updateForeground || updateChecking || readyUpdate != null || isFinishing || isDestroyed) return
+        updateChecking = true
+        updater.checkForUpdate(
             onProgress = { progress ->
                 if (isFinishing || isDestroyed) return@checkForUpdate
-                if (updateProgressDialog == null) {
-                    updateProgressDialog = ProgressDialog(this).apply {
-                        setTitle("Downloading update")
-                        setMessage("A newer StoreLimitless APK was found on GitHub.")
-                        setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
-                        max = 100
-                        setCancelable(false)
-                        show()
-                    }
-                }
-                updateProgressDialog?.let { dialog ->
-                    if (progress < 0) {
-                        dialog.isIndeterminate = true
-                    } else {
-                        dialog.isIndeterminate = false
-                        dialog.progress = progress
-                    }
-                }
+                updateProgress = progress
+                renderUpdateDialog()
             },
             onComplete = { result ->
-                updateProgressDialog?.dismiss()
-                updateProgressDialog = null
                 if (isFinishing || isDestroyed) return@checkForUpdate
-
-                when (result) {
-                    is AppUpdateCheckResult.Available -> showUpdateAvailable(result.update)
-                    AppUpdateCheckResult.UpToDate ->
-                        Log.i(TAG, "StoreLimitless is up to date.")
-                    AppUpdateCheckResult.NoReleaseAsset ->
-                        Log.i(TAG, "No StoreLimitless.apk asset was found in the configured GitHub release.")
+                updateChecking = false
+                updateProgress = null
+                val delay = when (result) {
                     is AppUpdateCheckResult.Failed -> {
+                        updateFailures = (updateFailures + 1).coerceAtMost(5)
                         Log.w(TAG, "Automatic update check failed: ${result.reason}")
                         val reason = result.reason
-                        if (
-                            reason.contains("versionCode", ignoreCase = true) ||
-                            reason.contains("signing key", ignoreCase = true) ||
-                            reason.contains("SHA-256", ignoreCase = true) ||
-                            reason.contains("Android package", ignoreCase = true) ||
-                            reason.contains("belongs to", ignoreCase = true)
-                        ) {
-                            showMessage("StoreLimitless update was downloaded but could not be installed: $reason")
+                        if (updateForeground && reason != lastUpdateError &&
+                            listOf("versionCode", "signing key", "SHA-256", "Android package", "belongs to")
+                                .any { reason.contains(it, ignoreCase = true) }) {
+                            showMessage("StoreLimitless update could not be installed: $reason")
                         }
+                        lastUpdateError = reason
+                        // Transient checks retry early; respect GitHub rate limits.
+                        maxOf(result.retryAfterMs, (15_000L shl (updateFailures - 1)).coerceAtMost(240_000L))
+                    }
+                    else -> {
+                        updateFailures = 0
+                        lastUpdateError = null
+                        if (result is AppUpdateCheckResult.Available && result.update.versionCode != dismissedBuild) {
+                            readyUpdate = result.update
+                        }
+                        UPDATE_INTERVAL_MS
                     }
                 }
+                nextUpdateCheckAt = SystemClock.elapsedRealtime() + delay
+                renderUpdateDialog()
+                scheduleUpdateCheck()
             }
         )
     }
 
-    private fun showUpdateAvailable(update: AppUpdate) {
-        val uploadedAt = formatUpdateTimestamp(update.assetUpdatedAt)
-        AlertDialog.Builder(this)
-            .setTitle("StoreLimitless update available")
-            .setMessage(
-                "Version ${update.versionName} (build ${update.versionCode}) is ready to install.\n\n" +
-                    "GitHub upload: $uploadedAt\n\n" +
-                    "The APK has been downloaded and verified. Android will ask you to confirm the installation."
-            )
-            .setPositiveButton("Install") { _, _ -> installAppUpdate(update.apkFile) }
-            .setNegativeButton("Later", null)
-            .show()
+    private fun renderUpdateDialog() {
+        if (!updateForeground || isFinishing || isDestroyed) return
+        val update = readyUpdate
+        val progress = updateProgress
+        if (update == null && progress == null) {
+            updateDialog?.dismiss()
+            updateDialog = null
+            return
+        }
+        val light = getSharedPreferences(APPEARANCE_PREFERENCES, MODE_PRIVATE)
+            .getString(APPEARANCE_THEME, "dark") == "light"
+        val dialog = updateDialog ?: AppUpdateDialog(this, light).also {
+            updateDialog = it
+            it.show()
+        }
+        if (update != null) {
+            dialog.ready(update, formatUpdateTimestamp(update.assetUpdatedAt),
+                onInstall = {
+                    dismissedBuild = update.versionCode
+                    readyUpdate = null
+                    renderUpdateDialog()
+                    scheduleUpdateCheck()
+                    installAppUpdate(update.apkFile)
+                },
+                onLater = {
+                    dismissedBuild = update.versionCode
+                    readyUpdate = null
+                    renderUpdateDialog()
+                    scheduleUpdateCheck()
+                })
+        } else if (progress != null) {
+            dialog.progress(progress)
+        }
     }
 
     private fun formatUpdateTimestamp(value: String): String {
@@ -1008,6 +1054,12 @@ class MainActivity : Activity() {
 
     private inner class NativeTransfersBridge {
         @JavascriptInterface
+        fun setAppTheme(theme: String) {
+            if (theme != "light" && theme != "dark") return
+            getSharedPreferences(APPEARANCE_PREFERENCES, MODE_PRIVATE).edit().putString(APPEARANCE_THEME, theme).apply()
+        }
+
+        @JavascriptInterface
         fun downloadFile(fileId: String, filename: String, accessToken: String) {
             startNativeDownload(fileId, filename, accessToken)
         }
@@ -1182,8 +1234,9 @@ class MainActivity : Activity() {
         startupExecutor.shutdown()
         appUpdater?.shutdown()
         appUpdater = null
-        updateProgressDialog?.dismiss()
-        updateProgressDialog = null
+        updateHandler.removeCallbacks(updateCheckTask)
+        updateDialog?.dismiss()
+        updateDialog = null
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.removeJavascriptInterface("AndroidTransfers")
@@ -1204,6 +1257,9 @@ class MainActivity : Activity() {
         private const val NOTIFICATION_PERMISSION_REQUEST = 4109
         private const val DOWNLOAD_PERMISSION_REQUEST = 4110
         private const val UPDATE_INSTALL_PERMISSION_REQUEST = 4111
+        private const val UPDATE_INTERVAL_MS = 90_000L
+        private const val APPEARANCE_PREFERENCES = "storelimitless_appearance"
+        private const val APPEARANCE_THEME = "theme"
         private const val COLOR_PAGE = 0xFF0B0E0C.toInt()
         private const val COLOR_SURFACE = 0xFF171D19.toInt()
         private const val COLOR_BORDER = 0xFF2E3A32.toInt()

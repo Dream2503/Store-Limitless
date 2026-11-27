@@ -22,7 +22,7 @@ import java.util.Locale
 internal class AppUpdateDialog(private val activity: Activity, light: Boolean) {
     private val surface = if (light) 0xFFFFFFFF.toInt() else 0xFF171D19.toInt()
     private val border = if (light) 0xFFDCE5DE.toInt() else 0xFF2E3A32.toInt()
-    private val foreground = if (light) 0xFF18241D.toInt() else 0xFFF5F7F6.toInt()
+    private val dialogTextColor = if (light) 0xFF18241D.toInt() else 0xFFF5F7F6.toInt()
     private val muted = if (light) 0xFF52645A.toInt() else 0xFF9AA79E.toInt()
     private val accent = if (light) 0xFF15845B.toInt() else 0xFF3ECF8E.toInt()
     private val dialog = Dialog(activity)
@@ -32,9 +32,9 @@ internal class AppUpdateDialog(private val activity: Activity, light: Boolean) {
         background = rounded(surface, border, 16)
     }
     private val eyebrow = text("STORELIMITLESS  •  APP UPDATE", 11f, accent, true)
-    private val title = text("Update available", 22f, foreground, true)
+    private val title = text("Update available", 22f, dialogTextColor, true)
     private val detail = text("", 14f, muted)
-    private val status = text("", 13f, foreground, true)
+    private val status = text("", 13f, dialogTextColor, true)
     private val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
         max = 100
         isIndeterminate = true
@@ -117,7 +117,7 @@ internal class AppUpdateDialog(private val activity: Activity, light: Boolean) {
             isAllCaps = false
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(if (primary) Color.WHITE else foreground)
+            setTextColor(if (primary) Color.WHITE else dialogTextColor)
             background = rounded(if (primary) 0xFF16804F.toInt() else surface, if (primary) 0xFF16804F.toInt() else border, 9)
             setPadding(dp(8), 0, dp(8), 0)
             minimumHeight = 0

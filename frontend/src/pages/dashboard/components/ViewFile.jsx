@@ -7,6 +7,7 @@ import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {fullscreenSwipe, inlineVideoRect, interpolateVideoRect, videoSwipeProgress} from "../mobileGestures.js";
 import {subtitleLayout, positionDefaultCues} from "./subtitleLayout.js";
+import {DEFAULT_VIDEO_ASPECT, inlinePlayerHeight, validVideoAspect, videoLayout} from "./videoLayout.js";
 import {describeVideoError, checkMatroskaStream} from "./videoPlaybackErrors.js";
 import {attachBrowserMatroskaPlayer, isMatroskaVideo, mapDetectedSourceTracks, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
 
@@ -133,6 +134,9 @@ const readRect = (element) => {
 export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
     const wrapRef = useRef(null);
     const stageRef = useRef(null);
+    const pictureRef = useRef(null);
+    const controlsRef = useRef(null);
+    const aspectRef = useRef(DEFAULT_VIDEO_ASPECT);
     const motionRef = useRef({frame: 0, rect: null, busy: false, inline: null, sequence: 0});
     const videoRef = useRef(null);
     const progressRef = useRef(null);
@@ -231,6 +235,50 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         || 0
     );
 
+    const syncVideoLayout = useCallback(() => {
+        const stage = stageRef.current;
+        const wrap = wrapRef.current;
+        const picture = pictureRef.current;
+        const controls = controlsRef.current;
+        if (!stage || !wrap || !picture || !controls) return;
+        const parent = wrap.parentElement;
+        // Reserve the actual toolbar height, including a wrapped button row.
+        // A 64px minimum keeps the layout stable while controls fade out.
+        const reserve = Math.max(64, controls.offsetHeight);
+        if (parent && parent.clientWidth > 0 && parent.clientHeight > 0) {
+            wrap.style.setProperty("--sl-inline-height", inlinePlayerHeight(
+                parent.clientWidth, parent.clientHeight, aspectRef.current, reserve) + "px");
+        }
+        const stageBounds = readRect(stage);
+        if (!stageBounds) {
+            if (isNativeMedia3) nativeBridge.setNativeVideoBounds?.(0, 0, 0, 0);
+            return;
+        }
+        const geometry = videoLayout(stageBounds.width, stageBounds.height, aspectRef.current, reserve);
+        const setRect = (element, bounds, sizeHeight = true) => {
+            element.style.left = bounds.left + "px";
+            element.style.top = bounds.top + "px";
+            element.style.width = bounds.width + "px";
+            if (sizeHeight) element.style.height = bounds.height + "px";
+        };
+        setRect(picture, geometry.picture);
+        setRect(controls, geometry.controls, false);
+        controls.style.maxHeight = Math.max(1, stageBounds.height - geometry.controls.top) + "px";
+        if (isNativeMedia3) {
+            const bounds = geometry.picture;
+            nativeBridge.setNativeVideoBounds?.(stageBounds.left + bounds.left, stageBounds.top + bounds.top,
+                bounds.width, bounds.height);
+        }
+    }, [isNativeMedia3, nativeBridge]);
+
+    const setVideoAspect = useCallback((ratio) => {
+        const next = validVideoAspect(ratio);
+        if (Math.abs(aspectRef.current - next) > .0001) {
+            aspectRef.current = next;
+            syncVideoLayout();
+        }
+    }, [syncVideoLayout]);
+
     const applyVideoRect = useCallback((rect) => {
         const stage = stageRef.current;
         const wrap = wrapRef.current;
@@ -244,11 +292,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             delete wrap.dataset.motion;
             for (const name of ["position","inset","left","top","width","height"]) stage.style.removeProperty(name);
         }
-        if (isNativeMedia3) {
-            const bounds = rect || readRect(stage);
-            if (bounds) nativeBridge.setNativeVideoBounds?.(bounds.left,bounds.top,bounds.width,bounds.height);
-        }
-    }, [isNativeMedia3, nativeBridge]);
+        syncVideoLayout();
+    }, [syncVideoLayout]);
 
     const stopVideoMotion = useCallback(() => {
         const motion = motionRef.current;
@@ -501,6 +546,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         const handleNativeState = (event) => {
             const state = event.detail || {};
             if (Number.isFinite(Number(state.duration))) nativeStateRef.current = state;
+            if (typeof state.videoAspectRatio === "number" && state.videoAspectRatio > 0) setVideoAspect(state.videoAspectRatio);
             if (Number.isFinite(Number(state.currentTime))) {
                 setCurrentTime(Math.max(0, Number(state.currentTime)));
             }
@@ -564,7 +610,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             nativeStateRef.current = null;
             nativeBridge.closeNativeVideo?.();
         };
-    }, [active, file?.name, isNativeMedia3, nativeBridge, streamUrl]);
+    }, [active, file?.name, isNativeMedia3, nativeBridge, setVideoAspect, streamUrl]);
 
     useEffect(() => {
         if (!isNativeMedia3) return;
@@ -577,35 +623,40 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
     }, [isNativeMedia3, nativeBridge, playbackRate]);
 
     useEffect(() => {
-        if (!isNativeMedia3 || !active) return undefined;
-        const updateBounds = () => {
-            const bounds = stageRef.current?.getBoundingClientRect();
-            if (!bounds || bounds.width <= 0 || bounds.height <= 0) {
-                nativeBridge.setNativeVideoBounds?.(0, 0, 0, 0);
-                return;
-            }
-            nativeBridge.setNativeVideoBounds?.(bounds.left, bounds.top, bounds.width, bounds.height);
-        };
+        if (!active) return undefined;
+        const video = videoRef.current;
         let frame = 0;
-        const scheduleBoundsUpdate = () => {
-            window.cancelAnimationFrame(frame);
-            frame = window.requestAnimationFrame(updateBounds);
+        const update = () => {
+            if (!isNativeMedia3 && video?.videoWidth > 0 && video?.videoHeight > 0) {
+                aspectRef.current = validVideoAspect(video.videoWidth / video.videoHeight);
+            }
+            syncVideoLayout();
         };
-        const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleBoundsUpdate) : null;
-        if (stageRef.current) observer?.observe(stageRef.current);
-        window.addEventListener("resize", scheduleBoundsUpdate);
-        window.addEventListener("scroll", scheduleBoundsUpdate, true);
-        const interval = window.setInterval(scheduleBoundsUpdate, 500);
-        scheduleBoundsUpdate();
+        const schedule = () => {
+            window.cancelAnimationFrame(frame);
+            frame = window.requestAnimationFrame(update);
+        };
+        const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+        for (const element of [wrapRef.current?.parentElement, stageRef.current, controlsRef.current]) {
+            if (element) observer?.observe(element);
+        }
+        video?.addEventListener("loadedmetadata", schedule);
+        video?.addEventListener("resize", schedule);
+        window.addEventListener("resize", schedule);
+        window.addEventListener("scroll", schedule, true);
+        const interval = window.setInterval(schedule, 500);
+        schedule();
         return () => {
             observer?.disconnect();
-            window.removeEventListener("resize", scheduleBoundsUpdate);
-            window.removeEventListener("scroll", scheduleBoundsUpdate, true);
+            video?.removeEventListener("loadedmetadata", schedule);
+            video?.removeEventListener("resize", schedule);
+            window.removeEventListener("resize", schedule);
+            window.removeEventListener("scroll", schedule, true);
             window.clearInterval(interval);
             window.cancelAnimationFrame(frame);
-            nativeBridge.setNativeVideoBounds?.(0, 0, 0, 0);
+            if (isNativeMedia3) nativeBridge.setNativeVideoBounds?.(0, 0, 0, 0);
         };
-    }, [active, isNativeMedia3, nativeBridge, streamUrl]);
+    }, [active, isNativeMedia3, nativeBridge, streamUrl, syncVideoLayout]);
 
     const formatTime = (value) => {
         if (!Number.isFinite(value) || value < 0) return "0:00";
@@ -1127,7 +1178,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         if (!enabled) {
             // Shrink the actual playing surface before leaving the browser top
             // layer / restoring Android system bars. No cloned video element.
-            animateVideoRect(origin, () => inlineVideoRect(motion.inline, viewportRect()), async () => {
+            animateVideoRect(origin, () => inlineVideoRect(motion.inline, viewportRect(), aspectRef.current, Math.max(64, controlsRef.current?.offsetHeight || 0)), async () => {
                 try { await changeFullscreen(); } catch { /* exit denied */ }
                 finally {
                     // Browser fullscreenchange may have already cleared the
@@ -1398,7 +1449,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             restoreLongPressSpeed();
             return;
         }
-        if (event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button, input, select, a")) return;
+        if (event.target instanceof Element && (event.target.closest(".ytp-controls, .ytp-modal-backdrop, button, input, select, a") || !pictureRef.current?.contains(event.target))) return;
         const initial = readRect(stageRef.current);
         const full = isNativeMedia3 ? fullscreen : (document.fullscreenElement || document.webkitFullscreenElement) === wrapRef.current;
         surfaceTouchRef.current = {id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp,
@@ -1462,7 +1513,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             (start.full ? dy <= 0 : dy >= 0))) return;
         start.preview = true;
         const viewport = viewportRect();
-        const destination = start.full ? inlineVideoRect(motionRef.current.inline, viewport) : viewport;
+        const destination = start.full ? inlineVideoRect(motionRef.current.inline, viewport, aspectRef.current, Math.max(64, controlsRef.current?.offsetHeight || 0)) : viewport;
         applyVideoRect(interpolateVideoRect(start.initial, destination, videoSwipeProgress(dy, viewport.height, start.full)));
     }, [applyVideoRect, restoreLongPressSpeed]);
 
@@ -1482,7 +1533,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         const longPressed = restoreLongPressSpeed();
         if (!start || start.id !== event.pointerId) return;
         const video = videoRef.current;
-        const surface = isNativeMedia3 ? wrapRef.current : video;
+        const surface = isNativeMedia3 ? pictureRef.current : video;
         if (!surface) { stopVideoMotion(); return; }
         const bounds = surface.getBoundingClientRect();
         if (!bounds.width) { stopVideoMotion(); return; }
@@ -1765,15 +1816,17 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         const video = videoRef.current;
         const wrap = wrapRef.current;
         if (!video || !wrap) return;
-        const controls = wrap.querySelector(".ytp-controls");
+        const picture = pictureRef.current;
+        if (!picture) return;
         const managed = managedSubtitleCues.current;
         let layout;
         const position = track => {
             if (layout) positionDefaultCues(track, managed, layout.cueLine);
         };
         const measure = () => {
-            layout = subtitleLayout(wrap.clientWidth, wrap.clientHeight, video.videoWidth, video.videoHeight,
-                controlsVisible && !pausedCleanView ? controls?.offsetHeight || 0 : 0, captionScale);
+            // Controls are outside the picture: captions need only the
+            // picture's own safe-area inset, not the toolbar height.
+            layout = subtitleLayout(picture.clientWidth, picture.clientHeight, aspectRef.current, 1, 0, captionScale);
             wrap.style.setProperty("--caption-size", layout.fontSize + "px");
             wrap.style.setProperty("--caption-bottom", layout.overlayBottom + "px");
             if (!isNativeMedia3) Array.from(video.textTracks || []).forEach(position);
@@ -1791,8 +1844,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             measure();
         };
         const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
-        observer?.observe(wrap);
-        if (controls) observer?.observe(controls);
+        observer?.observe(picture);
         video.addEventListener("loadedmetadata", syncTracks);
         video.addEventListener("resize", measure);
         video.textTracks?.addEventListener?.("addtrack", syncTracks);
@@ -1808,7 +1860,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             window.removeEventListener("resize", measure);
             attached.forEach((listener, track) => track.removeEventListener?.("cuechange", listener));
         };
-    }, [activeSource, captionScale, controlsVisible, isNativeMedia3, pausedCleanView, useBrowserShaka]);
+    }, [activeSource, captionScale, isNativeMedia3, useBrowserShaka]);
 
     useEffect(() => {
         const video = videoRef.current;
@@ -1972,12 +2024,14 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
                 + ".ytp-paused-clean .ytp-center,.ytp-paused-clean .ytp-feedback,.ytp-paused-clean .ytp-seek,.ytp-paused-clean .ytp-controls{visibility:hidden;opacity:0;pointer-events:none}"
                 + "@media(any-pointer:coarse){.ytp-video,.ytp-native-media3{touch-action:none;overscroll-behavior:contain}}"
                 + ".ytp-stage{position:absolute;inset:0;overflow:hidden;border-radius:inherit;background:#000}.ytp-native-media3 .ytp-stage{background:transparent}.ytp-player[data-motion=true]{overflow:visible;background:transparent;z-index:40}.ytp-player[data-motion=true] .ytp-stage{z-index:40;touch-action:none}.ytp-player:fullscreen::backdrop{background:#000}"
+                + ".ytp-player:not(.ytp-native-fullscreen){height:var(--sl-inline-height,auto)}.ytp-player:fullscreen{height:100dvh}.ytp-player:-webkit-full-screen{height:100dvh}.ytp-picture{position:absolute;inset:0;overflow:hidden;background:#000;border-radius:inherit}.ytp-native-media3 .ytp-picture{background:transparent}.ytp-picture-controls{inset:auto;box-sizing:border-box;background:#111713;padding:5px 8px;overflow:auto;overscroll-behavior:contain}.ytp-picture-controls .ytp-controls-row{flex-wrap:wrap;row-gap:3px}.ytp-picture-controls .ytp-volume-slider{max-width:48px}.ytp-picture-controls .ytp-time{display:inline;font-size:10px}.ytp-picture-controls .ytp-progress{margin-bottom:2px}.ytp-picture-controls .ytp-spacer{min-width:0}.ytp-picture-controls .ytp-button{flex-shrink:0}"
                 + ".ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px;}"
                 + ".ytp-video::cue{font-size:var(--caption-size,18px);background-color:rgba(0,0,0,.55)!important;text-shadow:0 1px 2px #000;}"
                 + (isNativeMedia3
                     ? ".ytp-player.ytp-native-media3{background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-native-caption{position:absolute;z-index:14;left:4%;right:4%;bottom:var(--caption-bottom,7%);text-align:center;pointer-events:none;white-space:pre-line;color:#fff;background:transparent;font-size:var(--caption-size,18px);line-height:1.35;padding:0;border:0;border-radius:0;-webkit-text-stroke:.35px rgba(0,0,0,.9);text-shadow:0 1px 2px rgba(0,0,0,.98),0 0 3px rgba(0,0,0,.9)}"
                     : "")}</style>
             <div ref={stageRef} className="ytp-stage">
+            <div ref={pictureRef} className="ytp-picture">
             <video
                 ref={videoRef}
                 className="ytp-video"
@@ -2050,7 +2104,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
                 {icon(playing ? "pause" : "play", 38)}
             </button>
 
-            <div className="ytp-controls" inert={pausedCleanView} aria-label="Video controls">
+            </div>
+            <div ref={controlsRef} className="ytp-controls ytp-picture-controls" inert={pausedCleanView || !controlsVisible} aria-label="Video controls">
                 <div
                     ref={progressRef}
                     className="ytp-progress"

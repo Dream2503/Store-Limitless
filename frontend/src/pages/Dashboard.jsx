@@ -2536,7 +2536,9 @@ export default function DashboardPage({active = true} = {}) {
             || selectedItems.size || touchSelectionModeRef.current) return;
         const target = event.target;
         if (!(target instanceof Element)
-            || target.closest("input, textarea, select, [contenteditable], [role='dialog'], [data-no-pull-refresh], input[type='range']")) return;
+            || target.closest("input, textarea, select, [contenteditable], [role='dialog'], input[type='range']")) return;
+        const excluded = target.closest("[data-no-pull-refresh]");
+        if (excluded && excluded !== mobileDrawerRef.current) return;
         // When closed, don't start gestures on interactive file action controls.
         // The drawer itself can be dismissed over its buttons without tapping them.
         if (!sidebarOpen && target.closest("button, a, [data-selection-ignore]")) return;
@@ -2703,7 +2705,16 @@ export default function DashboardPage({active = true} = {}) {
             </div>
             <div
                 className="sl-mobile-drawer-scrim absolute inset-0 bg-black"
-                onClick={() => setSidebarOpen(false)}
+                onPointerDown={() => {
+                    // A new physical tap is not the synthesized click from
+                    // the swipe that opened the drawer.
+                    sidebarSwipeClickUntilRef.current = 0;
+                }}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    cancelSidebarSwipe();
+                    setSidebarOpen(false);
+                }}
                 aria-hidden="true"
             />
         </div>

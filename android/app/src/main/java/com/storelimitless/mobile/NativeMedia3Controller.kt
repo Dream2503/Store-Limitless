@@ -342,6 +342,7 @@ internal class NativeMedia3Controller(
                             // which could leave portrait output anchored to one side.
                             videoAspectRatio = if (videoSize.unappliedRotationDegrees % 180 == 0) ratio else 1f / ratio
                             updateVideoSurfaceLayout()
+                            dispatchEvent(EVENT_STATE, buildState(exo))
                         }
                     }
 
@@ -869,6 +870,7 @@ internal class NativeMedia3Controller(
         return JSONObject()
             .put("currentTime", current.currentPosition.coerceAtLeast(0L) / 1_000.0)
             .put("duration", duration)
+            .put("videoAspectRatio", if (videoAspectRatio.isFinite() && videoAspectRatio > 0f) videoAspectRatio.toDouble() else 0.0)
             .put("bufferedPercent", current.bufferedPercentage.coerceIn(0, 100))
             .put("bufferedPosition", current.bufferedPosition.coerceAtLeast(0L) / 1_000.0)
             .put("playWhenReady", current.playWhenReady)

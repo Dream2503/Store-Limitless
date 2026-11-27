@@ -1663,3 +1663,7 @@ html[data-theme="light"] .clipboard-page {
 @media(prefers-reduced-motion:reduce) {
     .sl-mobile-drawer,.sl-mobile-drawer-panel,.sl-mobile-drawer-scrim { transition: none; }
 }
+
+/* Controls live below the fitted picture, not on the letterbox. */
+html[data-theme="light"] .ytp-player .ytp-picture-controls,
+.ytp-player .ytp-picture-controls { background: #111713 !important; }

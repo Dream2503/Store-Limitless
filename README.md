@@ -713,8 +713,8 @@ The FTP service exposes the same StoreLimitless data through `pyftpdlib`; it doe
 - `backend/ftp/auth.py` checks StoreLimitless usernames/passwords and assigns the authenticated user to the FTP handler.
 - `backend/ftp/handler.py` connects the protocol handler to the custom virtual filesystem and application event loop.
 - `backend/ftp/filesystem/filesystem.py` maps FTP paths to the user's database-backed directories/files.
-- `backend/ftp/filesystem/download.py` implements a seekable, read-only file object by requesting byte ranges from the internal stream route.
-- `backend/ftp/filesystem/upload.py` wraps the local staging file and finalizes the upload when the FTP transfer closes the file.
+- `backend/ftp/filesystem/download.py` implements a seekable, read-only file object using the shared storage range engine directly.
+- `backend/ftp/filesystem/upload.py` wraps a unique local staging file. Only a successful data transfer triggers storage finalization; an aborted receive discards staging.
 
 ### FTP path behavior
 
@@ -724,8 +724,8 @@ The FTP service exposes the same StoreLimitless data through `pyftpdlib`; it doe
 - Writing over an existing file moves the old record to trash and creates a new upload. Append mode is only supported where the virtual filesystem
   allows it.
 - Symbolic links are not exposed, and `chmod` is explicitly unsupported.
-- FTP uploads are staged locally and passed into `core.transfer.file_upload()` when the staged file closes.
-- FTP reads use a 1 MiB range buffer and the same signed-token streaming logic as the web interface.
+- FTP uploads are staged locally and passed into `core.transfer.file_upload()` after successful receive. The FTP success reply waits for Discord acknowledgements and metadata save. Existing filenames, append/resumed uploads and STOU are rejected; download resume is supported.
+- FTP reads use a 4 MiB range buffer and the same ordered storage stream as the web interface, without minting public tokens. Independent client workers avoid blocking other FTP sessions. FTP uploads share the existing ingestion FIFO.
 
 The default listener is `0.0.0.0:2121`. The current server setup does not configure a dedicated passive FTP port range. Remote FTP access through NAT,
 a firewall, or a TCP tunnel may therefore require extra passive-port configuration and network rules even if the client can connect and authenticate

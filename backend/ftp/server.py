@@ -1,32 +1,39 @@
-"""Threaded lifecycle wrapper for the StoreLimitless FTP server."""
-
+"""Threaded FTP listener with isolated client workers and orderly shutdown."""
 from asyncio import AbstractEventLoop
-from threading import Thread
+from threading import Event, Thread
 
-from pyftpdlib.servers import FTPServer
+from pyftpdlib.servers import ThreadedFTPServer
 
 from .auth import StoreLimitlessAuthorizer
 from .handler import StoreLimitlessHandler
 
 
 class StoreLimitlessFTPServer(Thread):
-    """Run the FTP listener in a dedicated daemon thread."""
+    """Keep blocking FTP filesystem operations off other FTP clients' loops."""
 
     def __init__(self, loop: AbstractEventLoop, host: str = "0.0.0.0", port: int = 2121) -> None:
-        """Configure the authorizer, event loop, listener address, and FTP handler."""
+        super().__init__(daemon=True, name="storelimitless-ftp")
+        self.stopping = Event()
 
-        super().__init__(daemon=True)
-        self.authorizer = StoreLimitlessAuthorizer()
-        StoreLimitlessHandler.authorizer = self.authorizer
-        StoreLimitlessHandler.event_loop = loop
-        self.server = FTPServer((host, port), StoreLimitlessHandler)
+        class Handler(StoreLimitlessHandler):
+            pass
+
+        Handler.authorizer = StoreLimitlessAuthorizer()
+        Handler.event_loop = loop
+        Handler.stop_event = self.stopping
+        self.server = ThreadedFTPServer((host, port), Handler)
+        self.server.max_cons = 32
+        self.server.max_cons_per_ip = 8
 
     def run(self) -> None:
-        """Serve FTP requests until the server is stopped."""
-
-        self.server.serve_forever()
+        try:
+            while not self.stopping.is_set():
+                self.server.serve_forever(timeout=.25, blocking=False, handle_exit=False)
+        finally:
+            # Close the listener and client workers in the owning thread.
+            self.server.close_all()
 
     def stop(self) -> None:
-        """Close the FTP listener and its active sessions."""
-
-        self.server.close()
+        self.stopping.set()
+        if self.ident is None:
+            self.server.close_all()

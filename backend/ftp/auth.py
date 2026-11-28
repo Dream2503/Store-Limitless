@@ -1,6 +1,8 @@
 """FTP authentication and permission handling for StoreLimitless users."""
 
-from asyncio import AbstractEventLoop, run_coroutine_threadsafe
+from asyncio import AbstractEventLoop
+from threading import Event
+from backend.ftp.bridge import wait_on_loop
 from typing import Protocol
 
 from pyftpdlib.authorizers import AuthenticationFailed, DummyAuthorizer
@@ -17,6 +19,7 @@ class FTPAuthHandler(Protocol):
 
     event_loop: AbstractEventLoop
     store_limitless_user: User | None
+    stop_event: Event
 
 
 class StoreLimitlessAuthorizer(DummyAuthorizer):
@@ -25,9 +28,13 @@ class StoreLimitlessAuthorizer(DummyAuthorizer):
     def validate_authentication(self, username: str, password: str, handler: FTPAuthHandler) -> None:
         """Load the user on the application's event loop and verify the supplied password."""
 
-        user: User | None = run_coroutine_threadsafe(
-            User.get_from_database(username), handler.event_loop
-        ).result()
+        handler.store_limitless_user = None
+        try:
+            user: User | None = wait_on_loop(
+                User.get_from_database(username), handler.event_loop, stop_event=handler.stop_event
+            )
+        except Exception as error:
+            raise AuthenticationFailed("Authentication service unavailable.") from error
 
         if user is None or not verify_password(password, user.password):
             write_log("WARNING", Database, "FTP AUTH", username, "Authentication rejected")
@@ -35,9 +42,11 @@ class StoreLimitlessAuthorizer(DummyAuthorizer):
 
         # FTP authentication is also a successful login event, so rebuild the
         # shared metadata cache only after the supplied password is verified.
-        run_coroutine_threadsafe(
-            Redis.set(f"user:{user.username}", user), handler.event_loop
-        ).result()
+        try:
+            wait_on_loop(Redis.set(f"user:{user.username}", user), handler.event_loop,
+                         stop_event=handler.stop_event)
+        except Exception as error:
+            raise AuthenticationFailed("Authentication service unavailable.") from error
 
         handler.store_limitless_user = user
         write_log("INFO", Database, "FTP AUTH", username, "Authentication successful")
@@ -50,7 +59,7 @@ class StoreLimitlessAuthorizer(DummyAuthorizer):
     def has_perm(self, username: str, perm: str, path: str | None = None) -> bool:
         """Check whether the requested FTP permission is supported."""
 
-        return perm in {"e", "l", "r", "a", "d", "f", "m", "w", "M", "T"}
+        return perm in {"e", "l", "r", "d", "f", "m", "w"}
 
     def get_msg_login(self, username: str) -> str:
         """Return the successful-login message sent to the FTP client."""
@@ -65,4 +74,4 @@ class StoreLimitlessAuthorizer(DummyAuthorizer):
     def get_perms(self, username: str) -> str:
         """Return the supported FTP permission letters."""
 
-        return "elradfmwMT"
+        return "elrdfmw"

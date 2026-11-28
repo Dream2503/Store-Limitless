@@ -6,6 +6,7 @@ from asyncio import AbstractEventLoop
 from datetime import datetime, timezone
 from os import stat_result
 from pathlib import Path
+from posixpath import normpath
 from stat import S_IFDIR, S_IFREG
 from time import time
 from typing import TYPE_CHECKING, cast
@@ -33,7 +34,28 @@ class StoreLimitlessFS(AbstractedFS, FilesystemUtils):
         super().__init__(root, cmd_channel)
         self.user: User = cast("User", cmd_channel.store_limitless_user)
         self.event_loop: AbstractEventLoop = cmd_channel.event_loop
+        self.stop_event = cmd_channel.stop_event
         TRANSFER_PATH.mkdir(parents=True, exist_ok=True)
+
+    def ftpnorm(self, path: str) -> str:
+        """Normalize virtual paths identically on Windows and POSIX."""
+        value = str(path).replace(chr(92), "/")
+        return "/" + normpath(value if value.startswith("/") else self.cwd + "/" + value).lstrip("/")
+
+    def ftp2fs(self, path: str) -> str:
+        return self.ftpnorm(path)
+
+    def fs2ftp(self, path: str) -> str:
+        return self.ftpnorm(path)
+
+    def mkstemp(self, *args, **kwargs):
+        raise FilesystemError("Host filesystem temporary files are not supported.")
+
+    def utime(self, path: str, timeval: float) -> None:
+        raise FilesystemError("FTP timestamp changes are not supported.")
+
+    def readlink(self, path: str) -> str:
+        raise FilesystemError("Symbolic links are not supported.")
 
     def listdir(self, path: str) -> list[str]:
         """Return the immediate directory and file names for a virtual directory."""
@@ -174,6 +196,7 @@ class StoreLimitlessFS(AbstractedFS, FilesystemUtils):
         name: str
         parent, _, name = path.rpartition("/")
         parent = parent or "/"
+        self.validate_name(name)
         directory: Directory | None = self.get_directory(parent)
 
         if directory is None:
@@ -215,6 +238,8 @@ class StoreLimitlessFS(AbstractedFS, FilesystemUtils):
         if directory.id == home.id:
             raise OSError(1, "Permission denied", path)
 
+        if self.listdir(path):
+            raise OSError(39, "Directory not empty", path)
         self.run(directory.move_to_trash())
         write_log("INFO", Database, "FTP FILESYSTEM", self.user.username, f"Moved directory to trash path={path} directory_id={directory.id}")
 
@@ -237,16 +262,16 @@ class StoreLimitlessFS(AbstractedFS, FilesystemUtils):
 
         filename: str = self.ftpnorm(filename)
 
-        if "r" in mode:
+        if mode == "rb":
             file: File | None = self.get_file(filename)
 
             if file is None:
                 raise OSError(2, "No such file or directory", filename)
 
             write_log("INFO", Database, "FTP DOWNLOAD", self.user.username, f"Opened file_id={file.id} name={file.name!r} size={file.size}")
-            return FTPDownloadFile(file, self.event_loop)
+            return FTPDownloadFile(file, self.event_loop, self.stop_event)
 
-        if "w" in mode or "a" in mode:
+        if mode == "wb":
             parent: str
             name: str
             parent, _, name = filename.rpartition("/")
@@ -256,14 +281,11 @@ class StoreLimitlessFS(AbstractedFS, FilesystemUtils):
             if directory is None:
                 raise OSError(2, "No such file or directory", parent)
 
-            existing: File | None = self.get_file(filename)
-
-            if existing is not None:
-                if "w" in mode:
-                    self.run(existing.move_to_trash())
-
-                else:
-                    raise OSError(17, "File exists", filename)
+            self.validate_name(name)
+            if self.lexists(filename):
+                # Replacing a file in-place also needs atomic metadata and cache
+                # invalidation. Never trash the original before a successful upload.
+                raise OSError(17, "File exists; choose a new name", filename)
 
             file: File = File(
                 directory_id=cast("int", directory.id),
@@ -275,12 +297,6 @@ class StoreLimitlessFS(AbstractedFS, FilesystemUtils):
             )
             transfer_path: Path = self.get_transfer_path(file)
 
-            if "a" in mode:
-                transfer_path.touch()
-
-            else:
-                transfer_path.write_bytes(b"")
-
-            return FTPUploadFile(self, file, transfer_path, "ab" if "a" in mode else "wb")
+            return FTPUploadFile(self, file, transfer_path, "wb", virtual_name=filename)
 
         raise FilesystemError(f"Unsupported file mode: {mode}")

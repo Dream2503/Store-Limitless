@@ -7,23 +7,23 @@ from types import TracebackType
 
 from backend.database.models.file import File
 from backend.ftp.filesystem.utils import fill_buffer
-from backend.server.security import create_public_stream_token
+from threading import Event
 
 
 class FTPDownloadFile:
-    """Provide a seekable read-only file interface over the public byte-range streaming endpoint."""
+    """Provide a seekable read-only file interface over the shared byte-range streaming engine."""
 
-    RANGE_CHUNK_SIZE: int = 1024 * 1024
+    RANGE_CHUNK_SIZE: int = 4 * 1024 * 1024
 
-    def __init__(self, file: File, event_loop: AbstractEventLoop) -> None:
-        """Initialize the file position, signed stream token, application event loop, and read buffer."""
+    def __init__(self, file: File, event_loop: AbstractEventLoop, stop_event: Event | None = None) -> None:
+        """Initialize the file position, application event loop, and read buffer."""
 
         self.file: File = file
         self.name: str = file.name
         self.mode: str = "rb"
         self.position: int = 0
         self.closed: bool = False
-        self.token: str = create_public_stream_token(file=file, username=file.username)
+        self.stop_event = stop_event
         self.event_loop: AbstractEventLoop = event_loop
         self._buffer_start: int = 0
         self._buffer: bytes = b""

@@ -439,6 +439,11 @@ async def main() -> None:
         if background_tasks:
             await gather(*background_tasks, return_exceptions=True)
 
+        if ftp_server is not None:
+            ftp_server.stop()
+            if ftp_started:
+                await to_thread(ftp_server.join, 10)
+
         try:
             await wait_for(Discord.close_download_session(), timeout=5)
         except Exception as error:
@@ -449,10 +454,6 @@ async def main() -> None:
                 "server",
                 f"Could not close the reusable CDN HTTP pool cleanly: {type(error).__name__}: {error}",
             )
-
-        if ftp_server is not None and ftp_started:
-            ftp_server.stop()
-            ftp_server.join(timeout=5)
 
         if discord_started and discord_thread is not None:
             try:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from shutil import rmtree
 from threading import Lock
 from types import TracebackType
 from typing import TYPE_CHECKING, IO
@@ -18,17 +19,21 @@ if TYPE_CHECKING:
 class FTPUploadFile:
     """Wrap a local temporary file with the file methods expected by pyftpdlib."""
 
-    def __init__(self, filesystem: StoreLimitlessFS, file: File, path: Path, mode: str) -> None:
+    def __init__(self, filesystem: StoreLimitlessFS, file: File, path: Path, mode: str, virtual_name: str | None = None) -> None:
         """Initialize upload state and open the temporary file in the requested mode."""
 
         self.filesystem: StoreLimitlessFS = filesystem
         self.file: File = file
         self.path: Path = path
         self.mode: str = mode
-        self.name: str = str(path)
+        self.name: str = virtual_name or file.name
         self.closed: bool = False
         self._lock: Lock = Lock()
-        self.file_object: IO = path.open(mode)
+        try:
+            self.file_object: IO = path.open(mode)
+        except BaseException:
+            rmtree(path.parent, ignore_errors=True)
+            raise
         write_log(
             "INFO",
             Database,
@@ -91,40 +96,31 @@ class FTPUploadFile:
         return self.file_object.seekable()
 
     def close(self) -> None:
-        """Close the staged file once, then finalize its upload through the virtual filesystem."""
-
+        """Discard an unconfirmed receive, including ABOR and disconnect paths."""
         with self._lock:
             if self.closed:
                 return
-
             self.closed = True
-
             try:
-                self.file_object.flush()
-
-            finally:
                 self.file_object.close()
+            finally:
+                rmtree(self.path.parent, ignore_errors=True)
 
-        try:
-            self.filesystem.finish_upload(self.file, self.path)
-            write_log(
-                "INFO",
-                Database,
-                "FTP UPLOAD",
-                self.file.username,
-                f"Staging finalized and upload handed off name={self.file.name!r} "
-                f"staged_bytes={self.path.stat().st_size if self.path.exists() else 0}",
-            )
-        except Exception as error:
-            write_log(
-                "ERROR",
-                Database,
-                "FTP UPLOAD",
-                self.file.username,
-                f"Could not finalize FTP upload name={self.file.name!r} "
-                f"error={type(error).__name__}: {sanitize_sensitive_urls(str(error))[:250]}",
-            )
-            raise
+    def finish(self) -> None:
+        """Called only by the data handler after a successful receive."""
+        with self._lock:
+            if self.closed:
+                raise OSError("FTP receive already closed")
+            self.closed = True
+            try:
+                self.file_object.close()
+                self.filesystem.finish_upload(self.file, self.path)
+            except Exception as error:
+                write_log("ERROR", Database, "FTP UPLOAD", self.file.username,
+                          f"FTP upload not confirmed: {type(error).__name__}: {sanitize_sensitive_urls(str(error))[:200]}")
+                raise
+            finally:
+                rmtree(self.path.parent, ignore_errors=True)
 
     def __enter__(self) -> FTPUploadFile:
         """Return this upload object for use in a context manager."""

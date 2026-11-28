@@ -191,7 +191,7 @@ const guideContent = {
             },
             {
                 title: "FTP access",
-                text: "The desktop FTP interface exposes the same account-owned virtual home directory and file records. The standalone Android APK does not bundle the desktop FTP server. FTP is a separate client workflow; use a protected transport such as FTPS or a trusted network when connecting, because plain FTP does not protect credentials or traffic in transit.",
+                text: "The desktop FTP interface exposes the same account-owned virtual home directory and file records. The standalone Android APK does not bundle the desktop FTP server. FTP is a separate client workflow on the desktop/server host (port 2121 by default). Use only a trusted network or a protected tunnel: the built-in server uses plain FTP. New-file uploads and resumable downloads are supported; overwriting, appending and resuming uploads are not supported.",
             },
             {
                 title: "Platform differences",

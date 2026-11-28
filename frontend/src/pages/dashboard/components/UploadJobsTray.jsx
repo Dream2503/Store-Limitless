@@ -3,6 +3,7 @@ import {createPortal} from "react-dom";
 import {useLocation, useNavigate} from "react-router-dom";
 import {API_URL, iconBtn, iconBtnDanger} from "../constants.js";
 import {formatFileSize, getToken} from "../utils.js";
+import {uploadPercent as confirmedUploadPercent, displayPercent} from "../uploadProgress.js";
 
 /* -------------------------------------------------------------------------- */
 /*  Pure helpers                                                              */
@@ -168,7 +169,7 @@ function Icon({name, className = "", style}) {
 
 function ProgressBar({percent, muted = false, className = "", fillClassName = DOWNLOAD_FILL, indeterminate = false}) {
     return <div role="progressbar" aria-valuemin={0} aria-valuemax={100}
-                aria-valuenow={indeterminate ? undefined : Math.round(percent)}
+                aria-valuenow={indeterminate ? undefined : Math.floor(percent)}
                 aria-label={indeterminate ? "Progress amount unknown" : undefined}
                 className={`relative h-1 overflow-hidden rounded-full bg-[#29372e] ${className}`}>
         <div className={`h-full rounded-full transition-[width] duration-500 ease-linear motion-reduce:transition-none ${indeterminate ? "w-1/3 animate-pulse" : ""} ${fillClassName} ${muted ? "opacity-40" : ""}`}
@@ -198,6 +199,7 @@ function TransferDetails({transfer, total, status, compact = false, inline = fal
 
     const transferLabel = status === "downloading" ? "Downloaded" : status === "uploading" ? "Uploaded" : "Transferred";
     const done = status === "completed" || num(transfer) >= num(total);
+    const finalizing = status === "uploading" && num(transfer) >= num(total);
     const layoutClass = inline
         ? "min-w-0 flex-nowrap gap-x-1.5 whitespace-nowrap text-[11px] leading-snug"
         : compact
@@ -206,6 +208,7 @@ function TransferDetails({transfer, total, status, compact = false, inline = fal
 
     return <div className={`flex min-w-0 items-center font-mono tabular-nums text-[#789083] ${layoutClass}`}>
         <span>{transferLabel} {formatFileSize(Math.min(num(transfer), num(total)))} / {formatFileSize(total)}</span>
+        {finalizing && <span className="text-[#9ab5a5]">· Finalizing</span>}
         {!done && <>
             <span className="text-[#3b5144]">·</span>
             <span className="text-[#9ab5a5]">{formatRate(speed)}</span>
@@ -250,13 +253,13 @@ function ItemRow({
         ? uploadTotal || size || num(item.upload_transfer)
         : Math.min(uploadTotal || size || Number.MAX_SAFE_INTEGER, num(item.upload_transfer ?? (uploading ? item.transfer : 0)));
     const downloadPercent = downloadTotal > 0 ? Math.min(100, downloadTransfer * 100 / downloadTotal) : 0;
-    const uploadPercent = uploadTotal > 0 ? Math.min(100, uploadTransfer * 100 / uploadTotal) : 0;
+    const uploadPercent = confirmedUploadPercent(uploadTransfer, uploadTotal, status === "completed");
     const downloadSpeed = item.download_speed == null ? num(defaultDownloadSpeed) : num(item.download_speed);
     const uploadSpeed = item.upload_speed == null ? num(defaultUploadSpeed) : num(item.upload_speed);
     const downloadEta = nullableMetric(item.download_eta == null ? defaultDownloadEta : item.download_eta, MAX_REASONABLE_ETA_SECONDS);
     const uploadEta = nullableMetric(item.upload_eta == null ? defaultUploadEta : item.upload_eta, MAX_REASONABLE_ETA_SECONDS);
     const showPercent = Boolean(meta.transferring);
-    const statusLabel = concurrentTransfer ? "Downloading + uploading" : meta.label;
+    const statusLabel = uploading && uploadTotal > 0 && uploadTransfer >= uploadTotal ? "Finalizing" : concurrentTransfer ? "Downloading + uploading" : meta.label;
 
     return <div className="min-w-0 rounded-md px-2 py-2 transition-colors hover:bg-white/[0.03]">
         <div className="flex min-w-0 items-center gap-2">
@@ -273,7 +276,7 @@ function ItemRow({
         {showTwoPhaseProgress ? <div className="ml-[23px] mt-1.5 min-w-0 space-y-2">
             <div className="min-w-0 space-y-1">
                 <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">
-                    <span>Download</span><span className="font-mono tabular-nums">{downloadTotal > 0 ? downloadPercent.toFixed(0) + "%" : "…"}</span>
+                    <span>Download</span><span className="font-mono tabular-nums">{downloadTotal > 0 ? displayPercent(downloadPercent, 1) + "%" : "…"}</span>
                 </div>
                 <ProgressBar percent={downloadPercent} indeterminate={downloadTotal <= 0} fillClassName={DOWNLOAD_FILL}/>
                 {downloadTotal > 0
@@ -282,7 +285,7 @@ function ItemRow({
             </div>
             <div className="min-w-0 space-y-1">
                 <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">
-                    <span>Upload</span><span className="font-mono tabular-nums">{uploadTotal > 0 ? uploadPercent.toFixed(0) + "%" : "…"}</span>
+                    <span>{uploadTotal > 0 && uploadTransfer >= uploadTotal ? "Finalizing upload" : "Upload"}</span><span className="font-mono tabular-nums">{uploadTotal > 0 ? displayPercent(uploadPercent) + "%" : "…"}</span>
                 </div>
                 <ProgressBar percent={uploadPercent} indeterminate={uploadTotal <= 0} fillClassName={UPLOAD_FILL}/>
                 {uploadTotal > 0
@@ -298,7 +301,7 @@ function ItemRow({
                 ? <TransferDetails transfer={downloadTotal} total={downloadTotal} status="downloading" inline/>
                 : <p className="font-mono text-[11px] text-[#789083]">{formatFileSize(downloadTransfer)} downloaded</p>}
         </div> : showPercent && <div className="ml-[23px] mt-1.5 min-w-0 space-y-1">
-            <ProgressBar percent={percent} indeterminate={size <= 0} fillClassName={downloading ? DOWNLOAD_FILL : UPLOAD_FILL}/>
+            <ProgressBar percent={status === "uploading" ? confirmedUploadPercent(transfer, size) : percent} indeterminate={size <= 0} fillClassName={downloading ? DOWNLOAD_FILL : UPLOAD_FILL}/>
             <div className="flex min-w-0 items-center justify-between gap-2">
                 {size > 0
                     ? <TransferDetails transfer={transfer} total={size} status={status} inline
@@ -308,7 +311,7 @@ function ItemRow({
                         {formatFileSize(transfer)} transferred · {formatRate(downloading ? downloadSpeed : uploading ? uploadSpeed : 0)}
                     </span>}
                 <span className="shrink-0 text-[11px] font-mono tabular-nums text-[#8ca296]">
-                    {size > 0 ? `${percent.toFixed(0)}%` : "…"}
+                    {size > 0 ? `${displayPercent(status === "uploading" ? confirmedUploadPercent(transfer, size) : percent)}%` : "…"}
                 </span>
             </div>
         </div>}
@@ -349,7 +352,7 @@ function TorrentLinkPanel({torrent, items, parentStatus, index}) {
             : Math.min(size || Number.MAX_SAFE_INTEGER, num(item.upload_transfer ?? (item.status === "uploading" ? item.transfer : 0))));
     }, 0);
     const downloadPercent = totalBytes > 0 ? Math.min(100, downloadedBytes * 100 / totalBytes) : 0;
-    const uploadPercent = totalBytes > 0 ? Math.min(100, uploadedBytes * 100 / totalBytes) : 0;
+    const uploadPercent = confirmedUploadPercent(uploadedBytes, totalBytes, allComplete);
     const downloadSpeed = torrentItems.reduce((sum, item) => sum + num(item.download_speed), 0);
     const uploadSpeed = torrentItems.reduce((sum, item) => sum + num(item.upload_speed), 0);
     const downloadEta = totalBytes > downloadedBytes && downloadSpeed > 0
@@ -395,7 +398,7 @@ function TorrentLinkPanel({torrent, items, parentStatus, index}) {
             </div>
             <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2 text-[10px] text-[#9ab5a5]">
-                    <span>Uploaded</span><span className="font-mono tabular-nums">{formatFileSize(uploadedBytes)} / {formatFileSize(totalBytes)} · {uploadPercent.toFixed(0)}%</span>
+                    <span>Uploaded</span><span className="font-mono tabular-nums">{formatFileSize(uploadedBytes)} / {formatFileSize(totalBytes)} · {displayPercent(uploadPercent)}%</span>
                 </div>
                 <ProgressBar percent={uploadPercent} fillClassName={UPLOAD_FILL}/>
                 {totalBytes > 0 && <TransferDetails transfer={uploadedBytes} total={totalBytes}
@@ -831,7 +834,7 @@ function describeJob(job) {
             }, 0) * 100 / itemCount
             : 0;
     const torrentUploadPercent = isComplete ? 100 : total > 0
-        ? Math.max(0, Math.min(100, torrentUploadTransfer * 100 / total))
+        ? confirmedUploadPercent(torrentUploadTransfer, total, isComplete)
         : itemCount > 0
             ? items.reduce((sum, item) => {
                 const status = String(item.status || "queued");
@@ -897,7 +900,7 @@ function describeJob(job) {
     const reportedDownloadTotal = hasTorrentItems
         ? (allItemSizesKnown ? num(job.downloadTotal) : 0)
         : num(job.downloadTotal);
-    const reportedStorageTransfer = num(job.uploadTransfer) || num(job.transfer);
+    const reportedStorageTransfer = num(job.uploadTransfer ?? job.transfer);
     const reportedStorageTotal = hasTorrentItems
         ? (allItemSizesKnown ? (num(job.total) || total) : 0)
         : num(job.uploadTotal) || num(job.total) || total;
@@ -940,12 +943,12 @@ function describeJob(job) {
         : fallbackDownloadPercent;
 
     const storageTotal = reportedStorageTotal || (browserFileUpload ? num(singleItem.size) || num(singleItem.total) : total);
-    const storagePercent = reportedStorageTransfer > 0 || fallbackStoragePercent == null
+    const storagePercent = job.uploadTransfer != null || reportedStorageTransfer > 0 || fallbackStoragePercent == null
         ? storageTotal > 0
-            ? Math.max(0, Math.min(100, reportedStorageTransfer * 100 / storageTotal))
+            ? confirmedUploadPercent(reportedStorageTransfer, storageTotal, isComplete)
             : 0
-        : fallbackStoragePercent;
-    const storageTransfer = reportedStorageTransfer > 0 || fallbackStoragePercent == null
+        : Math.min(isComplete ? 100 : 99.9, fallbackStoragePercent);
+    const storageTransfer = job.uploadTransfer != null || reportedStorageTransfer > 0 || fallbackStoragePercent == null
         ? reportedStorageTransfer
         : storageTotal * storagePercent / 100;
 
@@ -1113,7 +1116,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                     <div className="min-w-0 space-y-1">
                         <div className="flex items-center justify-between gap-2 text-[11px]">
                             <span className="font-medium text-[#91c9ef]">Uploaded to storage</span>
-                            <span className="font-mono tabular-nums text-[#c5d8e4]">{storagePercent.toFixed(1)}%</span>
+                            <span className="font-mono tabular-nums text-[#c5d8e4]">{displayPercent(storagePercent)}%</span>
                         </div>
                         <ProgressBar
                             percent={storagePercent}
@@ -1148,7 +1151,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                     <div className="space-y-1">
                         <div className="flex items-center justify-between gap-2 text-[11px]">
                             <span className="font-medium text-[#91c9ef]">Overall upload</span>
-                            <span className="font-mono tabular-nums text-[#c5d8e4]">{(isQueued ? 0 : torrentUploadPercent).toFixed(1)}%</span>
+                            <span className="font-mono tabular-nums text-[#c5d8e4]">{displayPercent(isQueued ? 0 : torrentUploadPercent)}%</span>
                         </div>
                         <ProgressBar
                             percent={isQueued ? 0 : torrentUploadPercent}
@@ -1192,7 +1195,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                         <div className="flex items-center justify-between gap-2 text-[11px]">
                             <span className="font-medium text-[#91c9ef]">Uploading to storage</span>
                             <span className="font-mono tabular-nums text-[#c5d8e4]">
-                                {storageTotal > 0 ? `${storagePercent.toFixed(1)}%` : "Preparing"}
+                                {storageTotal > 0 ? `${displayPercent(storagePercent)}%` : "Preparing"}
                             </span>
                         </div>
                         <ProgressBar

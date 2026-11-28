@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from asyncio import AbstractEventLoop, TimeoutError as AsyncTimeoutError, get_running_loop, run_coroutine_threadsafe, sleep, wrap_future
 from collections.abc import AsyncGenerator, Callable
+from io import BytesIO
 import re
 from traceback import format_exc
 from typing import ClassVar
@@ -16,7 +17,7 @@ from discord.ext.commands import Bot
 from core.storage import ConfigMeta, Storage
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.env import DISCORD_FILE_DUMP_ID, DISCORD_TOKEN
-from core.utils.progress import Progress, ProgressStream
+from core.utils.progress import Progress
 
 
 class Discord(Storage, metaclass=ConfigMeta):
@@ -115,14 +116,14 @@ class Discord(Storage, metaclass=ConfigMeta):
 
     @staticmethod
     async def upload(chunk: bytes, filename: str, progress: Progress) -> tuple[str, str]:
-        """Upload one chunk and return its message ID and attachment CDN URL together."""
+        """Return the accepted message/attachment pair; never count HTTP body reads as progress."""
 
         max_attempts: int = 5
 
         for attempt in range(1, max_attempts + 1):
             try:
                 send_future = run_coroutine_threadsafe(
-                    Discord.FILE_DUMP.send(file=discord.File(ProgressStream(chunk, progress), filename=filename)),
+                    Discord.FILE_DUMP.send(file=discord.File(BytesIO(chunk), filename=filename)),
                     Discord.LOOP,
                 )
                 message: Message = await wrap_future(send_future)

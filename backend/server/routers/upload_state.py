@@ -628,6 +628,15 @@ async def reconcile_completed_link_batch(batch_id: str, username: str, child_job
             item["size"] = size
             item["transfer"] = size
             item["total"] = size
+            item["upload_transfer"] = size
+            item["upload_total"] = size
+            item["download_transfer"] = size
+            item["download_total"] = size
+            item["download_complete"] = True
+            item["upload_speed"] = 0
+            item["download_speed"] = 0
+            item["upload_eta"] = None
+            item["download_eta"] = None
 
     total_items = len(items)
     await update_upload_batch(
@@ -1238,6 +1247,11 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                                 or int(item.get("total") or item.get("size") or 0) != child_total
                                 or item.get("name") != child_name
                                 or item.get("message") != child_message
+                                or item.get("download_complete") != child_item.get("download_complete")
+                                or int(item.get("download_total") or 0) != int(child_item.get("download_total") or child_total)
+                                or int(item.get("upload_total") or 0) != int(child_item.get("upload_total") or child_total)
+                                or item.get("download_eta") != child_item.get("download_eta")
+                                or item.get("upload_eta") != child_item.get("upload_eta")
                                 or int(item.get("download_transfer") or 0) != int(child_item.get("download_transfer") or 0)
                                 or int(item.get("upload_transfer") or 0) != int(child_item.get("upload_transfer") or 0)
                                 or float(item.get("download_speed") or 0) != float(child_item.get("download_speed") or 0)
@@ -1250,6 +1264,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                                 "size": child_total,
                                 "name": child_name,
                                 "message": child_message,
+                                "download_complete": child_item.get("download_complete"),
                                 "download_transfer": max(0, int(child_item.get("download_transfer") or 0)),
                                 "download_total": max(0, int(child_item.get("download_total") or child_total)),
                                 "download_speed": max(0.0, float(child_item.get("download_speed") or 0)),

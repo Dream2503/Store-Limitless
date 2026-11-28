@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from asyncio import FIRST_COMPLETED, Task, create_task, gather, sleep, to_thread, wait
 from collections import deque
-from io import BytesIO
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -147,23 +146,6 @@ class Progress:
         return self.name, self.message, self.transfer, self.total
 
 
-class ProgressStream(BytesIO):
-    """In-memory byte stream that counts bytes read by the Discord client."""
-
-    def __init__(self, data: bytes, progress: Progress) -> None:
-        """Wrap bytes and attach the progress record updated by subsequent reads."""
-
-        super().__init__(data)
-        self.progress: Progress = progress
-
-    def read(self, size: int | None = -1) -> bytes:
-        """Read bytes and add the returned byte count to the shared progress record."""
-
-        chunk: bytes = super().read(size)
-        self.progress.transfer += len(chunk)
-        return chunk
-
-
 async def upload_growing_file(
         file: File,
         path: Path,
@@ -184,7 +166,7 @@ async def upload_growing_file(
     if chunk_size <= 0:
         raise ValueError(f"{storage.__name__}.MAX_SIZE must be greater than zero")
 
-    upload_tasks: set[Task[tuple[int, str, str | None]]] = set()
+    upload_tasks: set[Task[tuple[int, int, str, str | None]]] = set()
     results: dict[int, tuple[str, str | None]] = {}
     download_rate = TransferRateTracker()
     upload_rate = TransferRateTracker()
@@ -212,7 +194,7 @@ async def upload_growing_file(
 
         progress.download_transfer = min(received, progress.download_total) if progress.download_total > 0 else received
 
-    async def upload_part(index: int, size: int) -> tuple[int, str, str | None]:
+    async def upload_part(index: int, size: int) -> tuple[int, int, str, str | None]:
         """Read one chunk and retain its Discord message reference and CDN URL."""
 
         while True:
@@ -220,6 +202,8 @@ async def upload_growing_file(
             # missing/removed source is a terminal local-file error, never a network retry.
             offset: int = (index - start_part) * chunk_size
             chunk: bytes = await to_thread(read_chunk, path, offset, size)
+            if len(chunk) != size:
+                raise OSError(f"Incomplete local chunk {index}: expected {size}, got {len(chunk)}")
 
             try:
                 upload_result = await storage.upload(chunk, f"{file.name}.part{index:03d}", progress)
@@ -243,7 +227,7 @@ async def upload_growing_file(
                 else:
                     write_log("INFO", storage, "UPLOAD", file.username, f"Uploaded part {index}")
 
-                return index, message_id, cdn_url
+                return index, size, message_id, cdn_url
 
             except OSError as error:
                 # A cancelled child job raises from pause_check(), ending this retry
@@ -265,8 +249,13 @@ async def upload_growing_file(
         upload_tasks = set(pending)
 
         for task in done:
-            index, message_id, cdn_url = task.result()
+            index, size, message_id, cdn_url = task.result()
+            if index in results:
+                raise RuntimeError(f"Duplicate acknowledged upload part {index}")
             results[index] = (message_id, cdn_url)
+            # Only the owner event loop counts each successful response once.
+            # Discord.py may rewind and re-read the same HTTP body on retries.
+            progress.transfer += size
 
     async def honor_pause() -> None:
         """Stop scheduling new Discord chunks while paused, draining only in-flight uploads."""
@@ -408,7 +397,10 @@ async def upload_growing_file(
         if track_download and download_from_path and progress.download_total <= 0:
             progress.download_total = size
             progress.download_transfer = size
+        if progress.transfer != size or len(results) != part - start_part:
+            raise RuntimeError("Upload ended without all chunk acknowledgements")
         update_transfer_metrics()
+        progress.message = "Finalizing upload"
         yield progress
         file.size = size
         # Keep each Discord message reference beside the CDN URL returned by
@@ -417,7 +409,7 @@ async def upload_growing_file(
         file.links = [results[index] for index in sorted(results)]
 
     finally:
-        pending_tasks: list[Task[tuple[int, str, str | None]]] = list(upload_tasks)
+        pending_tasks: list[Task[tuple[int, int, str, str | None]]] = list(upload_tasks)
 
         for task in pending_tasks:
             task.cancel()

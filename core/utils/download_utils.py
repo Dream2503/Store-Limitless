@@ -1715,9 +1715,10 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                             "upload_total": local_size,
                             "status": "uploading",
                             "message": (
-                                f"Downloading + uploading · {transferred * 100 / local_size:.1f}%"
+                                "Finalizing upload" if upload_progress.message == "Finalizing upload"
+                                else f"Downloading + uploading · {min(99.9, transferred * 100 / local_size):.1f}%"
                                 if downloaded < local_size and local_size
-                                else f"Uploading · {transferred * 100 / local_size:.1f}%"
+                                else f"Uploading · {min(99.9, transferred * 100 / local_size):.1f}%"
                                 if local_size else "Uploading"
                             ),
                         })
@@ -2168,13 +2169,10 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     )
                 if item_status == "completed":
                     uploaded = size
-                elif item_status == "uploading":
-                    uploaded = min(
-                        size,
-                        max(0, int(item.get("upload_transfer", item.get("transfer", 0) or 0))),
-                    )
                 else:
-                    uploaded = 0
+                    # Keep previously acknowledged bytes on failure/cancellation;
+                    # queued items have no confirmed bytes and remain at zero.
+                    uploaded = min(size, max(0, int(item.get("upload_transfer") or 0)))
                 item.update({
                     "download_transfer": downloaded,
                     "download_total": size,

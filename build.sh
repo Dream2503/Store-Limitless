@@ -6,6 +6,7 @@
 #   ./build.sh frontend  Vercel frontend + Android only; preserve desktop assets
 #   ./build.sh backend   All desktop variants + Android; leave Vercel unchanged
 #   ./build.sh android    Android APK only; preserve all other release assets
+#   ./build.sh proxy      Deploy only the stable Vercel API proxy
 #
 # All builders are kept under scripts/internal. Release publishing is performed
 # here so the selected mode controls exactly which GitHub assets are replaced.
@@ -54,6 +55,10 @@ Usage:
       Build all four Linux/Windows executables, leave Vercel unchanged,
       build Android, and publish all five release assets.
 
+  ./build.sh proxy
+      Deploy only the Vercel API proxy. No desktop/Android builds, frontend
+      deployment or GitHub release publishing.
+
   ./build.sh android
       Build Android only and replace StoreLimitless.apk on the GitHub release.
       Preserve the four Linux/Windows assets and every other release asset.
@@ -91,6 +96,12 @@ case "$MODE" in
         VERCEL_MODE=""
         PUBLISH_ALL=1
         ;;
+    proxy)
+        # Dispatch before desktop/Android prerequisites or GitHub release checks.
+        log "Deploying only the Vercel API proxy"
+        bash "$ROOT/scripts/internal/build-vercel.sh" backend "$ROOT"
+        exit 0
+        ;;
     android)
         BUILD_DESKTOP=0
         VERCEL_MODE=""
@@ -102,7 +113,7 @@ case "$MODE" in
         ;;
     *)
         usage
-        die "Unknown build mode '$MODE'. Use no argument, 'frontend', 'backend', or 'android'."
+        die "Unknown build mode '$MODE'. Use no argument, 'frontend', 'backend', 'proxy', or 'android'."
         ;;
 esac
 

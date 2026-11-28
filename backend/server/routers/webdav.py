@@ -427,7 +427,12 @@ async def webdav(request: Request, path: str = ""):
     if cloud_mode() and request.url.scheme != "https":
         raise HTTPException(403, "Use the HTTPS WebDAV endpoint")
     if request.method == "OPTIONS":
-        return response(200, headers={"MS-Author-Via": "DAV"})
+        headers = {"MS-Author-Via": "DAV"}
+        if cloud_mode():
+            # The tunnel origin is already public in API discovery. This lets
+            # startup distinguish a stale registry/other backend from this one.
+            headers["X-StoreLimitless-WebDAV-Upstream"] = os.environ["STORELIMITLESS_API_URL"].rstrip("/")
+        return response(200, headers=headers)
     # Basic credentials may be sent automatically by browsers; prevent
     # cross-origin mutations and cross-site form submissions.
     if request.method not in {"GET", "HEAD", "PROPFIND"}:

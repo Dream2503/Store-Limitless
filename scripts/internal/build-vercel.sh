@@ -621,6 +621,30 @@ if [[ "$DEPLOY_MODE" != "frontend" ]]; then
     log "API upload excludes local data, releases, dependency trees, and build caches"
     deploy_project "$BACKEND_DIR" "$BACKEND_PROJECT" "API proxy" "source"
     BACKEND_DEPLOYMENT_URL="$DEPLOYMENT_URL_RESULT"
+    # Confirm the public production alias serves this routing generation,
+    # not an older deployment. This works even if Colab is stopped.
+    log "Verifying WebDAV-capable API proxy at $BACKEND_API_URL"
+    python3 - "$BACKEND_API_URL" <<'PY'
+import json
+import sys
+import time
+from urllib.request import Request, urlopen
+from urllib.error import URLError
+
+url = sys.argv[1].rstrip("/") + "/health"
+for attempt in range(6):
+    try:
+        with urlopen(Request(url, headers={"Cache-Control": "no-cache"}), timeout=5) as reply:
+            if json.load(reply).get("webdavProxy") == 1:
+                print("Production proxy routing generation verified.")
+                break
+    except (URLError, OSError, ValueError):
+        pass
+    if attempt < 5:
+        time.sleep(2)
+else:
+    raise SystemExit("Production alias does not report the WebDAV proxy generation. Check Vercel project/domain assignment.")
+PY
 fi
 if [[ "$DEPLOY_MODE" != "backend" ]]; then
     write_frontend_vercelignore

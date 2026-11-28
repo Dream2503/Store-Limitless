@@ -705,13 +705,17 @@ without an account.
 
 ## WebDAV interface
 
-WebDAV is served by the same FastAPI instance at `/webdav/`. CLOUD mode prints
+WebDAV is served by the same FastAPI instance at `/webdav/`. CLOUD mode prefers
 the stable `https://cdn-storelimitless.vercel.app/webdav/` and GNOME Files
-`davs://cdn-storelimitless.vercel.app/webdav/` addresses instead of the
-unconfigured FTP notice. The Vercel proxy rewrites DAV requests, including
-OPTIONS and media ranges, to the currently registered HTTPS Quick Tunnel,
-without changing the client's URL. Redeploy the API proxy with
-`./build.sh backend` when upgrading to this routing change. LOCAL mode
+`davs://cdn-storelimitless.vercel.app/webdav/` addresses after checking OPTIONS,
+the current upstream identity and the unauthenticated PROPFIND challenge.
+If the proxy fails the check, startup prints the direct tunnel and its status
+instead. The Vercel proxy rewrites DAV requests, including OPTIONS and media
+ranges, to the current HTTPS Quick Tunnel, without changing the client's URL.
+Deploy the API proxy with `./build.sh proxy` when upgrading this routing.
+Unlike `./build.sh backend` (desktop/Android builds), this deploys only the
+Vercel API proxy and verifies the production alias routing generation. No
+executable, Android or frontend build or GitHub release upload is needed. LOCAL mode
 continues to print the LAN FTP and WebDAV URLs. Authenticate with a StoreLimitless
 username and password (HTTP Basic over HTTPS in CLOUD mode). DAV responses are
 private and must not be CDN-cached. Direct tunnel WebDAV remains a fallback.
@@ -1461,6 +1465,7 @@ Run **only `./build.sh`** for release builds. It coordinates the desktop PyInsta
 | `./build.sh frontend` | None | Frontend project | Always | Replaces only `StoreLimitless.apk`; keeps the four desktop assets untouched |
 | `./build.sh backend` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | None (Vercel projects unchanged) | Always | Replaces all five assets |
 | `./build.sh android` | None | None | Android only | Replaces only `StoreLimitless.apk`; preserves every other release asset |
+| `./build.sh proxy` | None | API proxy only | None | No release publishing |
 
 The no-argument mode starts all four desktop PyInstaller variants, the Vercel frontend deployment, and the Android APK build concurrently, then validates the outputs and uploads the four desktop executables plus `StoreLimitless.apk`.
 

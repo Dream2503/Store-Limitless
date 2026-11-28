@@ -709,11 +709,23 @@ WebDAV is served by the same FastAPI instance at `/webdav/`. CLOUD mode always
 prints the current random Cloudflare Quick Tunnel HTTPS address and its GNOME
 Files `davs://` equivalent. Startup checks OPTIONS and anonymous PROPFIND
 without credentials or redirects, and labels a failed check as unverified.
-The stable Vercel API discovery URL remains unchanged, but is not used for
-WebDAV mounts: Vercel can challenge authenticated native DAV clients even
-when anonymous discovery succeeds. No proxy redeployment is required for
-direct tunnel access. LOCAL mode continues to print the LAN FTP and WebDAV
-URLs. Authenticate with a StoreLimitless username and password (HTTP Basic
+The stable discovery endpoint
+`https://cdn-storelimitless.vercel.app/api/current-upstream` returns
+`api_url`, `updated_at`, `webdav_url` (HTTPS) and `gnome_dav_url` (davs://)
+from the same validated Redis tunnel registration. It never needs WebDAV
+credentials. Clients should resolve the endpoint again after a tunnel restart
+and use the returned direct address. GNOME Files cannot consume this JSON API
+as a mount URL; paste the returned `gnome_dav_url` into Files instead, or use
+`python -m core.webdav_endpoint --mount` on the GNOME client from a checkout.
+Without `--mount`, the command prints the current address. This helper derives
+the mount URL from the existing `api_url` field, so it works with older
+CDN deployments too. Re-run after each backend tunnel change. Native FTP is
+not exposed through the HTTPS discovery service.
+Vercel can challenge authenticated native DAV clients even when anonymous
+discovery succeeds; do not send WebDAV credentials or file transfers through
+the discovery service. Deploy the updated discovery API once with
+`./build.sh proxy`. Direct mounts continue working without that deployment.
+LOCAL mode continues to print the LAN FTP and WebDAV URLs. Authenticate with a StoreLimitless username and password (HTTP Basic
 over HTTPS in CLOUD mode). DAV responses are private and must not be cached.
 
 Browse with PROPFIND (Depth 0/1), read with GET/HEAD and single HTTP byte ranges,

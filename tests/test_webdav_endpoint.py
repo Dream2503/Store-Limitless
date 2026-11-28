@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import URLError
 
-from core.webdav_endpoint import probe_webdav, select_cloud_webdav
+from core.webdav_endpoint import dav_address, probe_webdav, select_cloud_webdav
 
 TUNNEL = "https://current-example.trycloudflare.com"
 
@@ -69,3 +69,15 @@ class WebDAVEndpointTests(TestCase):
         origin, _, ready = select_cloud_webdav(TUNNEL)
         self.assertEqual(origin, TUNNEL)
         self.assertFalse(ready)
+
+
+    def test_discovery_uses_validated_api_origin(self):
+        self.assertEqual(dav_address({"api_url": TUNNEL}), "davs://current-example.trycloudflare.com/webdav/")
+        self.assertEqual(dav_address({"api_url": TUNNEL, "gnome_dav_url": "davs://untrusted.example/"}), "davs://current-example.trycloudflare.com/webdav/")
+
+    def test_discovery_rejects_invalid_tunnels(self):
+        for value in ("http://current-example.trycloudflare.com", "https://evil.example", "https://user@current-example.trycloudflare.com", TUNNEL + ":443", TUNNEL + "/other", TUNNEL + "?x=1", TUNNEL + ".evil.example"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                dav_address({"api_url": value})
+        with self.assertRaises(ValueError):
+            dav_address({})

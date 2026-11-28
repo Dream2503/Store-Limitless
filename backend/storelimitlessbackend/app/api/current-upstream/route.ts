@@ -70,7 +70,14 @@ export async function GET(request: NextRequest) {
         }
 
         return NextResponse.json(
-            {api_url: tunnel.origin, updated_at: updatedAt || null},
+            {
+                api_url: tunnel.origin,
+                updated_at: updatedAt || null,
+                // Discovery only: native DAV clients must connect directly to
+                // Cloudflare instead of sending credentials through Vercel.
+                webdav_url: `${tunnel.origin}/webdav/`,
+                gnome_dav_url: `davs://${tunnel.host}/webdav/`,
+            },
             {headers},
         );
     } catch {

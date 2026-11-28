@@ -40,10 +40,11 @@ function applyCorsHeaders(response: NextResponse, request: NextRequest): NextRes
 
 export async function proxy(request: NextRequest) {
     const pathname = request.nextUrl.pathname;
+    const isWebDAV = pathname === "/webdav" || pathname.startsWith("/webdav/");
 
     // Handle browser preflight directly. It must not depend on the cloud tunnel
     // being available, and it must not require the user's bearer token.
-    if (request.method === "OPTIONS") {
+    if (request.method === "OPTIONS" && !isWebDAV) {
         return applyCorsHeaders(
             new NextResponse(null, {
                 status: 204,
@@ -87,6 +88,40 @@ export async function proxy(request: NextRequest) {
             ),
             request,
         );
+    }
+
+    if (isWebDAV) {
+        // WebDAV clients send Basic credentials on every request. Never forward
+        // them to an arbitrary URL even if the registry contains a bad value.
+        let tunnel: URL;
+        try {
+            tunnel = new URL(upstream);
+            if (
+                tunnel.protocol !== "https:"
+                || !tunnel.hostname.toLowerCase().endsWith(".trycloudflare.com")
+                || tunnel.username || tunnel.password || tunnel.port
+                || tunnel.pathname !== "/" || tunnel.search || tunnel.hash
+            ) {
+                throw new Error("Invalid tunnel");
+            }
+        } catch {
+            return NextResponse.json(
+                {error: "The registered backend tunnel is invalid."},
+                {status: 503, headers: {"Cache-Control": "no-store"}},
+            );
+        }
+
+        // Forward DAV OPTIONS, PROPFIND, MOVE, COPY, PUT and range GETs
+        // unchanged. A cross-origin redirect may drop Basic credentials;
+        // a regular external rewrite keeps the stable collection namespace.
+        const target = new URL(tunnel.origin);
+        target.pathname = pathname;
+        target.search = request.nextUrl.search;
+        const rewrite = NextResponse.rewrite(target);
+        rewrite.headers.set("Cache-Control", "private, no-store");
+        rewrite.headers.set("CDN-Cache-Control", "no-store");
+        rewrite.headers.set("Vercel-CDN-Cache-Control", "no-store");
+        return rewrite;
     }
 
     const destination = new URL(

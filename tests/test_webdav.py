@@ -1,6 +1,7 @@
 """WebDAV path, range, authentication and HTTP contract tests with mocked storage."""
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
+from os import environ
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 from datetime import datetime, timezone
@@ -116,3 +117,38 @@ class WebDAVHTTPTests(IsolatedAsyncioTestCase):
             result = await self.client.put("/webdav/movie.mkv", content=b"new text")
             self.assertEqual(result.status_code, 502)
             self.assertEqual(list((Path(folder) / "webdav").iterdir()), [])
+
+    async def test_stable_cdn_options_and_destination(self):
+        stable = "https://cdn-storelimitless.vercel.app"
+        tunnel = "https://current-example.trycloudflare.com"
+        async with AsyncClient(transport=ASGITransport(app=self.app), base_url=tunnel) as client:
+            with patch.dict(environ, {"STORELIMITLESS_API_URL": tunnel}):
+                options = await client.options("/webdav/")
+                self.assertEqual(options.status_code, 200)
+                self.assertEqual(options.headers["dav"], "1")
+                self.assertIn("PROPFIND", options.headers["allow"])
+                self.assertEqual(options.headers["cdn-cache-control"], "no-store")
+                request = SimpleNamespace(headers={"destination": stable + "/webdav/My%20Movie.mkv"})
+                self.assertEqual(dav.destination(request), Path("/home/My Movie.mkv"))
+                request.headers["destination"] = tunnel + "/webdav/movie.mkv"
+                self.assertEqual(dav.destination(request), Path("/home/movie.mkv"))
+                for invalid in ("https://other.example/webdav/movie.mkv",
+                                "http://cdn-storelimitless.vercel.app/webdav/movie.mkv",
+                                stable + "/auth/movie.mkv"):
+                    request.headers["destination"] = invalid
+                    with self.assertRaises(HTTPException):
+                        dav.destination(request)
+
+    async def test_stable_origin_writes_allowed_but_other_origins_rejected(self):
+        stable = "https://cdn-storelimitless.vercel.app"
+        tunnel = "https://current-example.trycloudflare.com"
+        async with AsyncClient(transport=ASGITransport(app=self.app), base_url=tunnel) as client:
+            with patch.dict(environ, {"STORELIMITLESS_API_URL": tunnel}), \
+                 patch.object(dav, "authenticate", new=AsyncMock(return_value=object())), \
+                 patch.object(dav, "lookup", new=AsyncMock(return_value=self.file)), \
+                 patch.object(dav, "put", new=AsyncMock(return_value=dav.response(204))) as put:
+                result = await client.put("/webdav/movie.mkv", headers={"Origin": stable}, content=b"ok")
+                self.assertEqual(result.status_code, 204)
+                result = await client.put("/webdav/movie.mkv", headers={"Origin": "https://other.example"}, content=b"no")
+                self.assertEqual(result.status_code, 403)
+                put.assert_awaited_once()

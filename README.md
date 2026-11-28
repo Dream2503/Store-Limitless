@@ -706,10 +706,15 @@ without an account.
 ## WebDAV interface
 
 WebDAV is served by the same FastAPI instance at `/webdav/`. CLOUD mode prints
-the HTTPS Quick Tunnel URL and its GNOME Files `davs://` equivalent; LOCAL
-mode prints the LAN HTTP URL. No second tunnel, public FTP ports or new database
-tables are needed. Connect using the current URL and a StoreLimitless username
-and password (HTTP Basic authentication over HTTPS in CLOUD mode).
+the stable `https://cdn-storelimitless.vercel.app/webdav/` and GNOME Files
+`davs://cdn-storelimitless.vercel.app/webdav/` addresses instead of the
+unconfigured FTP notice. The Vercel proxy rewrites DAV requests, including
+OPTIONS and media ranges, to the currently registered HTTPS Quick Tunnel,
+without changing the client's URL. Redeploy the API proxy with
+`./build.sh backend` when upgrading to this routing change. LOCAL mode
+continues to print the LAN FTP and WebDAV URLs. Authenticate with a StoreLimitless
+username and password (HTTP Basic over HTTPS in CLOUD mode). DAV responses are
+private and must not be CDN-cached. Direct tunnel WebDAV remains a fallback.
 
 Browse with PROPFIND (Depth 0/1), read with GET/HEAD and single HTTP byte ranges,
 create folders, upload or replace files with PUT, move files/folders, copy files,
@@ -725,8 +730,11 @@ first, then trashes the source; a failure can leave both copies. Folder deletion
 uses the existing StoreLimitless trash semantics. PUT uses isolated temporary
 staging and is limited to 95 MiB in CLOUD and 1 GiB in LOCAL; larger files should
 use the existing browser chunked upload. Actual hosting request limits may be
-lower. Basic credential verification is cached for at most 60 seconds; the tunnel
-URL changes when the backend restarts. Client seek support varies. Do not use
+lower; the Vercel reverse proxy may also impose request/response limits or
+timeouts, so the direct tunnel can be used if needed. Basic credential verification
+is cached for at most 60 seconds. The underlying tunnel URL changes on restart;
+the stable WebDAV address stays the same once the new tunnel is registered.
+Client seek support varies. Do not use
 plaintext LOCAL WebDAV over untrusted networks. Use a permitted hosting environment.
 
 ## FTP interface

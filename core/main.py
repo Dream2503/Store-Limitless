@@ -26,7 +26,7 @@ from backend.ftp.server import StoreLimitlessFTPServer
 from backend.ftp.public_config import PublicFTPConfig
 from backend.server.app import app
 from backend.server.frontend import frontend_app
-from core.config import HOST, TRANSFER_PATH
+from core.config import CLOUD_WEBDAV_ORIGIN, HOST, TRANSFER_PATH
 from core.storage import Storage, Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.binaries import start_cloudflare_tunnel, start_redis_server
@@ -412,20 +412,14 @@ async def main() -> None:
 
             print(f"Website   : {website_url}")
             if HOST == "CLOUD":
+                print(f"WebDAV    : {CLOUD_WEBDAV_ORIGIN}/webdav/")
+                print(f"GNOME DAV : {CLOUD_WEBDAV_ORIGIN.replace('https://', 'davs://', 1)}/webdav/")
                 if public_ftp is not None:
                     print(f"FTP public: {public_ftp.url} (explicit TLS; configured, not externally verified)")
                     print(f"FTP ports : TCP {public_ftp.port}, {public_ftp.passive_start}-{public_ftp.passive_end} (passive)")
-                else:
-                    print("FTP local : ftp://127.0.0.1:2121 (server only)")
-                    print("FTP public: not configured; Cloudflare Quick Tunnel supports HTTP, not native FTP.")
-                    print("            Configure STORELIMITLESS_FTP_PUBLIC_HOST, TLS certificate/key, and TCP ingress.")
-                    if ftp_setup_error:
-                        print(f"FTP setup : {ftp_setup_error}")
             else:
                 print(f"FTP       : ftp://{ip}:2121")
-            print(f"WebDAV    : {api_url.rstrip('/')}/webdav/")
-            if HOST == "CLOUD":
-                print(f"GNOME DAV : {api_url.replace('https://', 'davs://', 1).rstrip('/')}/webdav/")
+                print(f"WebDAV    : {api_url.rstrip('/')}/webdav/")
             print("Redis     : redis://127.0.0.1:6379")
             print("=" * 50 + "\n")
             server_mode: bool = False

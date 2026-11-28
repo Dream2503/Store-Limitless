@@ -289,6 +289,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-11-28:** CLOUD WebDAV uses the stable CDN hostname, with the Vercel proxy externally rewriting DAV methods (including OPTIONS) to the validated registered HTTPS tunnel. Preserve the trailing slash, Basic authentication and byte ranges; disable CDN caching. The backend accepts stable and direct HTTPS Destination/Origin hosts only. Startup replaces the unconfigured cloud FTP notice with WebDAV/GNOME URLs, leaving LOCAL FTP and optional public FTPS intact. Deploy API proxy separately; live Vercel WebDAV method forwarding and playback remain unverified.
+
 - **2026-11-28:** Added an authenticated WebDAV class-1 subset to the existing FastAPI app at /webdav/ (router in backend/server/routers/webdav.py). CLOUD and LOCAL startup print the current endpoint; CLOUD uses HTTPS and GNOME davs://. Reuse account metadata, FTP's safe PUT publication and progressive HTTP range reads. Support Depth 0/1, file MOVE/COPY, collection MOVE and trash; no locks/dead properties/collection COPY or overwrite. PUT stages isolated payloads (95 MiB CLOUD, 1 GiB LOCAL). No new storage provider or database tables. Live tunnel/client and full suite validation pending.
 
 

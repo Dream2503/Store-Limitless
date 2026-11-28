@@ -31,7 +31,7 @@ from backend.database.redis_server import Redis
 from backend.ftp.filesystem.utils import FilesystemUtils
 from backend.server.routers.directories import _rewrite_directory_tree_path
 from backend.server.security import verify_password
-from core.config import TRANSFER_PATH
+from core.config import CLOUD_WEBDAV_ORIGIN, TRANSFER_PATH
 from core.stream import Stream
 from core.utils import get_file_mime_type
 
@@ -39,7 +39,11 @@ router = APIRouter()
 METHODS = ["OPTIONS", "PROPFIND", "GET", "HEAD", "PUT", "MKCOL", "DELETE", "MOVE", "COPY", "PROPPATCH"]
 DAV = "{DAV:}"
 ET.register_namespace("D", "DAV:")
-BASE_HEADERS = {"DAV": "1", "Allow": ", ".join(METHODS), "Cache-Control": "private, no-store"}
+BASE_HEADERS = {
+    "DAV": "1", "Allow": ", ".join(METHODS),
+    "Cache-Control": "private, no-store", "CDN-Cache-Control": "no-store",
+    "Vercel-CDN-Cache-Control": "no-store",
+}
 MAX_XML = 64 * 1024
 # Stay below the usual 100 MB HTTP tunnel request ceiling.
 CLOUD_PUT_LIMIT = 95 * 1024 * 1024
@@ -70,6 +74,15 @@ def cloud_mode():
 def origin(request):
     configured = os.environ.get("STORELIMITLESS_API_URL", "")
     return configured.rstrip("/") if cloud_mode() else str(request.base_url).rstrip("/")
+
+
+def allowed_origins(request) -> set[str]:
+    # A stable CDN rewrite preserves the client's original Destination host,
+    # while the request itself reaches the currently registered HTTPS tunnel.
+    origins = {origin(request)}
+    if cloud_mode():
+        origins.add(CLOUD_WEBDAV_ORIGIN)
+    return origins
 
 
 async def authenticate(request: Request):
@@ -141,11 +154,12 @@ def destination(request: Request):
         raise HTTPException(400, "Missing Destination")
     try:
         parsed = urlsplit(value)
-        expected = urlsplit(origin(request))
-        if (parsed.scheme or parsed.netloc) and (parsed.netloc.lower() != expected.netloc.lower() or parsed.scheme != expected.scheme):
-            raise HTTPException(502, "Destination must be on this WebDAV server")
         if parsed.query or parsed.fragment or parsed.username or parsed.password:
             raise HTTPException(400, "Invalid Destination")
+        expected = { (urlsplit(value).scheme, urlsplit(value).netloc.lower())
+                     for value in allowed_origins(request) }
+        if (parsed.scheme or parsed.netloc) and (parsed.scheme, parsed.netloc.lower()) not in expected:
+            raise HTTPException(502, "Destination must be on this WebDAV server")
         if not parsed.path.startswith("/webdav/"):
             raise HTTPException(403, "Destination outside WebDAV")
         return normalize(unquote(parsed.path[len("/webdav/"):], errors="strict"))
@@ -417,7 +431,8 @@ async def webdav(request: Request, path: str = ""):
     # Basic credentials may be sent automatically by browsers; prevent
     # cross-origin mutations and cross-site form submissions.
     if request.method not in {"GET", "HEAD", "PROPFIND"}:
-        if (request.headers.get("origin") not in (None, origin(request))
+        request_origin = request.headers.get("origin")
+        if ((request_origin is not None and request_origin not in allowed_origins(request))
                 or request.headers.get("sec-fetch-site") == "cross-site"):
             raise HTTPException(403, "Cross-origin WebDAV writes are not permitted")
         if request.headers.get("if") or request.headers.get("lock-token"):

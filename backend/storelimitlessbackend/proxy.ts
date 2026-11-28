@@ -91,8 +91,7 @@ export async function proxy(request: NextRequest) {
     }
 
     if (isWebDAV) {
-        // WebDAV clients send Basic credentials on every request. Never forward
-        // them to an arbitrary URL even if the registry contains a bad value.
+        // Only redirect to a validated Quick Tunnel origin from the registry.
         let tunnel: URL;
         try {
             tunnel = new URL(upstream);
@@ -111,17 +110,19 @@ export async function proxy(request: NextRequest) {
             );
         }
 
-        // Forward DAV OPTIONS, PROPFIND, MOVE, COPY, PUT and range GETs
-        // unchanged. A cross-origin redirect may drop Basic credentials;
-        // a regular external rewrite keeps the stable collection namespace.
+        // Discovery redirect only: the client connects to Cloudflare itself.
+        // 307 preserves the method and body for clients that follow it.
+        // Native clients may reject cross-origin redirects, especially writes;
+        // use the direct mount helper in that case. Never cache the tunnel.
         const target = new URL(tunnel.origin);
-        target.pathname = pathname;
+        target.pathname = pathname === "/webdav" ? "/webdav/" : pathname;
         target.search = request.nextUrl.search;
-        const rewrite = NextResponse.rewrite(target);
-        rewrite.headers.set("Cache-Control", "private, no-store");
-        rewrite.headers.set("CDN-Cache-Control", "no-store");
-        rewrite.headers.set("Vercel-CDN-Cache-Control", "no-store");
-        return rewrite;
+        const redirect = NextResponse.redirect(target, 307);
+        redirect.headers.set("Cache-Control", "private, no-store, no-cache, must-revalidate");
+        redirect.headers.set("CDN-Cache-Control", "no-store");
+        redirect.headers.set("Vercel-CDN-Cache-Control", "no-store");
+        redirect.headers.set("Referrer-Policy", "no-referrer");
+        return redirect;
     }
 
     const destination = new URL(

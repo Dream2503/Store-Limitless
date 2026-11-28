@@ -721,10 +721,16 @@ Without `--mount`, the command prints the current address. This helper derives
 the mount URL from the existing `api_url` field, so it works with older
 CDN deployments too. Re-run after each backend tunnel change. Native FTP is
 not exposed through the HTTPS discovery service.
-Vercel can challenge authenticated native DAV clients even when anonymous
-discovery succeeds; do not send WebDAV credentials or file transfers through
-the discovery service. Deploy the updated discovery API once with
-`./build.sh proxy`. Direct mounts continue working without that deployment.
+The stable `https://cdn-storelimitless.vercel.app/webdav/` entry point now
+returns an uncached HTTP 307 redirect to the current registered HTTPS tunnel
+instead of proxying DAV traffic. The redirect preserves subpaths, queries and
+the HTTP method for clients that follow it. A registered tunnel can be offline;
+the redirect is not a liveness guarantee. Native DAV clients may refuse
+cross-host redirects (especially write methods), and Vercel can still challenge
+requests before the redirect runs. The direct mount helper remains the reliable
+option; never put credentials into a discovery URL. Deploy the updated
+redirect and discovery API once with `./build.sh proxy`. Direct mounts continue
+working without that deployment.
 LOCAL mode continues to print the LAN FTP and WebDAV URLs. Authenticate with a StoreLimitless username and password (HTTP Basic
 over HTTPS in CLOUD mode). DAV responses are private and must not be cached.
 

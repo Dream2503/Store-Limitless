@@ -703,6 +703,32 @@ without an account.
 
 ---
 
+## WebDAV interface
+
+WebDAV is served by the same FastAPI instance at `/webdav/`. CLOUD mode prints
+the HTTPS Quick Tunnel URL and its GNOME Files `davs://` equivalent; LOCAL
+mode prints the LAN HTTP URL. No second tunnel, public FTP ports or new database
+tables are needed. Connect using the current URL and a StoreLimitless username
+and password (HTTP Basic authentication over HTTPS in CLOUD mode).
+
+Browse with PROPFIND (Depth 0/1), read with GET/HEAD and single HTTP byte ranges,
+create folders, upload or replace files with PUT, move files/folders, copy files,
+and move files/folders to trash with DELETE. Existing-file PUT reuses FTP's
+acknowledged upload and conditional metadata replacement; storage failures do not
+publish incomplete files. Reads use progressive Discord ranges without assembling
+a local complete file. The internal clipboard and trashed directory trees are hidden.
+
+This is an initial WebDAV class-1 subset: exclusive locks, dead properties,
+recursive collection COPY and collection overwrites are unsupported. Editors that
+require locking may not save. File MOVE overwrite publishes the destination
+first, then trashes the source; a failure can leave both copies. Folder deletion
+uses the existing StoreLimitless trash semantics. PUT uses isolated temporary
+staging and is limited to 95 MiB in CLOUD and 1 GiB in LOCAL; larger files should
+use the existing browser chunked upload. Actual hosting request limits may be
+lower. Basic credential verification is cached for at most 60 seconds; the tunnel
+URL changes when the backend restarts. Client seek support varies. Do not use
+plaintext LOCAL WebDAV over untrusted networks. Use a permitted hosting environment.
+
 ## FTP interface
 
 The FTP service exposes the same StoreLimitless data through `pyftpdlib`; it does not expose the host's real root filesystem.

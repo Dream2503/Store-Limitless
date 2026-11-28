@@ -423,6 +423,9 @@ async def main() -> None:
                         print(f"FTP setup : {ftp_setup_error}")
             else:
                 print(f"FTP       : ftp://{ip}:2121")
+            print(f"WebDAV    : {api_url.rstrip('/')}/webdav/")
+            if HOST == "CLOUD":
+                print(f"GNOME DAV : {api_url.replace('https://', 'davs://', 1).rstrip('/')}/webdav/")
             print("Redis     : redis://127.0.0.1:6379")
             print("=" * 50 + "\n")
             server_mode: bool = False

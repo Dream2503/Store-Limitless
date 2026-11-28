@@ -289,6 +289,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-11-28:** Added an authenticated WebDAV class-1 subset to the existing FastAPI app at /webdav/ (router in backend/server/routers/webdav.py). CLOUD and LOCAL startup print the current endpoint; CLOUD uses HTTPS and GNOME davs://. Reuse account metadata, FTP's safe PUT publication and progressive HTTP range reads. Support Depth 0/1, file MOVE/COPY, collection MOVE and trash; no locks/dead properties/collection COPY or overwrite. PUT stages isolated payloads (95 MiB CLOUD, 1 GiB LOCAL). No new storage provider or database tables. Live tunnel/client and full suite validation pending.
+
 
 - **2026-11-27:** Android probes the hosted registry/tunnel at startup, uses the bundled UI and selected remote API when healthy, otherwise starts loopback Python. Native download/ZIP, Media3, cache and transfer job routing follow selection; hosted/local tokens are separated. Full APK, hosted service and browser playback tests remain pending.
 

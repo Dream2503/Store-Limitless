@@ -12,6 +12,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from backend.database.redis_server import Redis
 from backend.server.routers import auth, public
+from backend.server.routers.webdav import router as webdav_router
 from core.storage import Database
 from core.utils import reset_log_context, sanitize_sensitive_urls, set_log_context, write_log
 
@@ -118,6 +119,7 @@ app.add_middleware(RequestFlowLoggingMiddleware)
 
 app.include_router(auth)
 app.include_router(public)
+app.include_router(webdav_router)
 
 
 @app.get("/health", include_in_schema=False)

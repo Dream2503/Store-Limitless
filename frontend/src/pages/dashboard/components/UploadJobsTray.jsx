@@ -210,7 +210,7 @@ function TransferDetails({transfer, total, status, compact = false, inline = fal
         <span>{transferLabel} {formatFileSize(Math.min(num(transfer), num(total)))} / {formatFileSize(total)}</span>
         {finalizing && <span className="text-[#9ab5a5]">· Finalizing</span>}
         {!done && status === "uploading" && formatFileSize(num(transfer)) === formatFileSize(num(total)) &&
-            <span className="text-[#9ab5a5]">· {formatFileSize(num(total) - num(transfer))} remaining</span>
+            <span className="text-[#9ab5a5]">· {formatFileSize(num(total) - num(transfer))} remaining</span>}
         {!done && <>
             <span className="text-[#3b5144]">·</span>
             <span className="text-[#9ab5a5]">{formatRate(speed)}</span>

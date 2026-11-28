@@ -6,7 +6,6 @@ from urllib.error import URLError
 
 from core.webdav_endpoint import probe_webdav, select_cloud_webdav
 
-STABLE = "https://cdn-storelimitless.vercel.app"
 TUNNEL = "https://current-example.trycloudflare.com"
 
 
@@ -27,41 +26,46 @@ def auth_challenge():
 
 class WebDAVEndpointTests(TestCase):
     @patch("core.webdav_endpoint._request")
-    def test_stable_handshake(self, request):
+    def test_direct_handshake(self, request):
         request.side_effect = [dav_options(), auth_challenge()]
-        self.assertEqual(select_cloud_webdav(STABLE, TUNNEL)[0], STABLE)
-        self.assertEqual(request.call_args_list[0].args, (STABLE + "/webdav/", "OPTIONS"))
-        self.assertEqual(request.call_args_list[1].args, (STABLE + "/webdav/", "PROPFIND"))
+        origin, _, ready = select_cloud_webdav(TUNNEL + "/")
+        self.assertEqual(origin, TUNNEL)
+        self.assertTrue(ready)
+        self.assertEqual(request.call_args_list[0].args, (TUNNEL + "/webdav/", "OPTIONS"))
+        self.assertEqual(request.call_args_list[1].args, (TUNNEL + "/webdav/", "PROPFIND"))
+        self.assertEqual(request.call_count, 2)
 
     @patch("core.webdav_endpoint._request")
-    def test_old_proxy_redirect_and_204(self, request):
-        for code in (308, 204):
-            request.side_effect = [(code, headers()), dav_options(), auth_challenge()]
-            origin, reason, ready = select_cloud_webdav(STABLE, TUNNEL)
+    def test_failed_probe_never_switches_to_cdn(self, request):
+        for code in (308, 204, 403):
+            request.reset_mock()
+            request.return_value = (code, headers())
+            origin, reason, ready = select_cloud_webdav(TUNNEL)
             self.assertEqual(origin, TUNNEL)
-            self.assertTrue(ready)
+            self.assertFalse(ready)
             self.assertIn(f"OPTIONS HTTP {code}", reason)
+            request.assert_called_once_with(TUNNEL + "/webdav/", "OPTIONS")
 
     @patch("core.webdav_endpoint._request")
     def test_wrong_upstream(self, request):
         request.return_value = dav_options("https://wrong.trycloudflare.com")
-        ready, reason = probe_webdav(STABLE, TUNNEL)
+        ready, reason = probe_webdav(TUNNEL, TUNNEL)
         self.assertFalse(ready)
         self.assertIn("current backend", reason)
 
     @patch("core.webdav_endpoint._request")
     def test_options_is_not_enough(self, request):
         request.side_effect = [dav_options(), (405, headers())]
-        self.assertFalse(probe_webdav(STABLE, TUNNEL)[0])
+        self.assertFalse(probe_webdav(TUNNEL, TUNNEL)[0])
 
     @patch("core.webdav_endpoint._request")
     def test_no_dav_header(self, request):
         request.return_value = (200, headers())
-        self.assertFalse(probe_webdav(STABLE, TUNNEL)[0])
+        self.assertFalse(probe_webdav(TUNNEL, TUNNEL)[0])
 
     @patch("core.webdav_endpoint._request")
-    def test_network_failure_both_endpoints(self, request):
+    def test_network_failure_direct_endpoint(self, request):
         request.side_effect = URLError("offline")
-        origin, _, ready = select_cloud_webdav(STABLE, TUNNEL)
+        origin, _, ready = select_cloud_webdav(TUNNEL)
         self.assertEqual(origin, TUNNEL)
         self.assertFalse(ready)

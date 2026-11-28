@@ -705,20 +705,16 @@ without an account.
 
 ## WebDAV interface
 
-WebDAV is served by the same FastAPI instance at `/webdav/`. CLOUD mode prefers
-the stable `https://cdn-storelimitless.vercel.app/webdav/` and GNOME Files
-`davs://cdn-storelimitless.vercel.app/webdav/` addresses after checking OPTIONS,
-the current upstream identity and the unauthenticated PROPFIND challenge.
-If the proxy fails the check, startup prints the direct tunnel and its status
-instead. The Vercel proxy rewrites DAV requests, including OPTIONS and media
-ranges, to the current HTTPS Quick Tunnel, without changing the client's URL.
-Deploy the API proxy with `./build.sh proxy` when upgrading this routing.
-Unlike `./build.sh backend` (desktop/Android builds), this deploys only the
-Vercel API proxy and verifies the production alias routing generation. No
-executable, Android or frontend build or GitHub release upload is needed. LOCAL mode
-continues to print the LAN FTP and WebDAV URLs. Authenticate with a StoreLimitless
-username and password (HTTP Basic over HTTPS in CLOUD mode). DAV responses are
-private and must not be CDN-cached. Direct tunnel WebDAV remains a fallback.
+WebDAV is served by the same FastAPI instance at `/webdav/`. CLOUD mode always
+prints the current random Cloudflare Quick Tunnel HTTPS address and its GNOME
+Files `davs://` equivalent. Startup checks OPTIONS and anonymous PROPFIND
+without credentials or redirects, and labels a failed check as unverified.
+The stable Vercel API discovery URL remains unchanged, but is not used for
+WebDAV mounts: Vercel can challenge authenticated native DAV clients even
+when anonymous discovery succeeds. No proxy redeployment is required for
+direct tunnel access. LOCAL mode continues to print the LAN FTP and WebDAV
+URLs. Authenticate with a StoreLimitless username and password (HTTP Basic
+over HTTPS in CLOUD mode). DAV responses are private and must not be cached.
 
 Browse with PROPFIND (Depth 0/1), read with GET/HEAD and single HTTP byte ranges,
 create folders, upload or replace files with PUT, move files/folders, copy files,
@@ -734,11 +730,9 @@ first, then trashes the source; a failure can leave both copies. Folder deletion
 uses the existing StoreLimitless trash semantics. PUT uses isolated temporary
 staging and is limited to 95 MiB in CLOUD and 1 GiB in LOCAL; larger files should
 use the existing browser chunked upload. Actual hosting request limits may be
-lower; the Vercel reverse proxy may also impose request/response limits or
-timeouts, so the direct tunnel can be used if needed. Basic credential verification
-is cached for at most 60 seconds. The underlying tunnel URL changes on restart;
-the stable WebDAV address stays the same once the new tunnel is registered.
-Client seek support varies. Do not use
+lower. Basic credential verification is cached for at most 60 seconds.
+The random WebDAV tunnel URL changes on restart; reconnect using the newly
+printed address. Client seek support varies. Do not use
 plaintext LOCAL WebDAV over untrusted networks. Use a permitted hosting environment.
 
 ## FTP interface

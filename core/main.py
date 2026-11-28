@@ -26,7 +26,7 @@ from backend.ftp.server import StoreLimitlessFTPServer
 from backend.ftp.public_config import PublicFTPConfig
 from backend.server.app import app
 from backend.server.frontend import frontend_app
-from core.config import CLOUD_WEBDAV_ORIGIN, HOST, TRANSFER_PATH
+from core.config import HOST, TRANSFER_PATH
 from core.storage import Storage, Database
 from core.webdav_endpoint import select_cloud_webdav
 from core.utils import sanitize_sensitive_urls, write_log
@@ -402,7 +402,7 @@ async def main() -> None:
 
             if HOST == "CLOUD":
                 dav_origin, dav_status, dav_verified = await to_thread(
-                    select_cloud_webdav, CLOUD_WEBDAV_ORIGIN, api_url
+                    select_cloud_webdav, api_url
                 )
             write_log("INFO", Database, "LIFECYCLE", "server", "API, frontend, FTP, and Discord startup completed")
             print("\n" + "=" * 50)
@@ -421,11 +421,8 @@ async def main() -> None:
                 dav_label = "" if dav_verified else " (unverified)"
                 print(f"WebDAV    : {dav_origin}/webdav/{dav_label}")
                 print(f"GNOME DAV : {dav_origin.replace('https://', 'davs://', 1)}/webdav/{dav_label}")
-                if dav_origin != CLOUD_WEBDAV_ORIGIN:
+                if not dav_verified:
                     print(f"DAV status: {dav_status}")
-                    print("            Stable CDN unavailable; deploy proxy with ./build.sh proxy.")
-                else:
-                    print(f"DAV direct: {api_url.rstrip('/')}/webdav/ (fallback)")
                 if public_ftp is not None:
                     print(f"FTP public: {public_ftp.url} (explicit TLS; configured, not externally verified)")
                     print(f"FTP ports : TCP {public_ftp.port}, {public_ftp.passive_start}-{public_ftp.passive_end} (passive)")

@@ -48,10 +48,12 @@ def probe_webdav(origin: str, expected_upstream: str) -> tuple[bool, str]:
     return True, "OPTIONS and PROPFIND authentication challenge verified"
 
 
-def select_cloud_webdav(stable: str, tunnel: str) -> tuple[str, str, bool]:
-    """Prefer a verified stable origin; otherwise return the direct tunnel."""
-    ready, reason = probe_webdav(stable, tunnel)
-    if ready:
-        return stable, reason, True
-    direct_ready, direct_reason = probe_webdav(tunnel, tunnel)
-    return tunnel, f"CDN: {reason}; direct: {direct_reason}", direct_ready
+def select_cloud_webdav(tunnel: str) -> tuple[str, str, bool]:
+    """Use the current Quick Tunnel directly, even if its probe fails.
+
+    Vercel can challenge authenticated DAV requests even when anonymous
+    discovery succeeds. Never choose the CDN as a WebDAV mount endpoint.
+    """
+    tunnel = tunnel.rstrip("/")
+    ready, reason = probe_webdav(tunnel, tunnel)
+    return tunnel, reason, ready

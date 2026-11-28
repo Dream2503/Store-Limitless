@@ -289,6 +289,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-11-28:** User chose direct random Cloudflare Quick Tunnel WebDAV only. CLOUD startup always advertises the current direct tunnel (HTTPS and GNOME davs://), checking its anonymous DAV handshake and reporting failure without switching to Vercel. Vercel's authenticated browser challenge persists despite a custom bypass and system bypass is plan-restricted. API discovery, existing proxy deployment tooling, LOCAL FTP and storage remain unchanged. No Vercel deployment needed for direct mounts.
+
 - **2026-11-28:** Fixed misleading CDN WebDAV deployment instructions: public `./build.sh backend` deliberately leaves Vercel unchanged; new `./build.sh proxy` dispatches only the internal Vercel API deployment and verifies the production health routing marker. CLOUD startup probes OPTIONS (DAV class and current upstream identity) plus anonymous PROPFIND (401 Basic) without redirects/credentials, and falls back to the direct tunnel if the stable endpoint fails. No change to storage or FTP. Live deployment and authenticated client validation remain pending.
 
 - **2026-11-28:** CLOUD WebDAV uses the stable CDN hostname, with the Vercel proxy externally rewriting DAV methods (including OPTIONS) to the validated registered HTTPS tunnel. Preserve the trailing slash, Basic authentication and byte ranges; disable CDN caching. The backend accepts stable and direct HTTPS Destination/Origin hosts only. Startup replaces the unconfigured cloud FTP notice with WebDAV/GNOME URLs, leaving LOCAL FTP and optional public FTPS intact. Deploy API proxy separately; live Vercel WebDAV method forwarding and playback remain unverified.

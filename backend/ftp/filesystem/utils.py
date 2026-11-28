@@ -28,7 +28,7 @@ T = TypeVar("T")
 async def request_async(self: FTPDownloadFile, start: int, end: int) -> bytes:
     """Read the authenticated file directly through the common storage engine."""
     await self.file.ensure_links()
-    stream = await Stream.prepare(self.file, f"bytes={start}-{end}")
+    stream = await Stream.prepare(self.file, f"bytes={start}-{end}", progressive=True)
     expected = end - start + 1
     data = bytearray()
     async with aclosing(stream.stream()) as chunks:

@@ -140,12 +140,14 @@ class Stream:
         *,
         is_media3: bool = False,
         playback_id: str | None = None,
+        progressive: bool = False,
     ) -> Stream:
         """Build a range stream using persisted file metadata only."""
 
         if not file.links:
             raise OSError("File has no stored data parts")
-        return cls(file, range_header, is_media3=is_media3, playback_id=playback_id)
+        return cls(file, range_header, is_media3=is_media3, playback_id=playback_id,
+                   progressive=progressive)
 
     def __init__(
         self,
@@ -154,12 +156,14 @@ class Stream:
         *,
         is_media3: bool = False,
         playback_id: str | None = None,
+        progressive: bool = False,
     ) -> None:
         self.file = file
         from core.utils.discord_ import Discord
         self.storage = Discord
         self.chunk_size = int(self.storage.MAX_SIZE)
         self.is_media3 = bool(is_media3)
+        self.progressive = bool(progressive or is_media3)
         self.playback_id = _normalize_playback_id(playback_id) if self.is_media3 else None
         self.started_at = perf_counter()
         self.first_index = 0
@@ -541,9 +545,9 @@ class Stream:
     async def stream(self) -> AsyncGenerator[bytes]:
         """Yield the first requested range immediately, then prefetch in a bounded window."""
 
-        # Only opt in Android Media3. Browser, FTP, SDK and ordinary download clients
-        # keep the existing complete-part cache and ordered download behaviour.
-        if not self.is_media3:
+        # FTP explicitly opts into partial storage ranges as well as Media3.
+        # Browser, SDK and ordinary HTTP downloads retain the legacy path.
+        if not self.progressive:
             async for part in self._stream_legacy_range():
                 yield part
             return

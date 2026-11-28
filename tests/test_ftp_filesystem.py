@@ -40,6 +40,35 @@ class FTPStagingTests(unittest.TestCase):
             fs.finish_upload.assert_called_once()
             self.assertFalse(stage.exists())
 
+    def test_replacement_staged_until_successful_receive(self):
+        with tempfile.TemporaryDirectory() as root:
+            stage = Path(tempfile.mkdtemp(dir=root))
+            fs = SimpleNamespace(finish_upload=Mock())
+            model = SimpleNamespace(name="manifest.txt", username="test")
+            original = SimpleNamespace(id=42)
+            with patch("backend.ftp.filesystem.upload.write_log"):
+                upload = FTPUploadFile(fs, model, stage / "payload", "wb",
+                                       "/manifest.txt", replacement=original)
+                upload.write(b"new text")
+                fs.finish_upload.assert_not_called()
+                upload.finish()
+                fs.finish_upload.assert_called_once_with(model, stage / "payload",
+                                                        replacement=original)
+            self.assertFalse(stage.exists())
+
+    def test_aborted_replacement_never_publishes(self):
+        with tempfile.TemporaryDirectory() as root:
+            stage = Path(tempfile.mkdtemp(dir=root))
+            fs = SimpleNamespace(finish_upload=Mock())
+            model = SimpleNamespace(name="manifest.txt", username="test")
+            with patch("backend.ftp.filesystem.upload.write_log"):
+                upload = FTPUploadFile(fs, model, stage / "payload", "wb",
+                                       replacement=SimpleNamespace(id=42))
+                upload.write(b"partial")
+                upload.close()
+            fs.finish_upload.assert_not_called()
+            self.assertFalse(stage.exists())
+
     def test_dtp_failure_cannot_send_success(self):
         with tempfile.TemporaryDirectory() as root:
             upload, fs, stage = self.make_upload(root)

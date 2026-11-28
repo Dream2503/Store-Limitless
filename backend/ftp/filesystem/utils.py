@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from tempfile import mkdtemp
 from collections.abc import Coroutine
 from datetime import datetime, timezone
@@ -137,25 +137,43 @@ class FilesystemUtils:
         # names or remote file names into a physical filesystem path.
         return Path(mkdtemp(prefix="receive-", dir=directory)) / "payload"
 
-    def finish_upload(self: StoreLimitlessFS, file: File, path: Path) -> None:
+    def finish_upload(self: StoreLimitlessFS, file: File, path: Path, *, replacement: File | None = None) -> None:
         file.size = path.stat().st_size
         file.modified_at = datetime.now(timezone.utc)
         # Unlike a metadata lookup, a whole-file upload can legitimately
         # wait in the shared FIFO for minutes. Shutdown still cancels it.
-        wait_on_loop(self.upload_file(file, path), self.event_loop,
+        wait_on_loop(self.upload_file(file, path, replacement=replacement), self.event_loop,
                      stop_event=self.stop_event, timeout=None)
 
     @staticmethod
-    async def upload_file(file: File, path: Path) -> None:
-        ticket = await enqueue_ingestion_upload(file.name, file.username)
+    async def upload_file(file: File, path: Path, *, replacement: File | None = None) -> None:
+        # Match web text edits: small replacements should not sit behind a
+        # multi-gigabyte torrent in the ingestion FIFO. Large edits use the queue.
+        interactive = replacement is not None and file.size <= 5 * 1024 * 1024
+        ticket = None if interactive else await enqueue_ingestion_upload(file.name, file.username)
+
+        @asynccontextmanager
+        async def admission():
+            if ticket is None:
+                yield
+            else:
+                async with ingestion_upload_slot(ticket):
+                    yield
+
         try:
-            async with ingestion_upload_slot(ticket):
+            async with admission():
                 # Recheck after admission: a different upload might have
                 # created this filename while the FTP client was receiving.
                 directory = await Directory.get(file.username, did=file.directory_id)
                 existing = await File.get(file.username, did=file.directory_id, name=file.name, load_links=False)
-                if directory is None or existing is not None:
-                    raise OSError("FTP upload destination changed or already exists")
+                if directory is None:
+                    raise OSError("FTP upload destination changed")
+                if replacement is None:
+                    if existing is not None:
+                        raise OSError("FTP upload destination already exists")
+                elif (existing is None or existing.id != replacement.id
+                      or existing.modified_at != replacement.modified_at):
+                    raise OSError("FTP file changed while it was being edited; reopen and retry")
                 folders = await Directory.get_all(file.username)
                 active_paths = {item.path for item in folders}
                 if directory.path not in active_paths or any(
@@ -166,15 +184,23 @@ class FilesystemUtils:
                 if directory.path / file.name in active_paths:
                     raise OSError("A directory already uses this filename")
                 original_name = file.name
-                async with aclosing(file_upload(file, path, total_size=file.size, queue_slot_held=True)) as stream:
+                # Keep existing content intact while uploading fresh chunks.
+                async with aclosing(file_upload(
+                    file, path, total_size=file.size,
+                    intermediate=replacement is not None,
+                    queue_slot_held=ticket is not None, bypass_queue=interactive,
+                )) as stream:
                     async for _ in stream:
                         pass
+                if replacement is not None:
+                    await replacement.replace_uploaded_content(file)
+                    return
                 if file.id is None:
                     raise OSError("FTP file metadata was not saved")
                 if file.name != original_name:
                     raise OSError("Concurrent filename conflict; upload saved with a unique suffix")
         finally:
-            if not ticket.claimed:
+            if ticket is not None and not ticket.claimed:
                 await cancel_ingestion_upload(ticket)
 
     def get_descendant_directories(self: StoreLimitlessFS, path: Path) -> list[Directory]:

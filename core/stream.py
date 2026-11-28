@@ -8,6 +8,7 @@ from bisect import bisect_right
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
+from hashlib import sha256
 from re import Match, fullmatch
 from time import perf_counter
 from typing import Any
@@ -201,6 +202,15 @@ class Stream:
             for index, (message_reference, cdn_url) in enumerate(self.file.links)
         ]
         self._chunk_starts = [chunk.start for chunk in self.chunks]
+        # CDN URLs can rotate without changing the content. Hash immutable
+        # attachment references instead so old open streams and edited files
+        # never read or overwrite each other's cached parts.
+        digest = sha256()
+        for chunk in self.chunks:
+            reference = str(chunk.message_reference).encode("utf-8")
+            digest.update(len(reference).to_bytes(8, "big"))
+            digest.update(reference)
+        self._cache_id = f"{self.file.id}-{digest.hexdigest()}"
 
         if range_header is None:
             self.byte_range = Stream.ByteRange(0, self.file.size - 1)
@@ -350,7 +360,7 @@ class Stream:
         if local_start < 0 or local_start > end:
             raise ValueError("Requested storage-part byte range is invalid")
         requested_size = end - local_start + 1
-        file_id = str(self.file.id)
+        file_id = self._cache_id
 
         data = await Storage.get_cached_part(file_id, index)
         if data is not None and len(data) != expected_size:
@@ -420,7 +430,7 @@ class Stream:
         chunk = self.chunks[index]
         expected_size = chunk.end - chunk.start + 1
         requested_size = local_end - local_start + 1
-        file_id = str(self.file.id)
+        file_id = self._cache_id
 
         data = await Storage.get_cached_part(file_id, index)
         if data is not None and len(data) != expected_size:

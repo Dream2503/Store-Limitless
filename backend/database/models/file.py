@@ -271,6 +271,52 @@ class File(StoreLimitlessModel):
             self.links = []
         await Redis.set(f"user:{self.username}:files", self)
 
+    async def replace_uploaded_content(self, staged: "File") -> None:
+        """Atomically publish acknowledged replacement bytes, preserving file identity."""
+        if self.id is None or not staged.links_loaded:
+            raise ValueError("Replacement content is not ready")
+        if (self.username, self.directory_id, self.name) != (
+            staged.username, staged.directory_id, staged.name
+        ):
+            raise ValueError("Replacement destination mismatch")
+        from core.utils.discord_ import Discord
+        expected_parts = (staged.size + Discord.MAX_SIZE - 1) // Discord.MAX_SIZE
+        if staged.size < 0 or len(staged.links) != expected_parts:
+            raise OSError("Replacement upload has incomplete storage parts")
+        previous_modified = self.modified_at
+        modified = datetime.now(timezone.utc)
+        lock = _FILE_LINK_UPDATE_LOCKS.setdefault((self.username, self.id), Lock())
+        async with lock:
+            def commit():
+                with POOL.connection() as connection:
+                    try:
+                        row = connection.execute(
+                            """
+                            UPDATE files
+                            SET size = %s, type = %s, links = %s, modified_at = %s
+                            WHERE id = %s AND username = %s AND directory_id = %s
+                              AND name = %s AND modified_at = %s AND deleted_at IS NULL
+                            RETURNING public_slug;
+                            """,
+                            (staged.size, staged.type, Jsonb(staged.links), modified,
+                             self.id, self.username, self.directory_id, self.name, previous_modified),
+                        ).fetchone()
+                        if row is None:
+                            raise OSError("FTP file changed before save; reopen and retry")
+                        connection.commit()
+                        return str(row["public_slug"])
+                    except Exception:
+                        connection.rollback()
+                        raise
+
+            self.public_slug = await to_thread(commit)
+            self.size = staged.size
+            self.type = staged.type
+            self.links = list(staged.links)
+            self.links_loaded = True
+            self.modified_at = modified
+            await Redis.set(f"user:{self.username}:files", self)
+
     async def download_part(
             self,
             part_index: int,
@@ -364,7 +410,7 @@ class File(StoreLimitlessModel):
 
         lock = _FILE_LINK_UPDATE_LOCKS.setdefault((self.username, self.id), Lock())
         async with lock:
-            _, current_cdn_url = self.links[part_index]
+            message_reference, current_cdn_url = self.links[part_index]
             if current_cdn_url == cdn_url:
                 return
 
@@ -381,13 +427,19 @@ class File(StoreLimitlessModel):
                         )
                         WHERE id = %s
                           AND username = %s
+                          AND modified_at = %s
+                          AND links -> %s::int ->> 0 = %s
                         RETURNING links;
                         """,
-                        (str(part_index), cdn_url, self.id, self.username),
+                        (str(part_index), cdn_url, self.id, self.username,
+                         self.modified_at, part_index, message_reference),
                     ).fetchone()
 
                     if updated is None:
-                        raise ValueError(f"File {self.id} no longer exists for user {self.username!r}")
+                        # An older open stream may refresh a CDN URL after a
+                        # replacement. Never write its attachment into new content.
+                        connection.rollback()
+                        return
 
                     connection.commit()
                 except Exception:

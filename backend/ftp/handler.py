@@ -120,7 +120,18 @@ class StoreLimitlessHandler(FTPHandler):
             if isinstance(file, FTPDownloadFile):
                 self._out_dtp_queue = None
                 file.close()
+                self._shutdown_connecting_dtp()
+                # RETR already received 150. Finish both outstanding
+                # commands, even if no data socket ever connected.
+                self.respond("426 Transfer aborted via ABOR.", logfun=logger.info)
+                self.respond("226 ABOR command successful.")
+                return
         return super().ftp_ABOR(line)
+
+    def ftp_RETR(self, file):
+        write_log("INFO", Database, "FTP DOWNLOAD", self.username,
+                  f"RETR restart_offset={self._restart_position}")
+        return super().ftp_RETR(file)
 
     def ftp_STOR(self, file, mode="w"):
         if self._restart_position or mode != "w":

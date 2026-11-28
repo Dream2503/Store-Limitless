@@ -282,10 +282,9 @@ class StoreLimitlessFS(AbstractedFS, FilesystemUtils):
                 raise OSError(2, "No such file or directory", parent)
 
             self.validate_name(name)
-            if self.lexists(filename):
-                # Replacing a file in-place also needs atomic metadata and cache
-                # invalidation. Never trash the original before a successful upload.
-                raise OSError(17, "File exists; choose a new name", filename)
+            if self.get_directory(filename) is not None:
+                raise OSError(21, "Is a directory", filename)
+            replacement = self.get_file(filename)
 
             file: File = File(
                 directory_id=cast("int", directory.id),
@@ -297,6 +296,7 @@ class StoreLimitlessFS(AbstractedFS, FilesystemUtils):
             )
             transfer_path: Path = self.get_transfer_path(file)
 
-            return FTPUploadFile(self, file, transfer_path, "wb", virtual_name=filename)
+            return FTPUploadFile(self, file, transfer_path, "wb", virtual_name=filename,
+                                 replacement=replacement)
 
         raise FilesystemError(f"Unsupported file mode: {mode}")

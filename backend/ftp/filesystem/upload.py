@@ -19,11 +19,12 @@ if TYPE_CHECKING:
 class FTPUploadFile:
     """Wrap a local temporary file with the file methods expected by pyftpdlib."""
 
-    def __init__(self, filesystem: StoreLimitlessFS, file: File, path: Path, mode: str, virtual_name: str | None = None) -> None:
+    def __init__(self, filesystem: StoreLimitlessFS, file: File, path: Path, mode: str, virtual_name: str | None = None, replacement: File | None = None) -> None:
         """Initialize upload state and open the temporary file in the requested mode."""
 
         self.filesystem: StoreLimitlessFS = filesystem
         self.file: File = file
+        self.replacement = replacement
         self.path: Path = path
         self.mode: str = mode
         self.name: str = virtual_name or file.name
@@ -114,7 +115,10 @@ class FTPUploadFile:
             self.closed = True
             try:
                 self.file_object.close()
-                self.filesystem.finish_upload(self.file, self.path)
+                if self.replacement is None:
+                    self.filesystem.finish_upload(self.file, self.path)
+                else:
+                    self.filesystem.finish_upload(self.file, self.path, replacement=self.replacement)
             except Exception as error:
                 write_log("ERROR", Database, "FTP UPLOAD", self.file.username,
                           f"FTP upload not confirmed: {type(error).__name__}: {sanitize_sensitive_urls(str(error))[:200]}")

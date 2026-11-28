@@ -1572,194 +1572,304 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
 
 
 async def download_torrent(file: File, link: str, selected_indices: set[int] | None = None) -> AsyncGenerator[Progress]:
-    """Stream fixed-size storage parts with bounded, verified torrent lookahead."""
+    """One FIFO lease and one continuous native download per entire torrent."""
     if libtorrent is None:
         raise RuntimeError("Torrent downloading requires a server with libtorrent enabled")
-    from core.utils.torrent_window import (
-        TorrentWindowReader, make_stage_directory, metadata_parameters, stream_windowed_file,
-    )
 
+    from shutil import disk_usage
+    from core.utils.torrent_window import metadata_parameters
+    from core.utils.torrent_disk_pipeline import ReadyParts, Part
+    from core.utils import read_chunk
+
+    storage = Discord
     base_directory = await Directory.get(file.username, did=file.directory_id)
     if base_directory is None or base_directory.id is None:
         raise ValueError("The destination directory no longer exists")
-    storage = Discord
-    root = TRANSFER_PATH / "torrent-windows"
-    metadata_stage = make_stage_directory(root, 0)
-    session = None
-    metadata_handle = None
-    reader = None
-    worker = None
-    progress = Progress(file.name or "Torrent", "Connecting to torrent network", 0)
+
+    progress = Progress(file.name or "Torrent", "Waiting for torrent upload slot", 0)
     progress.ingestion_type = "torrent"
-    progress.download_active = True
-    items = []
-    first_saved_id = None
-    try:
-        session = create_torrent_session(libtorrent, profile="balanced")
-        settings = session.get_settings()
-        low_memory = {}
-        if "max_queued_disk_bytes" in settings:
-            low_memory["max_queued_disk_bytes"] = min(2 * 1024 * 1024, int(settings["max_queued_disk_bytes"]))
-        if "cache_size" in settings:
-            low_memory["cache_size"] = 0
-        if low_memory:
-            session.apply_settings(low_memory)
-        discovery = torrent_metadata_discovery()
-        cached = discovery.cached(link)
-        if cached is not None:
-            info, peer_hints = cached
-        else:
-            metadata_handle = session.add_torrent(metadata_parameters(libtorrent, link, metadata_stage))
-            async for snapshot in wait_for_torrent_metadata(metadata_handle, progress, file.name or "Torrent"):
-                yield snapshot
-            info = metadata_handle.torrent_file()
+    items: list[JsonObject] = []
+    ticket = await enqueue_ingestion_upload(file.name or "Torrent", file.username)
+
+    async def run_torrent():
+        # Hold the single Redis FIFO slot through metadata, all payload
+        # downloads, every child upload, database saves and native cleanup.
+        async with ingestion_upload_slot(ticket):
+            temp_dir = (TRANSFER_PATH / "torrent-download" / uuid4().hex).resolve()
+            session = None
+            handle = None
+            active: dict[Task, Part] = {}
+            models = {}
+            results = {}
+            paths = {}
+            trackers = {}
+            first_saved_id = None
+
+            async def wait_alert(success, failure=None, timeout=30):
+                deadline = monotonic() + timeout
+                while monotonic() < deadline:
+                    for alert in session.pop_alerts():
+                        name = type(alert).__name__
+                        if name == failure or name == "file_error_alert":
+                            raise OSError("Native torrent storage operation failed: " + sanitize_sensitive_urls(str(alert)))
+                        if name == success:
+                            return
+                    await sleep(.05)
+                raise TimeoutError("Native torrent storage operation timed out: " + success)
+
+            def refresh():
+                progress.transfer = sum(int(item["upload_transfer"]) for item in items)
+                progress.download_transfer = sum(int(item["download_transfer"]) for item in items)
+                progress.download_active = any(not item["download_complete"] and item["status"] != "error" for item in items)
+                for item in items:
+                    down, up = trackers[int(item["file_index"])]
+                    item["download_speed"], item["download_eta"] = down.sample(
+                        int(item["download_transfer"]), int(item["size"]),
+                        active=not item["download_complete"] and item["status"] != "error")
+                    item["upload_speed"], item["upload_eta"] = up.sample(
+                        int(item["upload_transfer"]), int(item["size"]),
+                        active=item["status"] == "uploading")
+                progress.download_speed = sum(float(item["download_speed"]) for item in items)
+                progress.upload_speed = sum(float(item["upload_speed"]) for item in items)
+                progress.download_eta = (progress.total - progress.download_transfer) / progress.download_speed if progress.download_speed > 0 and progress.download_transfer < progress.total else None
+                progress.upload_eta = (progress.total - progress.transfer) / progress.upload_speed if progress.upload_speed > 0 and progress.transfer < progress.total else None
+                progress.torrent_items = [dict(item) for item in items]
+
+            async def upload_part(part):
+                model = models[part.file_index]
+                path = paths[part.file_index]
+                # Do not trust a sparse file's apparent length; the caller
+                # checks every intersecting piece and flushes native disk IO.
+                if not path.resolve().is_relative_to(temp_dir) or path.is_symlink():
+                    raise ValueError("Unsafe torrent source path")
+                payload = await to_thread(read_chunk, path, part.offset, part.size)
+                if len(payload) != part.size:
+                    raise OSError("Short read from verified torrent part")
+                reference, url = await storage.upload(payload, f"{model.name}.part{part.number:03d}", progress)
+                if not reference or not url:
+                    raise RuntimeError("Incomplete storage acknowledgement")
+                return str(reference), str(url)
+
             try:
-                peer_hints = tuple(peer.ip for peer in metadata_handle.get_peer_info())[:128]
-            except (AttributeError, RuntimeError, TypeError):
-                peer_hints = ()
-            discovery.remember(link, info, peer_hints)
-        files = info.files()
-        torrent_name = safe_torrent_component(str(info.name()))
-        count = int(files.num_files())
-        selected = set(range(count)) if selected_indices is None else set(selected_indices)
-        if not selected or any(index < 0 or index >= count for index in selected):
-            raise ValueError("Invalid torrent selection")
-        # Validate every path before native storage can create boundary files,
-        # including unselected files sharing a piece with a selected file.
-        all_paths = {}
-        for index in range(count):
-            all_paths[index] = torrent_relative_parts(str(files.file_path(index)))
-            symlink = getattr(files, "symlink", None)
-            if callable(symlink) and symlink(index):
-                raise ValueError("Torrent symlinks are not supported by the bounded reader")
-        padding = getattr(files, "pad_file_at", None)
-        selected = sorted(index for index in selected if not callable(padding) or not padding(index))
-        if not selected:
-            raise ValueError("No uploadable torrent files selected")
+                progress.message = "Inspecting torrent metadata"
+                info, peer_hints = await torrent_metadata_discovery().resolve(link)
+                files = info.files()
+                torrent_name = safe_torrent_component(str(info.name()))
+                count = int(files.num_files())
+                selected = set(range(count)) if selected_indices is None else set(selected_indices)
+                if not selected or any(index < 0 or index >= count for index in selected):
+                    raise ValueError("Invalid torrent selection")
+                all_paths = {}
+                for index in range(count):
+                    all_paths[index] = torrent_relative_parts(str(files.file_path(index)))
+                    symlink = getattr(files, "symlink", None)
+                    if callable(symlink) and symlink(index):
+                        raise ValueError("Torrent symlinks are not supported")
+                padding = getattr(files, "pad_file_at", None)
+                selected = sorted(index for index in selected if not callable(padding) or not padding(index))
+                if not selected:
+                    raise ValueError("No uploadable torrent files selected")
+                piece_length = int(info.piece_length())
+                chunk_size = int(storage.MAX_SIZE)
+                capacity = max(1, int(storage.MAX_PARALLEL_UPLOADS))
+                ranges = []
+                temp_dir.mkdir(parents=True, exist_ok=False)
+                for index in selected:
+                    parts = all_paths[index]
+                    size = int(files.file_size(index))
+                    ranges.append((index, int(files.file_offset(index)), size))
+                    paths[index] = temp_dir.joinpath(*parts)
+                    items.append({"file_index": index, "name": "/".join(parts), "path": "/".join(parts),
+                                  "size": size, "total": size, "transfer": 0,
+                                  "download_total": size, "download_transfer": 0,
+                                  "download_complete": False, "upload_total": size, "upload_transfer": 0,
+                                  "download_speed": 0.0, "upload_speed": 0.0,
+                                  "download_eta": None, "upload_eta": None,
+                                  "status": "downloading", "message": "Waiting for verified pieces"})
+                    trackers[index] = (TransferRateTracker(), TransferRateTracker())
+                    results[index] = {}
+                by_index = {int(item["file_index"]): item for item in items}
+                progress.name = torrent_name
+                progress.total = sum(int(item["size"]) for item in items)
+                progress.download_total = progress.total
+                refresh()
+                # Selected data plus at most two boundary pieces per file.
+                required = min(int(info.total_size()), progress.total + 2 * piece_length * len(selected))
+                if disk_usage(temp_dir).free < required + 16 * 1024 * 1024:
+                    raise OSError("Insufficient local disk space for the selected torrent files")
 
-        reader = TorrentWindowReader(libtorrent, session, link, info, root, raise_torrent_error)
-        reader.peers = list(peer_hints)
-        # If metadata was not cached, retire the metadata-only handle before
-        # a payload window for the same hash is added.
-        if metadata_handle is not None:
-            session.remove_torrent(metadata_handle)
-            metadata_handle = None
-        progress.name = torrent_name
-        for index in selected:
-            parts = all_paths[index]
-            size = int(files.file_size(index))
-            items.append({"file_index": index, "name": "/".join(parts), "path": "/".join(parts),
-                          "size": size, "total": size, "transfer": 0,
-                          "download_total": size, "download_transfer": 0,
-                          "download_complete": False, "upload_total": size, "upload_transfer": 0,
-                          "download_speed": 0.0, "upload_speed": 0.0,
-                          "download_eta": None, "upload_eta": None,
-                          "status": "queued", "message": "Waiting for transfer slot"})
-        total = sum(item["size"] for item in items)
-        progress.total = total
-        progress.download_total = total
-        trackers = [(TransferRateTracker(), TransferRateTracker()) for _ in items]
-        native_status = None
+                session = create_torrent_session(libtorrent)
+                categories = libtorrent.alert.category_t
+                mask = int(session.get_settings()["alert_mask"])
+                session.apply_settings({"alert_mask": mask | int(categories.storage_notification) | int(categories.error_notification)})
+                params = metadata_parameters(libtorrent, link, temp_dir)
+                flags = libtorrent.torrent_flags
+                params.ti = info
+                params.flags = (params.flags | flags.paused) & ~flags.upload_mode & ~flags.default_dont_download & ~flags.auto_managed
+                for flag in ("seed_mode", "no_verify_files"):
+                    value = getattr(flags, flag, None)
+                    if value is not None:
+                        params.flags &= ~value
+                params.storage_mode = libtorrent.storage_mode_t.storage_mode_sparse
+                priorities = [4 if index in selected else 0 for index in range(count)]
+                params.file_priorities = priorities
+                handle = session.add_torrent(params)
+                handle.prioritize_files(priorities)
+                deadline = monotonic() + 15
+                while list(map(int, handle.get_file_priorities())) != priorities:
+                    raise_torrent_error(handle.status())
+                    if monotonic() >= deadline:
+                        raise RuntimeError("Could not apply selected torrent file priorities")
+                    await sleep(.05)
 
-        def refresh():
-            progress.transfer = sum(item["upload_transfer"] for item in items)
-            progress.download_transfer = sum(item["download_transfer"] for item in items)
-            progress.download_active = any(not item["download_complete"] and item["status"] not in {"error", "cancelled"} for item in items)
-            for item, (down, up) in zip(items, trackers):
-                item["download_speed"], item["download_eta"] = down.sample(
-                    item["download_transfer"], item["size"], active=item["status"] in {"downloading", "uploading"} and not item["download_complete"])
-                item["upload_speed"], item["upload_eta"] = up.sample(
-                    item["upload_transfer"], item["size"], active=item["status"] == "uploading")
-            progress.download_speed = sum(item["download_speed"] for item in items)
-            progress.upload_speed = sum(item["upload_speed"] for item in items)
-            progress.download_eta = (total - progress.download_transfer) / progress.download_speed if progress.download_speed > 0 and total > progress.download_transfer else None
-            progress.upload_eta = (total - progress.transfer) / progress.upload_speed if progress.upload_speed > 0 and total > progress.transfer else None
-            progress.torrent_items = [dict(item) for item in items]
+                # Start the one native handle before creating virtual folders;
+                # all selected files can receive pieces concurrently.
+                handle.resume()
+                for peer in peer_hints:
+                    try:
+                        handle.connect_peer(peer)
+                    except (RuntimeError, TypeError, ValueError):
+                        pass
+                for index in selected:
+                    parts = tuple(safe_torrent_component(part) for part in all_paths[index])
+                    directory = await ensure_torrent_directory(file.username, base_directory, parts[:-1])
+                    if directory.id is None:
+                        raise RuntimeError("Could not create torrent destination")
+                    models[index] = File(directory_id=directory.id, name=parts[-1], type=get_file_mime_type(parts[-1]),
+                                         size=int(by_index[index]["size"]), modified_at=datetime.now(timezone.utc),
+                                         links=[], username=file.username)
 
-        async def process_files():
-            nonlocal first_saved_id, native_status
-            for item in items:
-                index = int(item["file_index"])
-                size = int(item["size"])
-                ticket = await enqueue_ingestion_upload(str(item["name"]), file.username)
-                try:
-                    async with ingestion_upload_slot(ticket):
-                        parts = tuple(safe_torrent_component(part) for part in all_paths[index])
-                        directory = await ensure_torrent_directory(file.username, base_directory, parts[:-1])
-                        if directory.id is None:
-                            raise RuntimeError("Could not create torrent destination")
-                        model = File(directory_id=directory.id, name=parts[-1], type=get_file_mime_type(parts[-1]),
-                                     size=size, modified_at=datetime.now(timezone.utc), links=[], username=file.username)
-                        item.update(status="downloading", message="Downloading first verified part")
-                        def downloaded(value, status):
-                            nonlocal native_status
-                            native_status = status
-                            item["download_transfer"] = max(item["download_transfer"], min(size, value))
-                            item["download_complete"] = item["download_transfer"] == size
-                        async def send(part, payload):
-                            item.update(status="uploading", message="Uploading verified part")
-                            # The shared Discord adapter already performs bounded
-                            # retries. Do not count a retry as another part.
-                            return await storage.upload(payload, f"{model.name}.part{part:03d}", progress)
-                        def acknowledged(value):
-                            item["upload_transfer"] = value
-                            item["transfer"] = value
-                            item["message"] = "Finalizing upload" if value == size else "Downloading + uploading"
-                            total_parts = (size + storage.MAX_SIZE - 1) // storage.MAX_SIZE
-                            write_log("INFO", storage, "UPLOAD", file.username,
-                                      f"Uploaded part {(value + storage.MAX_SIZE - 1) // storage.MAX_SIZE}/{total_parts}")
-                        model.links = await stream_windowed_file(reader, index, size, int(storage.MAX_SIZE),
-                                                                 send, downloaded, acknowledged)
-                        if item["upload_transfer"] != size:
-                            raise RuntimeError("Missing torrent storage acknowledgements")
-                        await model.save()
-                        if first_saved_id is None:
-                            first_saved_id = model.id
-                        item.update(status="completed", message="Completed", transfer=size,
-                                    download_transfer=size, download_complete=True, upload_transfer=size)
-                except CancelledError:
-                    raise
-                except Exception as error:
-                    item.update(status="error", message="Upload failed: " + sanitize_sensitive_urls(str(error))[:160])
-                    write_log("ERROR", storage, "TORRENT", file.username, item["message"])
-                    # The reader is reusable only after its native window has
-                    # been retired successfully. Stop the job on cleanup failure.
-                    await reader.close()
-                finally:
-                    if not ticket.claimed:
-                        await cancel_ingestion_upload(ticket)
-
-        worker = create_task(process_files(), name="torrent-windowed-import")
-        next_log = monotonic() + 15
-        while not worker.done():
-            refresh()
-            active = next((item for item in items if item["status"] in {"downloading", "uploading"}), None)
-            progress.message = str(active["message"]) if active else "Waiting for transfer slot"
-            if monotonic() >= next_log:
+                pending = ReadyParts(ranges, chunk_size, piece_length)
+                expected_parts = {index: (size + chunk_size - 1) // chunk_size for index, _, size in ranges}
+                file_ranges = {index: (offset, size) for index, offset, size in ranges}
                 next_log = monotonic() + 15
+                progress.message = "Downloading + uploading torrent"
                 write_log("INFO", storage, "TORRENT", file.username,
-                          f"Rolling torrent: verified={progress.download_transfer}/{total}, "
-                          f"acknowledged={progress.transfer}/{total}, "
-                          f"native={int(getattr(native_status, 'download_payload_rate', 0) or 0) if reader.handle is not None and reader.prepared is None else 0} B/s, "
-                          f"Discord={progress.upload_speed:.0f} B/s")
+                          f"Torrent owns one FIFO slot; files={len(selected)}, shared chunk workers={capacity}")
+
+                while True:
+                    status = handle.status()
+                    raise_torrent_error(status)
+                    try:
+                        received = handle.file_progress(1)
+                    except (TypeError, AttributeError):
+                        received = handle.file_progress()
+                    for index in selected:
+                        item = by_index[index]
+                        offset, size = file_ranges[index]
+                        item["download_transfer"] = min(size, max(0, int(received[index])))
+                        # A completed download must consist of verified pieces
+                        # even on a binding with no piece-granular progress flag.
+                        if size == 0 or (item["download_transfer"] == size and all(
+                                handle.have_piece(piece) for piece in range(offset // piece_length,
+                                                                           (offset + size - 1) // piece_length + 1))):
+                            item["download_complete"] = True
+
+                    for task, part in list(active.items()):
+                        if not task.done():
+                            continue
+                        del active[task]
+                        reference, url = task.result()
+                        item = by_index[part.file_index]
+                        results[part.file_index][part.number] = (reference, url)
+                        item["upload_transfer"] = int(item["upload_transfer"]) + part.size
+                        item["transfer"] = item["upload_transfer"]
+                        write_log("INFO", storage, "UPLOAD", file.username,
+                                  f"Uploaded {models[part.file_index].name} part {part.number}/{expected_parts[part.file_index]}")
+
+                    for index in selected:
+                        item = by_index[index]
+                        if item["status"] == "completed":
+                            continue
+                        if len(results[index]) == expected_parts[index]:
+                            size = int(item["size"])
+                            if item["upload_transfer"] != size:
+                                raise RuntimeError("Torrent acknowledgement count does not match file size")
+                            item.update(status="uploading", message="Finalizing upload")
+                            refresh()
+                            models[index].links = [results[index][number] for number in range(1, expected_parts[index] + 1)]
+                            await models[index].save()
+                            if first_saved_id is None:
+                                first_saved_id = models[index].id
+                            item.update(status="completed", message="Completed", download_transfer=size,
+                                        download_complete=True, upload_transfer=size, transfer=size)
+                        elif any(part.file_index == index for part in active.values()) or results[index]:
+                            item.update(status="uploading", message="Uploading" if item["download_complete"] else "Downloading + uploading")
+                        else:
+                            item.update(status="downloading", message="Waiting to upload" if item["download_complete"] else "Downloading")
+
+                    refresh()
+                    if all(item["status"] == "completed" for item in items):
+                        break
+
+                    ready = pending.take(handle.have_piece, capacity - len(active))
+                    if ready:
+                        # have_piece means hash verified, not necessarily
+                        # flushed to filesystem. Flush before external reads.
+                        session.pop_alerts()
+                        handle.flush_cache()
+                        await wait_alert("cache_flushed_alert")
+                        for part in ready:
+                            if not all(handle.have_piece(piece) for piece in range(part.first_piece, part.last_piece + 1)):
+                                raise OSError("Torrent piece became unavailable before upload")
+                            by_index[part.file_index].update(status="uploading", message="Downloading + uploading")
+                            active[create_task(upload_part(part))] = part
+
+                    if monotonic() >= next_log:
+                        next_log = monotonic() + 15
+                        write_log("INFO", storage, "TORRENT", file.username,
+                                  f"Torrent throughput: native={int(getattr(status, 'download_payload_rate', 0) or 0)} B/s; "
+                                  f"Discord={progress.upload_speed:.0f} B/s; active_parts={len(active)}; "
+                                  f"peers={int(getattr(status, 'num_peers', 0) or 0)}")
+                    await sleep(.1)
+
+                file.id = first_saved_id
+                refresh()
+                progress.download_active = False
+                progress.message = "Finalizing torrent"
+
+            finally:
+                # All child upload tasks must finish/cancel before the lease
+                # releases. Do not delete files from under an active handle.
+                for task in active:
+                    if not task.done():
+                        task.cancel()
+                if active:
+                    await gather(*active, return_exceptions=True)
+                if session is not None and handle is not None:
+                    session.pop_alerts()
+                    handle.pause()
+                    options = getattr(libtorrent, "options_t", None)
+                    delete_files = getattr(options, "delete_files", getattr(type(session), "delete_files", 1))
+                    session.remove_torrent(handle, delete_files)
+                    await wait_alert("torrent_deleted_alert", "torrent_delete_failed_alert")
+                if temp_dir.exists():
+                    await to_thread(rmtree, temp_dir)
+
+            progress.message = f"Upload Complete: {len(items)} torrent file(s)"
+
+    worker = create_task(run_torrent(), name="torrent-group-import")
+    try:
+        while not worker.done():
             yield progress
             await sleep(.25)
         await worker
-        file.id = first_saved_id
-        refresh()
+        yield progress
+    except Exception as error:
+        for item in items:
+            if item["status"] != "completed":
+                item.update(status="error", message="Upload failed", upload_speed=0, download_speed=0,
+                            upload_eta=None, download_eta=None)
+        progress.torrent_items = [dict(item) for item in items]
         progress.download_active = False
-        failures = sum(item["status"] != "completed" for item in items)
-        progress.message = f"Upload failed: {failures} of {len(items)} torrent files failed" if failures else f"Upload Complete: {len(items)} torrent file(s)"
+        progress.download_speed = progress.upload_speed = 0
+        progress.download_eta = progress.upload_eta = None
+        progress.message = "Upload failed: " + sanitize_sensitive_urls(str(error))[:160]
+        write_log("ERROR", storage, "TORRENT", file.username, progress.message)
         yield progress
     finally:
-        if worker is not None:
-            if not worker.done():
-                worker.cancel()
-            await gather(worker, return_exceptions=True)
-        try:
-            if reader is not None:
-                await reader.close()
-        finally:
-            if session is not None and metadata_handle is not None:
-                session.remove_torrent(metadata_handle)
-            rmtree(metadata_stage, ignore_errors=True)
+        if not worker.done():
+            worker.cancel()
+        await gather(worker, return_exceptions=True)
+        if not ticket.claimed:
+            await cancel_ingestion_upload(ticket)

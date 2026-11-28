@@ -532,17 +532,11 @@ and the helpers used for direct HTTP (S), Google Drive, and YouTube downloads.
    without intentionally downloading payload data.
 2. The frontend opens a selection modal for the imported magnet. Every file is selected by default; users can deselect unwanted files. Each remote-link
    task contains one magnet, but that torrent can contribute multiple selected files.
-3. The selected original file indexes are passed to `POST /auth/upload-link`. Only pieces intersecting the current selected-file window receive
-   nonzero priority; shared boundary pieces may include unselected bytes needed for hash verification.
-4. Progress reports verified selected bytes and acknowledged storage bytes independently. The resolved torrent name is propagated into the active job state.
-5. The bounded torrent reader requests only the pieces covering one fixed 10 MiB storage part. It prefers Linux /dev/shm (tmpfs), otherwise a sparse temporary directory; set STORELIMITLESS_TORRENT_STAGE_ROOT to select a specific staging volume. After verification it reads the part, retires the native handle and deletes the temporary window. While that part uploads, the next window downloads. This retains one application upload payload plus one native lookahead window, with piece-boundary and native/transport overhead, not a strict process RAM cap. File selection and hash verification remain enabled.
-6. Storage progress counts acknowledged parts only. The file is saved after all parts succeed. The standard Python binding cannot evict individual pieces safely, so each window re-adds the torrent using the same metadata and peer hints; reconnects and repeated boundary pieces can reduce throughput. No full-file staging fallback is performed by the active import route.
-
-7. The downloader validates each selected torrent-relative path and recreates the torrent root and nested directories beneath the selected StoreLimitless
-   destination. Existing trashed directories with matching paths are restored when needed.
-8. Each completed file receives its own database record, and the first saved ID is returned to the import. The shared Redis FIFO coordinates selected files;
-   one Discord part is sent at a time while the next torrent window downloads.
-9. A window is removed only after native deletion completes. Cleanup failure stops the import rather than continuing to allocate windows.
+3. A single shared Redis FIFO ticket is acquired for the entire torrent, before downloading payload. Other queued ingestion jobs (including other torrents) wait until all child transfers, saves and cleanup finish.
+4. A single continuous libtorrent session downloads all selected files concurrently into sparse local temporary files. The metadata-only preview cache supplies the verified metadata and peer hints. Available disk must accommodate selected payload and piece boundaries.
+5. A fair shared scheduler sends any complete verified 10 MiB part to Discord, even if an earlier part is missing. Flush native disk writes before external reads. At most Discord.MAX_PARALLEL_UPLOADS (currently four) parts are in flight across the entire torrent, not per file.
+6. Download bytes and acknowledged storage bytes are measured separately. Sort part references by their original index before saving each completed file.
+7. Recreate selected paths below the destination, reject unsafe paths/symlinks, retain disk files until the native handle is removed, then delete the temporary torrent directory. No per-window reconnects or per-file FIFO tickets.
 
 The torrent module excludes libtorrent padding files, rejects unsafe paths, and checks that resolved files stay inside the temporary download
 directory. A magnet may remain in peer search when no peers are reachable, and a torrent cannot complete when its required pieces are unavailable. The

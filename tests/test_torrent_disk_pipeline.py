@@ -30,5 +30,32 @@ class ReadyPartsTests(unittest.TestCase):
         self.assertEqual(len(scheduler.take(lambda _: True, 4)), 2)
 
 
+    def test_completed_files_get_next_free_workers(self):
+        scheduler = ReadyParts([(0, 0, 100), (1, 100, 20), (2, 120, 10)], 10, 5)
+        ready = scheduler.take(lambda _: True, 3, completed_files={1, 2})
+        self.assertEqual([(p.file_index, p.number) for p in ready], [(1, 1), (2, 1), (1, 2)])
+        self.assertEqual(len(scheduler.pending), 10)
+        self.assertFalse(scheduler.completed_pending)
+        self.assertEqual(len(scheduler.take(lambda _: True, 4, completed_files={1, 2})), 4)
+
+    def test_new_completion_bypasses_scan_limit_and_still_verifies(self):
+        scheduler = ReadyParts([(0, 0, 10000), (1, 10000, 5)], 10, 5)
+        self.assertEqual(scheduler.take(lambda _: False, 1, scan_limit=1), [])
+        ready = scheduler.take(lambda n: n == 2000, 1, scan_limit=1, completed_files={1})
+        self.assertEqual([(p.file_index, p.size) for p in ready], [(1, 5)])
+        scheduler = ReadyParts([(0, 0, 10), (1, 10, 10)], 10, 5)
+        ready = scheduler.take(lambda n: n < 2, 1, completed_files={1})
+        self.assertEqual([p.file_index for p in ready], [0])
+        self.assertEqual(len(scheduler.completed_pending), 1)
+
+    def test_completion_regression_returns_part_to_normal_queue(self):
+        scheduler = ReadyParts([(0, 0, 10), (1, 10, 10)], 10, 5)
+        self.assertEqual(scheduler.take(lambda _: False, 1, completed_files={1}), [])
+        self.assertEqual(len(scheduler.completed_pending), 1)
+        self.assertEqual(scheduler.take(lambda _: False, 1, completed_files=set()), [])
+        self.assertFalse(scheduler.completed_pending)
+        self.assertEqual(len(scheduler.pending), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

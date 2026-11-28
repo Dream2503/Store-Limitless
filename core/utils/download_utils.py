@@ -1576,7 +1576,6 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
     if libtorrent is None:
         raise RuntimeError("Torrent downloading requires a server with libtorrent enabled")
 
-    from shutil import disk_usage
     from core.utils.torrent_window import metadata_parameters
     from core.utils.torrent_disk_pipeline import ReadyParts, Part
     from core.utils import read_chunk
@@ -1693,10 +1692,9 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 progress.total = sum(int(item["size"]) for item in items)
                 progress.download_total = progress.total
                 refresh()
-                # Selected data plus at most two boundary pieces per file.
-                required = min(int(info.total_size()), progress.total + 2 * piece_length * len(selected))
-                if disk_usage(temp_dir).free < required + 16 * 1024 * 1024:
-                    raise OSError("Insufficient local disk space for the selected torrent files")
+                # No application disk quota or upfront free-space admission
+                # check. Libtorrent writes sparse files as data arrives; actual
+                # filesystem errors still terminate through normal cleanup.
 
                 session = create_torrent_session(libtorrent)
                 categories = libtorrent.alert.category_t
@@ -1819,7 +1817,9 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     if all(item["status"] == "completed" for item in items):
                         break
 
-                    ready = pending.take(have_piece, capacity - len(active))
+                    completed_files = {index for index in selected if by_index[index]["download_complete"]}
+                    ready = pending.take(have_piece, capacity - len(active),
+                                         completed_files=completed_files)
                     if ready:
                         # have_piece means hash verified, not necessarily
                         # flushed to filesystem. Flush before external reads.
@@ -1829,7 +1829,8 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         for part in ready:
                             if not all(handle.have_piece(piece) for piece in range(part.first_piece, part.last_piece + 1)):
                                 raise OSError("Torrent piece became unavailable before upload")
-                            by_index[part.file_index].update(status="uploading", message="Downloading + uploading")
+                            item = by_index[part.file_index]
+                            item.update(status="uploading", message="Uploading" if item["download_complete"] else "Downloading + uploading")
                             active[create_task(upload_part(part))] = part
 
                     if monotonic() >= next_log:

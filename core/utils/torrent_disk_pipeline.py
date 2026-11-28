@@ -33,20 +33,43 @@ class ReadyParts:
         # Interleave files rather than allowing the first large file to
         # monopolize the ready queue.
         self.pending = deque(sorted(self.pending, key=lambda part: (part.number, part.file_index)))
+        self.completed_pending = deque()
+        self.completed_files = frozenset()
 
-    def take(self, have_piece, capacity, scan_limit=512):
+    def _promote(self, completed_files):
+        """Move finished files to the front without waiting for missing parts elsewhere."""
+        completed_files = frozenset(completed_files)
+        if completed_files == self.completed_files:
+            return
+        pending = list(self.completed_pending) + list(self.pending)
+        self.completed_pending = deque(sorted(
+            (part for part in pending if part.file_index in completed_files),
+            key=lambda part: (part.number, part.file_index)))
+        self.pending = deque(part for part in pending if part.file_index not in completed_files)
+        self.completed_files = completed_files
+
+    def take(self, have_piece, capacity, scan_limit=512, *, completed_files=()):
+        if capacity <= 0:
+            return []
+        self._promote(completed_files)
         ready = []
         checked = {}
         def verified(index):
             if index not in checked:
                 checked[index] = bool(have_piece(index))
             return checked[index]
-        for _ in range(min(len(self.pending), scan_limit)):
+        # A finished file receives the next free workers, but in-flight
+        # requests are never preempted. Recheck even promoted pieces; native
+        # availability may change between progress and scheduling snapshots.
+        for queue in (self.completed_pending, self.pending):
+            for _ in range(min(len(queue), scan_limit)):
+                if len(ready) >= capacity:
+                    break
+                part = queue.popleft()
+                if all(verified(index) for index in range(part.first_piece, part.last_piece + 1)):
+                    ready.append(part)
+                else:
+                    queue.append(part)
             if len(ready) >= capacity:
                 break
-            part = self.pending.popleft()
-            if all(verified(index) for index in range(part.first_piece, part.last_piece + 1)):
-                ready.append(part)
-            else:
-                self.pending.append(part)
         return ready

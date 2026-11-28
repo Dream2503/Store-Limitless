@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from time import perf_counter
 from uuid import uuid4
 
@@ -94,7 +95,24 @@ class RequestFlowLoggingMiddleware:
             reset_log_context(context_token)
 
 
-app: FastAPI = FastAPI()
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    from core.utils.download_utils import warm_torrent_metadata_discovery, close_torrent_metadata_discovery
+
+    try:
+        # DHT bootstrap happens on native threads while the server is idle.
+        # Android without libtorrent simply skips this optional initialization.
+        warm_torrent_metadata_discovery()
+    except Exception as error:
+        write_log("WARNING", Database, "TORRENT", "server",
+                  f"Could not prewarm torrent discovery: {type(error).__name__}")
+    try:
+        yield
+    finally:
+        close_torrent_metadata_discovery()
+
+
+app: FastAPI = FastAPI(lifespan=lifespan)
 app.add_middleware(RequestFlowLoggingMiddleware)
 
 

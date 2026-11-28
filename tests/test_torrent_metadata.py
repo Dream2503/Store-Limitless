@@ -40,6 +40,8 @@ class MetadataTests(unittest.IsolatedAsyncioTestCase):
             session = Session()
             service = MetadataDiscovery(None, root, lambda status: None)
             with patch("core.utils.torrent_metadata.create_torrent_session", return_value=session) as create, patch("core.utils.torrent_metadata.metadata_parameters"):
+                self.assertIs(service.warm(), session)
+                self.assertEqual(session.added, 0)
                 one, two = await asyncio.gather(service.resolve("magnet:a"), service.resolve("magnet:a"))
                 self.assertIs(one[0], two[0])
                 self.assertEqual(session.added, 1)

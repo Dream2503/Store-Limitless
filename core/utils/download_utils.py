@@ -708,6 +708,7 @@ def raise_torrent_error(status: object) -> None:
 
 async def wait_for_torrent_metadata(handle: TorrentHandle, progress: Progress, fallback_name: str) -> AsyncGenerator[Progress]:
     """Wait for magnet metadata and report peer discovery while waiting."""
+    deadline = monotonic() + 120
 
     while True:
         status: object = handle.status()
@@ -716,6 +717,8 @@ async def wait_for_torrent_metadata(handle: TorrentHandle, progress: Progress, f
         if bool(getattr(status, "has_metadata", False)):
             return
 
+        if monotonic() >= deadline:
+            raise TimeoutError("Timed out while retrieving torrent metadata")
         peers: int = int(getattr(status, "num_peers", 0) or 0)
         progress.name = str(getattr(status, "name", "") or fallback_name)
         progress.message = "Searching for peers" if peers == 0 else "Downloading torrent metadata"
@@ -842,6 +845,16 @@ def torrent_metadata_discovery() -> MetadataDiscovery:
     if _metadata_discovery is None:
         _metadata_discovery = MetadataDiscovery(libtorrent, TRANSFER_PATH / "torrent-preview", raise_torrent_error)
     return _metadata_discovery
+
+
+def warm_torrent_metadata_discovery() -> None:
+    if libtorrent is not None:
+        torrent_metadata_discovery().warm()
+
+
+def close_torrent_metadata_discovery() -> None:
+    global _metadata_discovery
+    _metadata_discovery = None
 
 
 async def preview_torrent_files(link: str, timeout_seconds: int = 120) -> JsonObject:

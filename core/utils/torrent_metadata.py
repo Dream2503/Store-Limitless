@@ -29,6 +29,11 @@ class MetadataDiscovery:
         self.pending = 0
         self.cache = OrderedDict()
 
+    def warm(self):
+        if self.session is None:
+            self.session = create_torrent_session(self.engine, metadata_only=True)
+        return self.session
+
     def _key(self, link):
         # Include the complete magnet, including tracker options. Never log or
         # cache raw magnet strings, which can include private tracker tokens.
@@ -74,9 +79,7 @@ class MetadataDiscovery:
             cached = self.cached(link)
             if cached is not None:
                 return cached
-            if self.session is None:
-                self.session = create_torrent_session(self.engine, metadata_only=True)
-            session = self.session
+            session = self.warm()
             stage = self.root / uuid4().hex
             stage.mkdir(parents=True, exist_ok=False)
             handle = None

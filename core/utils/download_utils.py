@@ -1750,6 +1750,10 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 while True:
                     status = handle.status()
                     raise_torrent_error(status)
+                    # Use one native piece bitfield snapshot for scheduling
+                    # instead of hundreds of synchronous native calls per tick.
+                    pieces = getattr(status, "pieces", None)
+                    have_piece = pieces.__getitem__ if pieces is not None and len(pieces) == int(info.num_pieces()) else handle.have_piece
                     try:
                         received = handle.file_progress(1)
                     except (TypeError, AttributeError):
@@ -1760,22 +1764,34 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         item["download_transfer"] = min(size, max(0, int(received[index])))
                         # A completed download must consist of verified pieces
                         # even on a binding with no piece-granular progress flag.
-                        if size == 0 or (item["download_transfer"] == size and all(
-                                handle.have_piece(piece) for piece in range(offset // piece_length,
-                                                                           (offset + size - 1) // piece_length + 1))):
-                            item["download_complete"] = True
+                        if item["download_transfer"] < size:
+                            item["download_complete"] = False
+                        elif not item["download_complete"]:
+                            item["download_complete"] = size == 0 or all(
+                                have_piece(piece) for piece in range(offset // piece_length,
+                                                                      (offset + size - 1) // piece_length + 1))
 
+                    failure = None
                     for task, part in list(active.items()):
                         if not task.done():
                             continue
                         del active[task]
-                        reference, url = task.result()
-                        item = by_index[part.file_index]
-                        results[part.file_index][part.number] = (reference, url)
-                        item["upload_transfer"] = int(item["upload_transfer"]) + part.size
-                        item["transfer"] = item["upload_transfer"]
-                        write_log("INFO", storage, "UPLOAD", file.username,
-                                  f"Uploaded {models[part.file_index].name} part {part.number}/{expected_parts[part.file_index]}")
+                        try:
+                            reference, url = task.result()
+                            item = by_index[part.file_index]
+                            if part.number in results[part.file_index]:
+                                raise RuntimeError("Duplicate torrent part acknowledgement")
+                            results[part.file_index][part.number] = (reference, url)
+                            item["upload_transfer"] = int(item["upload_transfer"]) + part.size
+                            item["transfer"] = item["upload_transfer"]
+                            write_log("INFO", storage, "UPLOAD", file.username,
+                                      f"Uploaded {models[part.file_index].name} part {part.number}/{expected_parts[part.file_index]}")
+                        except BaseException as error:
+                            if failure is None:
+                                failure = error
+                    if failure is not None:
+                        refresh()
+                        raise failure
 
                     for index in selected:
                         item = by_index[index]
@@ -1791,6 +1807,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                             await models[index].save()
                             if first_saved_id is None:
                                 first_saved_id = models[index].id
+                                file.id = first_saved_id
                             item.update(status="completed", message="Completed", download_transfer=size,
                                         download_complete=True, upload_transfer=size, transfer=size)
                         elif any(part.file_index == index for part in active.values()) or results[index]:
@@ -1802,7 +1819,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     if all(item["status"] == "completed" for item in items):
                         break
 
-                    ready = pending.take(handle.have_piece, capacity - len(active))
+                    ready = pending.take(have_piece, capacity - len(active))
                     if ready:
                         # have_piece means hash verified, not necessarily
                         # flushed to filesystem. Flush before external reads.
@@ -1861,6 +1878,8 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 item.update(status="error", message="Upload failed", upload_speed=0, download_speed=0,
                             upload_eta=None, download_eta=None)
         progress.torrent_items = [dict(item) for item in items]
+        progress.transfer = sum(int(item["upload_transfer"]) for item in items)
+        progress.download_transfer = sum(int(item["download_transfer"]) for item in items)
         progress.download_active = False
         progress.download_speed = progress.upload_speed = 0
         progress.download_eta = progress.upload_eta = None

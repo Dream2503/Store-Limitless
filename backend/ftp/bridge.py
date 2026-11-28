@@ -16,6 +16,8 @@ def wait_on_loop(coro, loop, *, stop_event=None, timeout=60):
     deadline = None if timeout is None else monotonic() + timeout
     try:
         while True:
+            if future.done():
+                return future.result()
             if stop_event is not None and stop_event.is_set():
                 raise OSError("FTP service is stopping")
             if deadline is not None and monotonic() >= deadline:

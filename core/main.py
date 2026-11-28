@@ -443,6 +443,8 @@ async def main() -> None:
             ftp_server.stop()
             if ftp_started:
                 await to_thread(ftp_server.join, 10)
+                if ftp_server.is_alive():
+                    write_log("WARNING", Database, "LIFECYCLE", "server", "FTP workers did not stop within the shutdown grace period")
 
         try:
             await wait_for(Discord.close_download_session(), timeout=5)

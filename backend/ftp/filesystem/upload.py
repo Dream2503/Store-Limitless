@@ -128,6 +128,6 @@ class FTPUploadFile:
         return self
 
     def __exit__(self, exc_type: type[BaseException] | None, exc_value: BaseException | None, traceback: TracebackType | None) -> None:
-        """Close and finalize the upload when leaving a context manager."""
+        """Discard unconfirmed staging when leaving a context manager."""
 
         self.close()

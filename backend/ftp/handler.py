@@ -29,7 +29,10 @@ class StoreLimitlessDTPHandler(DTPHandler):
                     self._resp = ("451 Storage upload failed; file not confirmed.", logger.warning)
             else:
                 self.transfer_finished = False
-                self.file_obj.close()
+                try:
+                    self.file_obj.close()
+                except OSError:
+                    logger.warning("Could not close FTP staging file after abort")
                 if self._resp and self._resp[0].startswith("226"):
                     self._resp = ("426 Transfer aborted.", logger.warning)
         super().close()

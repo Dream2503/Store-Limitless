@@ -16,6 +16,7 @@ from backend.database.models import Directory, File
 from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
 from core.config import TRANSFER_PATH
 from core.transfer import file_upload
+from core.utils.upload_manager import enqueue_ingestion_upload, ingestion_upload_slot, cancel_ingestion_upload
 
 if TYPE_CHECKING:
     from backend.ftp.filesystem.download import FTPDownloadFile
@@ -62,8 +63,9 @@ def fill_buffer(self: FTPDownloadFile, start: int) -> None:
         self._buffer = b""
         return
 
+    data = request(self, start, end)
     self._buffer_start = start
-    self._buffer = request(self, start, end)
+    self._buffer = data
 
 
 class FilesystemUtils:
@@ -97,6 +99,8 @@ class FilesystemUtils:
         directories = self.run(Directory.get_all(self.user.username))
         by_path = {directory.path: directory for directory in directories}
         candidate = Path("/home")
+        if candidate not in by_path:
+            return None
         for name in path.strip("/").split("/"):
             candidate /= name
             if candidate not in by_path:
@@ -143,30 +147,42 @@ class FilesystemUtils:
 
     @staticmethod
     async def upload_file(file: File, path: Path) -> None:
-        directory = await Directory.get(file.username, did=file.directory_id)
-        if directory is None or await File.get(file.username, did=file.directory_id, name=file.name, load_links=False) is not None:
-            raise OSError("FTP upload destination changed or already exists")
-        async with aclosing(file_upload(file, path, total_size=file.size)) as stream:
-            async for _ in stream:
-                pass
-        if file.id is None:
-            raise OSError("FTP file metadata was not saved")
+        ticket = await enqueue_ingestion_upload(file.name, file.username)
+        try:
+            async with ingestion_upload_slot(ticket):
+                # Recheck after admission: a different upload might have
+                # created this filename while the FTP client was receiving.
+                directory = await Directory.get(file.username, did=file.directory_id)
+                existing = await File.get(file.username, did=file.directory_id, name=file.name, load_links=False)
+                if directory is None or existing is not None:
+                    raise OSError("FTP upload destination changed or already exists")
+                folders = await Directory.get_all(file.username)
+                active_paths = {item.path for item in folders}
+                if directory.path not in active_paths or any(
+                    parent not in active_paths for parent in directory.path.parents
+                    if parent == Path("/home") or Path("/home") in parent.parents
+                ):
+                    raise OSError("FTP destination is no longer active")
+                if directory.path / file.name in active_paths:
+                    raise OSError("A directory already uses this filename")
+                original_name = file.name
+                async with aclosing(file_upload(file, path, total_size=file.size, queue_slot_held=True)) as stream:
+                    async for _ in stream:
+                        pass
+                if file.id is None:
+                    raise OSError("FTP file metadata was not saved")
+                if file.name != original_name:
+                    raise OSError("Concurrent filename conflict; upload saved with a unique suffix")
+        finally:
+            if not ticket.claimed:
+                await cancel_ingestion_upload(ticket)
 
     def get_descendant_directories(self: StoreLimitlessFS, path: Path) -> list[Directory]:
         """Collect descendants before a directory path is changed."""
 
-        descendants: list[Directory] = []
-        pending: list[Path] = [path]
-
-        while pending:
-            parent_path: Path = pending.pop()
-            children: list[Directory] = self.run(Directory.get_all(self.user.username, directory=parent_path))
-
-            for child in children:
-                descendants.append(child)
-                pending.append(child.path)
-
-        return descendants
+        directories = self.run(Directory.get_all(self.user.username))
+        # Use one cache read instead of rescanning the whole account per child.
+        return [directory for directory in directories if path in directory.path.parents]
 
     def rename_path(self: StoreLimitlessFS, src: str, dst: str) -> None:
         """Rename or move a file or directory while updating all affected directory paths."""

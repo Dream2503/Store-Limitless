@@ -1612,7 +1612,15 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
     items = []
     first_saved_id = None
     try:
-        session = create_torrent_session(libtorrent)
+        session = create_torrent_session(libtorrent, profile="balanced")
+        settings = session.get_settings()
+        low_memory = {}
+        if "max_queued_disk_bytes" in settings:
+            low_memory["max_queued_disk_bytes"] = min(2 * 1024 * 1024, int(settings["max_queued_disk_bytes"]))
+        if "cache_size" in settings:
+            low_memory["cache_size"] = 0
+        if low_memory:
+            session.apply_settings(low_memory)
         metadata_handle = session.add_torrent(metadata_parameters(libtorrent, link, metadata_stage))
         async for snapshot in wait_for_torrent_metadata(metadata_handle, progress, file.name or "Torrent"):
             yield snapshot
@@ -1741,7 +1749,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 write_log("INFO", storage, "TORRENT", file.username,
                           f"Rolling torrent: verified={progress.download_transfer}/{total}, "
                           f"acknowledged={progress.transfer}/{total}, "
-                          f"native={int(getattr(native_status, 'download_payload_rate', 0) or 0)} B/s, "
+                          f"native={int(getattr(native_status, 'download_payload_rate', 0) or 0) if reader.handle is not None and reader.prepared is None else 0} B/s, "
                           f"Discord={progress.upload_speed:.0f} B/s")
             yield progress
             await sleep(.25)
@@ -1753,8 +1761,9 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
         progress.message = f"Upload failed: {failures} of {len(items)} torrent files failed" if failures else f"Upload Complete: {len(items)} torrent file(s)"
         yield progress
     finally:
-        if worker is not None and not worker.done():
-            worker.cancel()
+        if worker is not None:
+            if not worker.done():
+                worker.cancel()
             await gather(worker, return_exceptions=True)
         try:
             if reader is not None:

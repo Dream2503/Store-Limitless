@@ -99,6 +99,10 @@ def window_parameters(engine, link, info, stage, priorities, peers):
     # have been checked. No full-file allocation and no forged resume data.
     params.flags = (params.flags | flags.paused) & ~flags.auto_managed & ~flags.upload_mode & ~flags.default_dont_download
     params.storage_mode = engine.storage_mode_t.storage_mode_sparse
+    for name in ("seed_mode", "no_verify_files"):
+        flag = getattr(flags, name, None)
+        if flag is not None:
+            params.flags &= ~flag
     if hasattr(params, "piece_priorities"):
         params.piece_priorities = priorities
     if hasattr(params, "peers"):
@@ -177,9 +181,16 @@ class TorrentWindowReader:
                 pass
         last_progress = -1
         stalled_at = monotonic()
+        next_space_check = 0.0
         while True:
             status = handle.status()
             self.check_error(status)
+            if os.name == "posix" and monotonic() >= next_space_check:
+                next_space_check = monotonic() + 1
+                allocated = sum(p.stat().st_blocks * 512 for p in self.stage.rglob("*")
+                                if p.is_file() and not p.is_symlink())
+                if allocated > staged + MIB:
+                    raise OSError("Native torrent storage exceeded its rolling-window allowance")
             verified = verified_window_bytes(handle, first, last, base + offset, base + offset + size, self.piece_length)
             on_download(verified, status)
             if verified == size:
@@ -217,7 +228,8 @@ class TorrentWindowReader:
         if self.handle is not None:
             handle = self.handle
             try:
-                self.peers = [peer.ip for peer in handle.get_peer_info()][:128]
+                connected = [peer.ip for peer in handle.get_peer_info()]
+                self.peers = list(dict.fromkeys(tuple(peer) for peer in connected + self.peers))[:128]
             except (AttributeError, RuntimeError, TypeError):
                 pass
             self.session.pop_alerts()

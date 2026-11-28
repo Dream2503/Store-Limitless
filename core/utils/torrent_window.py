@@ -63,7 +63,23 @@ def make_stage_directory(fallback_root, required):
     # Fail rather than silently staging the entire torrent on another volume.
     if shutil.disk_usage(root).free < required + MIB:
         raise OSError("Insufficient space for a bounded torrent window")
-    return Path(tempfile.mkdtemp(prefix="sl-torrent-window-", dir=root))
+    stage = Path(tempfile.mkdtemp(prefix="sl-torrent-window-", dir=root))
+    if required and os.name == "posix":
+        # A filesystem that eagerly allocates sparse gaps could stage an entire
+        # multi-GiB file. Check before handing any payload to the native engine.
+        probe = stage / ".sparse-probe"
+        try:
+            with probe.open("wb") as stream:
+                stream.seek(8 * MIB)
+                stream.write(b"\0")
+            if getattr(probe.stat(), "st_blocks", 0) * 512 > MIB:
+                raise OSError("Torrent staging volume does not support sparse files")
+        except BaseException:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
+        finally:
+            probe.unlink(missing_ok=True)
+    return stage
 
 
 def metadata_parameters(engine, link, stage):
@@ -83,9 +99,13 @@ def window_parameters(engine, link, info, stage, priorities, peers):
     # have been checked. No full-file allocation and no forged resume data.
     params.flags = (params.flags | flags.paused) & ~flags.auto_managed & ~flags.upload_mode & ~flags.default_dont_download
     params.storage_mode = engine.storage_mode_t.storage_mode_sparse
-    params.piece_priorities = priorities
+    if hasattr(params, "piece_priorities"):
+        params.piece_priorities = priorities
     if hasattr(params, "peers"):
-        params.peers = peers
+        try:
+            params.peers = peers
+        except (TypeError, ValueError, RuntimeError):
+            pass
     return params
 
 
@@ -101,6 +121,7 @@ class TorrentWindowReader:
         self.handle = None
         self.stage = None
         self.prepared = None
+        self.retire_task = None
         self.peers = []
         self.piece_length = int(info.piece_length())
         self.torrent_size = int(info.total_size())
@@ -126,7 +147,7 @@ class TorrentWindowReader:
         raise TimeoutError("Torrent window storage operation timed out: " + success)
 
     async def prepare(self, index, offset, size, on_download):
-        if self.handle is not None or self.stage is not None:
+        if self.handle is not None or self.stage is not None or self.retire_task is not None:
             raise RuntimeError("Previous torrent window has not been retired")
         base = int(self.files.file_offset(index))
         first, last, staged = piece_window(base, offset, size, self.piece_length, self.torrent_size)
@@ -192,7 +213,7 @@ class TorrentWindowReader:
         await self.retire()
         return payload
 
-    async def retire(self):
+    async def _retire(self):
         if self.handle is not None:
             handle = self.handle
             try:
@@ -205,9 +226,25 @@ class TorrentWindowReader:
             # Do not reuse or remove the directory while native disk jobs own it.
             await self._wait_alert("torrent_deleted_alert", "torrent_delete_failed_alert")
         if self.stage is not None:
-            await asyncio.to_thread(shutil.rmtree, self.stage)
+            if self.stage.exists():
+                await asyncio.to_thread(shutil.rmtree, self.stage)
             self.stage = None
         self.prepared = None
+
+    async def retire(self):
+        # Cancellation must not interrupt native deletion and then let another
+        # window reuse its storage. Retain a failed task to fail closed.
+        if self.retire_task is None:
+            self.retire_task = asyncio.create_task(self._retire())
+        task = self.retire_task
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+        finally:
+            if task.done() and not task.cancelled() and task.exception() is None:
+                self.retire_task = None
 
     async def close(self):
         await self.retire()

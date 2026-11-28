@@ -1679,7 +1679,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
 
         async def process_files():
             nonlocal first_saved_id, native_status
-            for position, item in enumerate(items):
+            for item in items:
                 index = int(item["file_index"])
                 size = int(item["size"])
                 ticket = await enqueue_ingestion_upload(str(item["name"]), file.username)
@@ -1756,8 +1756,10 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
         if worker is not None and not worker.done():
             worker.cancel()
             await gather(worker, return_exceptions=True)
-        if reader is not None:
-            await reader.close()
-        if session is not None and metadata_handle is not None:
-            session.remove_torrent(metadata_handle)
-        rmtree(metadata_stage, ignore_errors=True)
+        try:
+            if reader is not None:
+                await reader.close()
+        finally:
+            if session is not None and metadata_handle is not None:
+                session.remove_torrent(metadata_handle)
+            rmtree(metadata_stage, ignore_errors=True)

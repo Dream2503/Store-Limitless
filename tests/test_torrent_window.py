@@ -6,6 +6,7 @@ class WindowTests(unittest.IsolatedAsyncioTestCase):
     def test_piece_bounds(self):
         self.assertEqual(piece_window(3, 0, 10, 4, 100), (0, 3, 16))
         self.assertEqual(piece_window(0, 10, 10, 4, 20), (2, 4, 12))
+        self.assertEqual(piece_window(0, 0, 10*MIB, 16*MIB, 50*MIB), (0, 0, 16*MIB))
         with self.assertRaises(ValueError):
             piece_window(0, 90, 20, 4, 100)
 

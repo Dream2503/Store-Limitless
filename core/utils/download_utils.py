@@ -40,6 +40,7 @@ from core.utils.discord_ import Discord
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.utils.progress import Progress, TransferRateTracker
 from core.utils.torrent_performance import create_torrent_session
+from core.utils.torrent_metadata import MetadataDiscovery
 from core.utils.upload_manager import (
     UPLOAD_CONCURRENCY,
     IngestionUploadTicket,
@@ -831,62 +832,31 @@ async def ensure_torrent_directory(username: str, base_directory: Directory, rel
     return current
 
 
-async def preview_torrent_files(link: str, timeout_seconds: int = 120) -> JsonObject:
-    """Read magnet metadata without downloading the torrent payload."""
+_metadata_discovery: MetadataDiscovery | None = None
+
+
+def torrent_metadata_discovery() -> MetadataDiscovery:
+    global _metadata_discovery
     if libtorrent is None:
         raise RuntimeError("Torrent preview is unavailable in this Android build; use a server with the torrent engine enabled.")
+    if _metadata_discovery is None:
+        _metadata_discovery = MetadataDiscovery(libtorrent, TRANSFER_PATH / "torrent-preview", raise_torrent_error)
+    return _metadata_discovery
 
-    session: TorrentSession | None = None
-    handle: TorrentHandle | None = None
-    preview_dir: Path = TRANSFER_PATH / "torrent-preview" / uuid4().hex
-    preview_dir.mkdir(parents=True, exist_ok=True)
-    deadline: float = monotonic() + timeout_seconds
 
-    try:
-        session = cast("TorrentSession", create_torrent_session(libtorrent, metadata_only=True))
-        from core.utils.torrent_window import metadata_parameters
-        handle = session.add_torrent(metadata_parameters(libtorrent, link, preview_dir))
-
-        while True:
-            status: object = handle.status()
-            raise_torrent_error(status)
-
-            if bool(getattr(status, "has_metadata", False)):
-                info: TorrentInfo = handle.torrent_file()
-                handle.prioritize_files([0] * int(info.files().num_files()))
-                break
-
-            if monotonic() >= deadline:
-                raise TimeoutError("Timed out while retrieving torrent metadata")
-
-            await sleep(0.5)
-
-        info: TorrentInfo = handle.torrent_file()
-        torrent_files: TorrentFileStorage = info.files()
-        torrent_name: str = safe_torrent_component(str(info.name()))
-        padding_check: Callable[[int], bool] | None = cast("Callable[[int], bool] | None", getattr(torrent_files, "pad_file_at", None))
-        entries: list[JsonObject] = []
-
-        for index in range(int(torrent_files.num_files())):
-            if callable(padding_check) and padding_check(index):
-                continue
-
-            raw_path = str(torrent_files.file_path(index))
-            parts = torrent_relative_parts(raw_path)
-            entries.append({"index": index, "path": "/".join(parts), "size": int(torrent_files.file_size(index))})
-
-        return {"name": torrent_name, "files": entries}
-
-    finally:
-        if session is not None and handle is not None:
-            try:
-                handle.pause()
-                session.remove_torrent(handle)
-
-            except Exception:
-                pass
-
-        rmtree(preview_dir, ignore_errors=True)
+async def preview_torrent_files(link: str, timeout_seconds: int = 120) -> JsonObject:
+    """Read verified magnet metadata without requesting the torrent payload."""
+    info, _ = await torrent_metadata_discovery().resolve(link, timeout_seconds)
+    torrent_files = info.files()
+    torrent_name = safe_torrent_component(str(info.name()))
+    padding_check = getattr(torrent_files, "pad_file_at", None)
+    entries: list[JsonObject] = []
+    for index in range(int(torrent_files.num_files())):
+        if callable(padding_check) and padding_check(index):
+            continue
+        parts = torrent_relative_parts(str(torrent_files.file_path(index)))
+        entries.append({"index": index, "path": "/".join(parts), "size": int(torrent_files.file_size(index))})
+    return {"name": torrent_name, "files": entries}
 
 
 def get_downloadable_torrent_files(
@@ -1621,10 +1591,20 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             low_memory["cache_size"] = 0
         if low_memory:
             session.apply_settings(low_memory)
-        metadata_handle = session.add_torrent(metadata_parameters(libtorrent, link, metadata_stage))
-        async for snapshot in wait_for_torrent_metadata(metadata_handle, progress, file.name or "Torrent"):
-            yield snapshot
-        info = metadata_handle.torrent_file()
+        discovery = torrent_metadata_discovery()
+        cached = discovery.cached(link)
+        if cached is not None:
+            info, peer_hints = cached
+        else:
+            metadata_handle = session.add_torrent(metadata_parameters(libtorrent, link, metadata_stage))
+            async for snapshot in wait_for_torrent_metadata(metadata_handle, progress, file.name or "Torrent"):
+                yield snapshot
+            info = metadata_handle.torrent_file()
+            try:
+                peer_hints = tuple(peer.ip for peer in metadata_handle.get_peer_info())[:128]
+            except (AttributeError, RuntimeError, TypeError):
+                peer_hints = ()
+            discovery.remember(link, info, peer_hints)
         files = info.files()
         torrent_name = safe_torrent_component(str(info.name()))
         count = int(files.num_files())
@@ -1645,14 +1625,12 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             raise ValueError("No uploadable torrent files selected")
 
         reader = TorrentWindowReader(libtorrent, session, link, info, root, raise_torrent_error)
-        try:
-            reader.peers = [peer.ip for peer in metadata_handle.get_peer_info()][:128]
-        except (AttributeError, RuntimeError, TypeError):
-            pass
-        # The metadata handle never requested payload. Retire it before a new
-        # handle for the same hash is created in this session.
-        session.remove_torrent(metadata_handle)
-        metadata_handle = None
+        reader.peers = list(peer_hints)
+        # If metadata was not cached, retire the metadata-only handle before
+        # a payload window for the same hash is added.
+        if metadata_handle is not None:
+            session.remove_torrent(metadata_handle)
+            metadata_handle = None
         progress.name = torrent_name
         for index in selected:
             parts = all_paths[index]

@@ -19,9 +19,8 @@ DIAGNOSTIC_INTERVAL = 15.0
 def torrent_performance_settings(*, metadata_only=False, profile=None):
     """Return settings supported by libtorrent 1.2 and 2.x.
 
-    The balanced profile preserves the library's original defaults except for
-    explicitly leaving the download rate unlimited. Preview sessions use that
-    profile regardless of the payload setting.
+    Metadata-only sessions use a bounded peer discovery profile independent
+    of the payload and disk-queue settings.
     """
     settings = {
         "listen_interfaces": "0.0.0.0:0",
@@ -32,7 +31,15 @@ def torrent_performance_settings(*, metadata_only=False, profile=None):
         "download_rate_limit": 0,
     }
     profile = (profile or os.environ.get("STORELIMITLESS_TORRENT_PROFILE", "fast")).strip().lower()
-    if not metadata_only and profile == "fast":
+    if metadata_only:
+        settings.update({
+            "connections_limit": 160,
+            "connection_speed": 50,
+            "torrent_connect_boost": 60,
+            "announce_to_all_trackers": True,
+            "announce_to_all_tiers": True,
+        })
+    elif profile == "fast":
         settings.update({
             "connections_limit": 320,
             "connection_speed": 50,

@@ -38,10 +38,14 @@ class TorrentPerformanceTests(unittest.TestCase):
         self.assertEqual(settings["request_queue_time"], 5)
         self.assertTrue(settings["enable_dht"])
 
-    def test_balanced_and_metadata_use_baseline(self):
+    def test_balanced_and_metadata_discovery_profiles(self):
         baseline = torrent_performance_settings(profile="balanced")
         self.assertNotIn("connections_limit", baseline)
-        self.assertEqual(torrent_performance_settings(metadata_only=True, profile="fast"), baseline)
+        metadata = torrent_performance_settings(metadata_only=True, profile="fast")
+        self.assertEqual(metadata["connections_limit"], 160)
+        self.assertTrue(metadata["announce_to_all_trackers"])
+        self.assertTrue(metadata["announce_to_all_tiers"])
+        self.assertNotIn("max_out_request_queue", metadata)
         with patch.dict("os.environ", {"STORELIMITLESS_TORRENT_PROFILE": "balanced"}):
             self.assertEqual(torrent_performance_settings(), baseline)
 

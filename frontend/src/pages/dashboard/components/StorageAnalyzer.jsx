@@ -1,4 +1,5 @@
-import {Fragment, useEffect, useMemo, useState} from "react";
+import {Fragment, useEffect, useMemo, useRef, useState} from "react";
+import {groupTreemapItems, layoutTreemapTiles} from "./storageTreemap.js";
 import {formatFileSize} from "../utils.js";
 
 const HOME_PATH = "/home";
@@ -330,27 +331,16 @@ function layoutRings(node, filter, startAngle = -Math.PI / 2, endAngle = Math.PI
     return output;
 }
 
-function layoutTreemap(node, x, y, width, height, depth, filter, output = []) {
-    const children = chartChildren(node, filter);
-    const total = children.reduce((sum, child) => sum + child.size, 0);
-    if (!total || width < 5 || height < 5 || depth >= 5) return output;
-
-    const horizontalSplit = width >= height;
-    let cursor = horizontalSplit ? x : y;
-    const usableLength = Math.max(0, (horizontalSplit ? width : height) - 3 * children.length);
-    for (const child of children) {
-        const fraction = child.size / total;
-        const length = usableLength * fraction;
-        const rect = horizontalSplit
-            ? {x: cursor + 1.5, y: y + 1.5, width: Math.max(0, length), height: Math.max(0, height - 3)}
-            : {x: x + 1.5, y: cursor + 1.5, width: Math.max(0, width - 3), height: Math.max(0, length)};
-        output.push({item: child, depth, ...rect});
-        if (child.kind === "folder") {
-            layoutTreemap(child.node, rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, depth + 1, filter, output);
-        }
-        cursor += length + 3;
-    }
-    return output;
+function treemapChildren(node, filter) {
+    const folders = chartChildren(node, filter).filter(item => item.kind === "folder")
+        .map(item => ({...item, key:"folder:"+item.path}));
+    const files = node.files.filter(file => fileMatchesFilter(file,filter) && file.size > 0)
+        .map(file => ({
+            kind:"file", key:file.key, name:file.name, size:file.size,
+            path:node.path + "/" + file.name,
+            color:folderColor(node.path + "/" + file.name, 2, "files"),
+        }));
+    return groupTreemapItems([...folders,...files]);
 }
 
 function folderTrail(node) {
@@ -373,6 +363,9 @@ export default function StorageAnalyzer({files, folders, storageUsed, loading, o
     const [chartType, setChartType] = useState("rings");
     const [focusedPath, setFocusedPath] = useState(HOME_PATH);
     const [expandedPaths, setExpandedPaths] = useState(() => new Set([HOME_PATH]));
+    const [treemapSize, setTreemapSize] = useState({width:1000,height:600});
+    const [openOtherKey, setOpenOtherKey] = useState(null);
+    const treemapRef = useRef(null);
 
     const tree = useMemo(
         () => buildStorageTree(files, folders, storageUsed),
@@ -388,10 +381,33 @@ export default function StorageAnalyzer({files, folders, storageUsed, loading, o
         .sort((a, b) => bytesFor(b, filter) - bytesFor(a, filter))[0] || null;
     const chartRootBytes = bytesFor(focusedNode, filter);
     const ringSegments = useMemo(() => layoutRings(focusedNode, filter), [focusedNode, filter]);
+    const treemapItems = useMemo(() => treemapChildren(focusedNode, filter), [focusedNode, filter]);
     const treemapRects = useMemo(
-        () => layoutTreemap(focusedNode, 8, 8, 984, 584, 0, filter),
-        [focusedNode, filter],
+        () => layoutTreemapTiles(treemapItems, treemapSize.width, treemapSize.height),
+        [treemapItems, treemapSize],
     );
+    const otherItem = treemapItems.find(item => item.kind === "other");
+    const otherKey = filter + ":" + focusedNode.path;
+    const otherOpen = openOtherKey === otherKey;
+    const hasTreemap = chartType === "treemap" && treemapItems.length > 0;
+
+    useEffect(() => {
+        if (!hasTreemap) return;
+        const canvas = treemapRef.current;
+        if (!canvas) return;
+        const measure = () => {
+            const width = Math.round(canvas.clientWidth);
+            const height = Math.round(canvas.clientHeight);
+            if (width > 0 && height > 0) {
+                setTreemapSize(current => current.width === width && current.height === height ? current : {width,height});
+            }
+        };
+        const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+        observer?.observe(canvas);
+        window.addEventListener("resize", measure);
+        measure();
+        return () => { observer?.disconnect(); window.removeEventListener("resize",measure); };
+    }, [hasTreemap]);
     const trail = folderTrail(focusedNode);
 
     useEffect(() => {
@@ -424,6 +440,7 @@ export default function StorageAnalyzer({files, folders, storageUsed, loading, o
 
     const focusFolder = (node) => {
         setFocusedPath(node.path);
+        setOpenOtherKey(null);
         expandToPath(node.path);
     };
 
@@ -669,53 +686,61 @@ export default function StorageAnalyzer({files, folders, storageUsed, loading, o
                                 </text>
                             </svg>
                         ) : (
-                            <svg viewBox="0 0 1000 600" role="img" aria-label="Nested storage treemap chart"
-                                 className="storage-chart-svg h-full w-full">
-                                {treemapRects.map((rect, index) => {
-                                    // Direct files are grouped into a leaf tile for their
-                                    // containing folder. Display the folder name, not
-                                    // the internal "Files in ..." grouping label.
-                                    const tileName = rect.item.kind === "files"
-                                        ? (rect.item.node.name === "Home" ? "/" : rect.item.node.name)
-                                        : rect.item.name;
-                                    const label = tileName + ": " + formatFileSize(rect.item.size)
-                                        + " (" + percentOf(rect.item.size, chartRootBytes).toFixed(1) + "%)";
-                                    const canShowLabel = rect.width > 78 && rect.height > 36;
-                                    return <g key={rect.item.path + "-" + rect.depth + "-" + index}
-                                               role="button"
-                                               tabIndex={0}
-                                               className="storage-chart-segment"
-                                               aria-label={"Click to open " + (rect.item.node.name === "Home" ? "root" : rect.item.node.name)}
-                                               onClick={() => focusFolder(rect.item.node)}
-                                               onKeyDown={(event) => {
-                                                   if (event.key === "Enter" || event.key === " ") {
-                                                       event.preventDefault();
-                                                       focusFolder(rect.item.node);
-                                                   }
-                                               }}>
-                                        <title>{"Click to open " + (rect.item.node.name === "Home" ? "root" : rect.item.node.name) + " · " + label}</title>
-                                        <rect x={rect.x} y={rect.y} width={rect.width} height={rect.height}
-                                              rx="3" fill={rect.item.color || folderColor(rect.item.path, rect.depth, rect.item.kind)}
-                                              fillOpacity={rect.item.kind === "folder" && rect.depth < 3 ? "0.72" : "0.94"}
-                                              stroke="var(--storage-chart-hole)" strokeWidth="2"/>
-                                        {canShowLabel && <text x={rect.x + 10} y={rect.y + 21} className="storage-treemap-label">
-                                            {tileName.length > Math.max(8, Math.floor(rect.width / 9))
-                                                ? tileName.slice(0, Math.max(7, Math.floor(rect.width / 9) - 1)) + "…"
-                                                : tileName}
-                                        </text>}
-                                        {canShowLabel && rect.height > 54 && <text x={rect.x + 10} y={rect.y + 40} className="storage-treemap-size">
-                                            {formatFileSize(rect.item.size)}
-                                        </text>}
-                                    </g>;
+                            <div ref={treemapRef} className="storage-treemap-canvas" role="group"
+                                 aria-label={"Storage treemap: " + (focusedNode.path === HOME_PATH ? "root" : focusedNode.name)}>
+                                {treemapRects.map(({item,x,y,width,height}) => {
+                                    const label = item.name + " · " + formatFileSize(item.size)
+                                        + " · " + percentOf(item.size,chartRootBytes).toFixed(1) + "%";
+                                    const interactive = item.kind === "folder" || item.kind === "other";
+                                    const Tile = interactive ? "button" : "div";
+                                    return <div key={item.key} className="storage-treemap-cell" style={{
+                                        left: (x/treemapSize.width*100)+"%",
+                                        top: (y/treemapSize.height*100)+"%",
+                                        width: (width/treemapSize.width*100)+"%",
+                                        height: (height/treemapSize.height*100)+"%",
+                                    }}>
+                                        <Tile className={"storage-treemap-tile" + (interactive ? " is-interactive" : "")}
+                                              style={{"--tile-color":item.color || "#64748b"}}
+                                              type={interactive ? "button" : undefined}
+                                              title={label}
+                                              aria-label={label + (item.kind === "folder" ? " · Open folder" : item.kind === "other" ? " · Show grouped items" : "")}
+                                              aria-expanded={item.kind === "other" ? otherOpen : undefined}
+                                              onClick={item.kind === "folder" ? () => focusFolder(item.node) :
+                                                  item.kind === "other" ? () => setOpenOtherKey(otherOpen ? null : otherKey) : undefined}>
+                                            <span className="storage-treemap-tile-content">
+                                                <span className="storage-treemap-tile-name">
+                                                    <span aria-hidden="true" className="material-symbols-outlined storage-treemap-tile-icon">{item.kind === "folder" ? "folder" : item.kind === "other" ? "more_horiz" : "draft"}</span>
+                                                    <span>{item.name}</span>
+                                                </span>
+                                                <span className="storage-treemap-tile-value">{formatFileSize(item.size)}</span>
+                                                <span className="storage-treemap-tile-share">{percentOf(item.size,chartRootBytes).toFixed(1)}%{item.kind === "folder" ? " · " + item.count.toLocaleString() + " files" : item.kind === "other" ? " · " + item.items.length + " items" : ""}</span>
+                                            </span>
+                                        </Tile>
+                                    </div>;
                                 })}
-                            </svg>
+                            </div>
                         )}
                     </div>
 
+                    {chartType === "treemap" && otherItem && otherOpen && <div className="storage-treemap-other-list" aria-label="Grouped storage items">
+                        {otherItem.items.map(item => {
+                            const label = <><span className="material-symbols-outlined" aria-hidden="true">{item.kind === "folder" ? "folder" : "draft"}</span>
+                                <span className="storage-treemap-other-name" title={item.name}>{item.name}</span>
+                                <span className="storage-treemap-other-size">{formatFileSize(item.size)}</span></>;
+                            return item.kind === "folder"
+                                ? <button key={item.key} type="button" onClick={() => focusFolder(item.node)}>{label}</button>
+                                : <div key={item.key}>{label}</div>;
+                        })}
+                    </div>}
+
                     <div className="storage-chart-footer flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-5">
                         <div className="storage-muted text-[11px]">
-                            Click a folder segment to explore its contents
+                            {chartType === "treemap" ? "Current folder only · Tap a folder to explore" : "Click a folder segment to explore its contents"}
                         </div>
+                        {chartType === "treemap" && otherItem && <button type="button" className="storage-reset-button"
+                                aria-expanded={otherOpen} onClick={() => setOpenOtherKey(otherOpen ? null : otherKey)}>
+                            {otherOpen ? "Hide" : "Show"} other items ({otherItem.items.length})
+                        </button>}
                         <button type="button" className="storage-reset-button" disabled={!canGoUp}
                                 onClick={() => focusFolder(focusedNode.parent || root)}>
                             <span className="material-symbols-outlined text-[15px]" aria-hidden="true">arrow_upward</span>

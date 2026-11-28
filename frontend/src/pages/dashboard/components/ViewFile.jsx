@@ -2,7 +2,7 @@ import {useCallback, useEffect, useEffectEvent, useMemo, useRef, useState} from 
 import {useLocation, useNavigate} from "react-router-dom";
 import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
 import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
-import {API_URL, STABLE_API_PROXY_ORIGIN} from "../../../api.js";
+import {API_URL, STABLE_API_PROXY_ORIGIN, publicShareUrl} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {fullscreenSwipe, inlineVideoRect, interpolateVideoRect, videoSwipeProgress} from "../mobileGestures.js";
@@ -2659,10 +2659,10 @@ export default function ViewFile({active = true} = {}) {
             let shareUrl;
             if (publicToken && location.pathname.startsWith("/s/")) {
                 // A recipient can re-share the same durable short link without logging in.
-                shareUrl = new URL(`/s/${encodeURIComponent(routeId)}`, window.location.origin).toString();
+                shareUrl = publicShareUrl(`/s/${encodeURIComponent(routeId)}`);
             } else if (fileId && !publicToken) {
                 const shareId = await createPublicShareId();
-                shareUrl = new URL(`/s/${encodeURIComponent(shareId)}`, window.location.origin).toString();
+                shareUrl = publicShareUrl(`/s/${encodeURIComponent(shareId)}`);
             } else {
                 throw new Error("This legacy public link cannot be shortened from the viewer.");
             }

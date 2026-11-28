@@ -3,8 +3,7 @@
 StoreLimitless is a self-hosted personal cloud-storage application. It combines a React/Vite web interface, a Python/FastAPI service layer, PostgreSQL
 metadata, Redis-backed coordination, and Discord as the sole remote storage backend. It supports multi-file and nested-folder uploads, one-source-at-a-time remote imports, torrent file selection, resumable downloads, seekable HTTP
 streaming, on-the-fly multi-file ZIP downloads, file previews, folder/trash management, keyboard and touch workflows, a Redis-backed **Upload tray**, native browser downloads, custom video controls, and an FTP-compatible virtual
-filesystem. A separate Next.js service under `backend/storelimitlessbackend/` supplies the stable Vercel API proxy used by
-`CLOUD` mode.
+filesystem. Cloudflare Workers provide the stable registry, public sharing and WebDAV endpoints in `CLOUD` mode.
 
 The web UI is branded **DriveBot** in places, while the overall application and server are called **StoreLimitless**.
 
@@ -157,23 +156,13 @@ The application provides these user-facing capabilities:
 FTP client ── FTP port ──► FTP virtual filesystem ──► same models/transfer flow
 ```
 
-The optional deployment proxy is a separate service rather than part of the Python process: `backend/storelimitlessbackend/` is a Next.js app that
-stores the active Cloudflare Quick Tunnel URL and its update timestamp in Upstash Redis. In `CLOUD` mode, the Python process registers its temporary
-HTTPS API tunnel with this service. At application startup, the browser makes one uncached
-`GET /api/current-upstream` discovery request, then changes its API base URL to the returned
-Cloudflare Quick Tunnel origin. Authentication, directory/file metadata, upload creation,
-upload status/progress, browser chunks, public streams, and other normal API traffic therefore
-go directly from the client to Cloudflare Tunnel and FastAPI instead of passing through Vercel.
-Already-open tabs refresh the discovered tunnel URL every five minutes so a backend restart
-can rotate the random hostname without requiring a page reload. If discovery is unavailable,
-normal API traffic is not sent through the Vercel proxy; requests wait for a successful tunnel
-discovery/recovery instead. The stable Vercel origin is reserved for tunnel control-plane calls.
-
-Vercel remains the small control plane for tunnel registration at backend startup and tunnel
-discovery when a browser session starts or refreshes its tunnel lease. It also continues to
-serve the hosted frontend's HTML, JavaScript, CSS, and other static assets. Permanent public
-stream URLs copied for external players intentionally retain the stable proxy URL, because a
-Quick Tunnel hostname is temporary; the in-app player uses the discovered direct tunnel URL.
+The Cloudflare CDN Worker stores the active Quick Tunnel and registration timestamp in Workers KV.
+At startup, the Python process registers its current tunnel. Browser sessions resolve it via
+GET /api/current-upstream and send API, upload, download, and streaming requests directly to
+the tunnel. The permanent CDN redirects anonymous public media reads to the current tunnel
+and /s and /f share pages to the Vercel frontend. Vercel only hosts the static React application.
+The dedicated WebDAV Worker forwards DAV requests with streaming bodies to the current origin.
+No private API or DAV response is cached.
 
 The frontend keeps a five-minute discovery check as a safety net and forces discovery again
 when a hidden tab becomes visible or a page is restored. If a request to the active tunnel
@@ -705,53 +694,49 @@ without an account.
 
 ## WebDAV interface
 
-WebDAV is served by the same FastAPI instance at `/webdav/`. CLOUD mode always
-prints the current random Cloudflare Quick Tunnel HTTPS address and its GNOME
-Files `davs://` equivalent. Startup checks OPTIONS and anonymous PROPFIND
-without credentials or redirects, and labels a failed check as unverified.
-The stable discovery endpoint
-`https://cdn-storelimitless.vercel.app/api/current-upstream` returns
-`api_url`, `updated_at`, `webdav_url` (HTTPS) and `gnome_dav_url` (davs://)
-from the same validated Redis tunnel registration. It never needs WebDAV
-credentials. Clients should resolve the endpoint again after a tunnel restart
-and use the returned direct address. GNOME Files cannot consume this JSON API
-as a mount URL; paste the returned `gnome_dav_url` into Files instead, or use
-`python -m core.webdav_endpoint --mount` on the GNOME client from a checkout.
-Without `--mount`, the command prints the current address. This helper derives
-the mount URL from the existing `api_url` field, so it works with older
-CDN deployments too. Re-run after each backend tunnel change. Native FTP is
-not exposed through the HTTPS discovery service.
-The stable `https://cdn-storelimitless.vercel.app/webdav/` entry point now
-returns an uncached HTTP 307 redirect to the current registered HTTPS tunnel
-instead of proxying DAV traffic. The redirect preserves subpaths, queries and
-the HTTP method for clients that follow it. A registered tunnel can be offline;
-the redirect is not a liveness guarantee. Native DAV clients may refuse
-cross-host redirects (especially write methods), and Vercel can still challenge
-requests before the redirect runs. The direct mount helper remains the reliable
-option; never put credentials into a discovery URL. Deploy the updated
-redirect and discovery API once with `./build.sh proxy`. Direct mounts continue
-working without that deployment.
-LOCAL mode continues to print the LAN FTP and WebDAV URLs. Authenticate with a StoreLimitless username and password (HTTP Basic
-over HTTPS in CLOUD mode). DAV responses are private and must not be cached.
+CLOUD mode uses `davs://webdav.storelimitless.workers.dev` (root path).
+The dedicated Worker streams authenticated DAV requests to the current Quick
+Tunnel at /webdav/, maps same-host Destination headers and asks the backend
+to emit root-relative DAV hrefs. It never caches private responses. No
+cross-host DAV redirects are used. Local WebDAV remains /webdav/ on port 8000.
+If the Worker is unavailable, run `python -m core.webdav_endpoint --mount`
+to discover and mount the direct tunnel. Startup checks the stable endpoint's
+anonymous OPTIONS and PROPFIND authentication challenge; it does not certify
+authenticated file operations.
 
-Browse with PROPFIND (Depth 0/1), read with GET/HEAD and single HTTP byte ranges,
-create folders, upload or replace files with PUT, move files/folders, copy files,
-and move files/folders to trash with DELETE. Existing-file PUT reuses FTP's
-acknowledged upload and conditional metadata replacement; storage failures do not
-publish incomplete files. Reads use progressive Discord ranges without assembling
-a local complete file. The internal clipboard and trashed directory trees are hidden.
+Supported: PROPFIND depth 0/1, GET/HEAD including byte ranges, PUT, MKCOL,
+DELETE, file MOVE/COPY and folder MOVE. LOCK, recursive collection COPY and
+collection overwrite are unsupported. PUT remains limited to 95 MiB CLOUD /
+1 GiB LOCAL and uses temporary staging. Use browser chunked uploads for
+larger files. Public FTP is separate; LOCAL FTP is unchanged.
 
-This is an initial WebDAV class-1 subset: exclusive locks, dead properties,
-recursive collection COPY and collection overwrites are unsupported. Editors that
-require locking may not save. File MOVE overwrite publishes the destination
-first, then trashes the source; a failure can leave both copies. Folder deletion
-uses the existing StoreLimitless trash semantics. PUT uses isolated temporary
-staging and is limited to 95 MiB in CLOUD and 1 GiB in LOCAL; larger files should
-use the existing browser chunked upload. Actual hosting request limits may be
-lower. Basic credential verification is cached for at most 60 seconds.
-The random WebDAV tunnel URL changes on restart; reconnect using the newly
-printed address. Client seek support varies. Do not use
-plaintext LOCAL WebDAV over untrusted networks. Use a permitted hosting environment.
+## Cloudflare gateway migration
+
+- Main frontend: https://storelimitless.vercel.app (Vercel static frontend).
+- Registry and public share links: https://cdn.storelimitless.workers.dev
+  (e.g. /s/{share_id} and /f/{share_id}; redirects to the frontend for viewing).
+- WebDAV: https://webdav.storelimitless.workers.dev (root).
+- Actual API calls, uploads, media and downloads use the random Quick Tunnel.
+- Registry: authenticated POST /api/register stores one validated HTTPS origin
+  in Workers KV; GET /api/current-upstream returns api_url and updated_at.
+  KV is eventually consistent; allow propagation after a restart. No
+  permanent public origin is guaranteed when the backend is offline.
+- Anonymous /public/ GET/HEAD requests redirect to the tunnel. Authenticated
+  API clients must discover the origin before submitting credentials or writes.
+- Workers share their free daily request allowance; DAV uses one Worker request
+  per operation. Quick Tunnels have concurrency and acceptable-use limits.
+
+Deploy the two Workers from this checkout with `./build.sh proxy` after setting
+`CLOUDFLARE_API_TOKEN` to an account-scoped token with Workers Scripts Write
+permission. The script reads the existing STORELIMITLESS_PROXY_TOKEN from the
+environment or local core/utils/env.py and stores it as a Cloudflare secret
+without printing it. The existing Cloudflare namespace is used; override
+CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_KV_NAMESPACE_ID for another account.
+Alternatively configure the cdn Worker secret STORELIMITLESS_PROXY_TOKEN in the
+Cloudflare dashboard to match the backend. Never commit or paste this secret.
+Deploy the frontend using the existing Vercel frontend build after the registry
+is working. Keep the legacy Vercel API deployment until updated clients are
+verified. No Vercel backend deployments are scheduled by build.sh anymore.
 
 ## FTP interface
 
@@ -963,7 +948,7 @@ The clipboard page is account-synchronized through the authenticated `/auth/clip
 - Paste text with Ctrl+V, paste a file when the browser/WebView exposes it in the paste event, or use **Add file** to open the platform file picker. **Write text** opens the editable text composer.
 - File entries must be non-empty and strictly smaller than 10 MB (10,000,000 bytes). The client checks the size before reading the file and the backend independently validates the decoded base64 size and common image/PDF signatures.
 - Image, audio, and PDF entries can be previewed inside the clipboard page. Other file types can be downloaded. Text and supported image types can be copied back through the Clipboard API; generic files are downloaded because browsers do not expose a universal API for writing arbitrary files to the operating-system clipboard.
-- In the stable Colab deployment, clipboard reads and file writes use the discovered current Quick Tunnel directly, avoiding large base64 JSON responses and request bodies through the Vercel API proxy. Text writes continue using the configured API URL. Android uses the same React clipboard UI and embedded FastAPI endpoint; its Add file action opens the Android document picker through WebView's file chooser.
+- In the stable Colab deployment, clipboard reads and file writes use the discovered current Quick Tunnel directly, avoiding large base64 JSON responses and request bodies through the Cloudflare API gateway. Text writes continue using the configured API URL. Android uses the same React clipboard UI and embedded FastAPI endpoint; its Add file action opens the Android document picker through WebView's file chooser.
 
 #### Dashboard hooks
 
@@ -1025,7 +1010,7 @@ PostgreSQL pool. A genuine conflicting database lock still requires investigatio
 ### Android hosted-first connection
 
 At app startup Android discovers the current direct HTTPS Cloudflare tunnel through
-`https://cdn-storelimitless.vercel.app/api/current-upstream` and probes the actual
+`https://cdn.storelimitless.workers.dev/api/current-upstream` and probes the actual
 backend (GET /health, or the OpenAPI routes on older servers). If available, the APK
 serves its own React assets inside WebView without launching embedded Python and
 routes API requests, native downloads/ZIPs and Media3 to the selected tunnel. The
@@ -1257,36 +1242,14 @@ instance.
 
 ---
 
-## Vercel frontend and stable API proxy
+## Vercel frontend and Cloudflare Workers
 
-The current deployment separates the static React frontend from the Python API:
-
-| Component             | URL / location                                          | Role                                                                                              |
-|-----------------------|---------------------------------------------------------|---------------------------------------------------------------------------------------------------|
-| Frontend              | `https://storelimitless.vercel.app`                     | Public landing page, authentication UI, and dashboard                                             |
-| Stable API proxy      | `https://cdn-storelimitless.vercel.app`                | Metadata/control API and uncached tunnel discovery endpoint                                          |
-| Cloud-mode API tunnel | Generated at runtime                                    | Temporary HTTPS upstream; receives browser file-chunk PUT requests directly                          |
-| Tunnel registry       | Upstash Redis, configured in the Next.js Vercel project | Stores the active tunnel URL and last registration timestamp                                      |
-
-When the Python application starts in `HOST="CLOUD"`, it creates a Cloudflare Quick Tunnel for `http://127.0.0.1:8000`, then attempts to register
-the generated HTTPS URL with `POST /api/register` on the stable API proxy. The registration endpoint expects a bearer token matching
-`STORELIMITLESS_PROXY_TOKEN`; it accepts only HTTPS `*.trycloudflare.com` URLs and stores the current upstream in Upstash Redis. Registration
-failures are logged and do not necessarily stop the local services, so a running Colab/server does not by itself prove that the stable proxy is
-registered.
-
-The proxy's `/health` endpoint reports whether an upstream is registered and the last update timestamp. The browser also reads
-`GET /api/current-upstream` before each file transfer; this endpoint is uncached and returns the current Quick Tunnel URL. File chunk bodies are sent
-directly to that URL, bypassing Vercel. Metadata and control requests still use the stable proxy. The health endpoint reports registry state, not whether
-every API route is healthy. If browser API requests return `503`, check the health endpoint, confirm the cloud runtime is still running, inspect the
-registration logs, and verify that the Vercel and Python runtime use the same `STORELIMITLESS_PROXY_TOKEN` and valid Upstash Redis environment
-variables. The Cloudflare tunnel accepts direct browser uploads from the production frontend origin through the existing FastAPI CORS configuration.
-If you change the frontend origin, update the allowlist in `backend/server/routers/public_routes.py` as well as the general FastAPI CORS configuration.
-If a request fails with a browser CORS error, inspect the actual final response and `OPTIONS` preflight; a proxy-generated `503` is not the same as a
-response from FastAPI with its CORS headers.
-
-The Next.js proxy project lives in `backend/storelimitlessbackend/`. Its `.next/`, `node_modules/`, `.turbo/`, and `coverage/` directories are
-generated artifacts and are removed by the successful root build cleanup when present. Keep `package.json`, `package-lock.json`, `app/`, `proxy.ts`,
-and configuration files; these are required to rebuild and deploy the proxy.
+See the Cloudflare gateway migration section above for domains, authenticated registration,
+the shared KV registry, direct tunnel discovery, and Worker deployment. The legacy
+Next.js source under backend/storelimitlessbackend is retained temporarily for rollback;
+it is no longer selected by the build or CLOUD startup. The frontend remains on Vercel.
+Use GET /api/current-upstream to check the registry and GET /public/ready on its returned
+origin to verify actual backend readiness.
 
 ## Configuration
 
@@ -1310,12 +1273,11 @@ and configuration files; these are required to rebuild and deploy the proxy.
   `0.0.0.0:5173`, and FTP on port `2121`. Source-mode startup installs frontend dependencies if Vite is missing, then launches the Vite dev server.
 - **`CLOUD`**: start a Cloudflare Quick Tunnel for the local API on port `8000`. The public frontend is hosted separately at
   `https://storelimitless.vercel.app`; Cloud mode does not start Vite or bundle frontend assets into its executable. The current tunnel URL is
-  registered with the stable Vercel API proxy at `https://cdn-storelimitless.vercel.app`, which stores the active upstream URL in Upstash Redis.
-  The proxy forwards API requests to that registered tunnel.
+  registered with the CDN Worker at `https://cdn.storelimitless.workers.dev`, which stores the active upstream URL in Workers KV.
+  API clients discover and connect directly to the registered tunnel.
 
 The current Cloud-mode code does not create a public FTP tunnel. FTP still listens locally on port `2121`, and Redis is intended to remain private.
-The Vercel proxy depends on its Upstash Redis environment configuration and the `STORELIMITLESS_PROXY_TOKEN` secret being configured consistently
-with the StoreLimitless runtime.
+The CDN Worker requires the `STORELIMITLESS_PROXY_TOKEN` secret to match the StoreLimitless runtime.
 
 ### Runtime paths
 
@@ -1868,7 +1830,7 @@ For licensing terms, see the repository's `LICENSE` file.
 - Uploads/imports appear in the **Upload tray**, which can be minimized or maximized. The full-screen `/upload-tray` route returns to its originating dashboard folder. Upload and torrent items retain per-file progress; ordinary file and ZIP downloads are handed directly to the browser. Sidebar Upload controls open the upload dialog. An app-managed top-edge gesture reloads the page after an intentional upward mouse-wheel gesture or downward touch pull at the top of the scroll chain.
 - The custom raw-stream video player exposes playback speed from 0.25x to 2x, progress/volume/fullscreen controls, keyboard shortcuts, and mobile double-tap seeking by 10 seconds in the left or right screen zones. Media stays in the original byte-range stream rather than being transcoded on the server.
 - Google Drive file imports use a growing unbuffered destination for concurrent download/upload. Google Drive folder imports use bounded parallel file downloads and submit each ready file for upload as it completes, with per-file progress instead of waiting for the whole folder to finish.
-- Public file, stream, and ZIP responses include production-origin CORS headers so browser downloads can follow the stable Vercel proxy to the current
+- Public file, stream, and ZIP responses include production-origin CORS headers so browser downloads can follow the stable Cloudflare gateway to the current
   Cloudflare tunnel. The allowlist is in `backend/server/routers/public_routes.py` and must be kept in sync with the deployed frontend origin.
 - The Redis process started by StoreLimitless writes stdout/stderr to `logs.log`; discord.py's default console logging handler is disabled so client and
   gateway messages can flow through the application's file logger. Expected Cloudflare disconnect noise is filtered from application logs.

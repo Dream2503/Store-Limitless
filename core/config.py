@@ -13,7 +13,7 @@ from typing import Literal, TextIO
 from filelock import FileLock
 
 HOST: Literal["LOCAL", "CLOUD"] = "LOCAL"
-CLOUD_WEBDAV_ORIGIN = "https://cdn-storelimitless.vercel.app"
+CLOUD_WEBDAV_ORIGIN = "https://webdav.storelimitless.workers.dev"
 IS_ANDROID: bool = os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android"
 FROZEN: bool = bool(getattr(sys, "frozen", False))
 

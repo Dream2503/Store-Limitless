@@ -6,7 +6,7 @@
 #   ./build.sh frontend  Vercel frontend + Android only; preserve desktop assets
 #   ./build.sh backend   All desktop variants + Android; leave Vercel unchanged
 #   ./build.sh android    Android APK only; preserve all other release assets
-#   ./build.sh proxy      Deploy only the stable Vercel API proxy
+#   ./build.sh proxy      Deploy only the Cloudflare CDN and WebDAV Workers
 #
 # All builders are kept under scripts/internal. Release publishing is performed
 # here so the selected mode controls exactly which GitHub assets are replaced.
@@ -56,7 +56,7 @@ Usage:
       build Android, and publish all five release assets.
 
   ./build.sh proxy
-      Deploy only the Vercel API proxy. No desktop/Android builds, frontend
+      Deploy only the Cloudflare CDN and WebDAV Workers. No desktop/Android builds, frontend
       deployment or GitHub release publishing.
 
   ./build.sh android
@@ -98,8 +98,8 @@ case "$MODE" in
         ;;
     proxy)
         # Dispatch before desktop/Android prerequisites or GitHub release checks.
-        log "Deploying only the Vercel API proxy"
-        bash "$ROOT/scripts/internal/build-vercel.sh" backend "$ROOT"
+        log "Deploying Cloudflare CDN and WebDAV Workers"
+        bash "$ROOT/scripts/internal/build-cloudflare.sh"
         exit 0
         ;;
     android)

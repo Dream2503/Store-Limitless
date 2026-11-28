@@ -68,6 +68,10 @@ for npmrc in "$HOME/.npmrc" "$REPO_ROOT/.npmrc" "$FRONTEND_DIR/.npmrc" "$BACKEND
     fi
 done
 
+if [[ "$DEPLOY_MODE" != "frontend" ]]; then
+    fail "The Vercel API proxy is retired; run ./build.sh proxy for Cloudflare Workers."
+fi
+
 FRONTEND_VERCEL_DIR="$FRONTEND_DIR/.vercel"
 BACKEND_VERCEL_DIR="$BACKEND_DIR/.vercel"
 FRONTEND_PROJECT_JSON="$FRONTEND_VERCEL_DIR/project.json"
@@ -75,7 +79,7 @@ BACKEND_PROJECT_JSON="$BACKEND_VERCEL_DIR/project.json"
 FRONTEND_ENV_FILE="$REPO_ROOT/build/vercel-env/frontend.env"
 BACKEND_ENV_FILE="$REPO_ROOT/build/vercel-env/backend.env"
 FRONTEND_DOMAIN="${VERCEL_FRONTEND_DOMAIN:-storelimitless.vercel.app}"
-BACKEND_DOMAIN="${VERCEL_BACKEND_DOMAIN:-cdn-storelimitless.vercel.app}"
+BACKEND_DOMAIN="cdn.storelimitless.workers.dev"
 BACKEND_API_URL="https://${BACKEND_DOMAIN}"
 FRONTEND_PROJECT="${VERCEL_FRONTEND_PROJECT:-store-limitless-frontend}"
 BACKEND_PROJECT="${VERCEL_BACKEND_PROJECT:-store-limitless}"

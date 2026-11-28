@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
+import {publicShareUrl} from "../api.js";
 import MoveModal from "./dashboard/components/MoveModal.jsx";
 import UploadPage from "./dashboard/components/UploadModal.jsx";
 import {getFilesFromDrop} from "./dashboard/uploadFiles.js";
@@ -462,7 +463,7 @@ export default function DashboardPage({active = true} = {}) {
                         : null;
             if (!sharePath) throw new Error("The server did not return a public link.");
 
-            const url = new URL(sharePath, window.location.origin).toString();
+            const url = publicShareUrl(sharePath);
             setShareDialog({type: item.type, name: item.name, url, loading: false, error: ""});
         } catch (error) {
             setShareDialog({

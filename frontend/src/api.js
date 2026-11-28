@@ -1,9 +1,9 @@
 /**
  * Resolve the StoreLimitless API URL for packaged, deployed, and standalone Vite builds.
  *
- * Cloud deployments initially use the stable Vercel origin only to discover the
+ * Cloud deployments initially use the stable Cloudflare origin only to discover the
  * current Cloudflare Quick Tunnel. All normal API traffic then goes directly to
- * that tunnel. Vercel is reserved for tunnel discovery/registration; normal API
+ * that tunnel. The Worker is reserved for tunnel discovery/registration; normal API
  * requests are not sent through its proxy when the backend tunnel is offline.
  *
  * LOCAL runs serve the frontend on port 5173 and the API on port 8000. Derive
@@ -16,12 +16,18 @@ const localApiUrl = window.location.port === "5173"
     : "";
 
 const configuredApiUrl = runtimeApiUrl || localApiUrl || import.meta.env.VITE_API_URL;
-export const STABLE_API_PROXY_ORIGIN = "https://cdn-storelimitless.vercel.app";
+export const STABLE_API_PROXY_ORIGIN = "https://cdn.storelimitless.workers.dev";
 const FALLBACK_API_URL = String(
-    configuredApiUrl || STABLE_API_PROXY_ORIGIN
+    configuredApiUrl === "https://cdn-storelimitless.vercel.app" ? STABLE_API_PROXY_ORIGIN : configuredApiUrl || STABLE_API_PROXY_ORIGIN
 ).replace(/\/+$/, "");
 
 export let API_URL = FALLBACK_API_URL;
+
+// Cloud shares are permanent; LOCAL and custom origins retain local links.
+export function publicShareUrl(path) {
+    const cloud = usesDynamicTunnel || /^https:\/\/[^.]+\.trycloudflare\.com$/i.test(API_URL);
+    return new URL(path, cloud ? STABLE_API_PROXY_ORIGIN : window.location.origin).toString();
+}
 
 const TUNNEL_DISCOVERY_TIMEOUT_MS = 5000;
 export const TUNNEL_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
@@ -78,7 +84,7 @@ function validateTunnelUrl(value) {
  *
  * This is a control-plane request, not a data/API proxy: after discovery, API_URL
  * is changed to the Quick Tunnel origin so authentication, metadata, upload
- * status, chunk transfers, public streams, and other API calls bypass Vercel.
+ * status, chunk transfers, public streams, and other API calls bypass the Worker.
  *
  * A failed refresh preserves the last working origin. On a first-load failure,
  * API_URL retains the stable origin only as a discovery seed; the request layer
@@ -209,7 +215,7 @@ export function installApiFetchRecovery() {
         let requestOrigin = requestUrl.origin;
 
         // The tunnel registry is the only client-side request that should reach
-        // the stable Vercel API origin. Everything else targeting that origin,
+        // the stable Cloudflare API origin. Everything else targeting that origin,
         // or any old Quick Tunnel hostname, is sent directly to the latest tunnel.
         const isTunnelRegistryRequest = requestOrigin === STABLE_API_PROXY_ORIGIN
             && requestUrl.pathname === "/api/current-upstream";

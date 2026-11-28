@@ -17,6 +17,7 @@ class WebDAVHelpers(TestCase):
     def test_path_is_scoped(self):
         self.assertEqual(dav.normalize("Movies/A & B.mkv"), Path("/home/Movies/A & B.mkv"))
         self.assertEqual(dav.href(Path("/home/Movies/A & B.mkv")), "/webdav/Movies/A%20%26%20B.mkv")
+        self.assertEqual(dav.href(Path("/home/Movies/A & B.mkv"), prefix="/"), "/Movies/A%20%26%20B.mkv")
         for value in ("../other", "a/../b", "a\\b", ".clipboard.json"):
             with self.assertRaises(HTTPException):
                 dav.normalize(value)
@@ -119,7 +120,7 @@ class WebDAVHTTPTests(IsolatedAsyncioTestCase):
             self.assertEqual(list((Path(folder) / "webdav").iterdir()), [])
 
     async def test_stable_cdn_options_and_destination(self):
-        stable = "https://cdn-storelimitless.vercel.app"
+        stable = "https://webdav.storelimitless.workers.dev"
         tunnel = "https://current-example.trycloudflare.com"
         async with AsyncClient(transport=ASGITransport(app=self.app), base_url=tunnel) as client:
             with patch.dict(environ, {"STORELIMITLESS_API_URL": tunnel}):
@@ -133,14 +134,14 @@ class WebDAVHTTPTests(IsolatedAsyncioTestCase):
                 request.headers["destination"] = tunnel + "/webdav/movie.mkv"
                 self.assertEqual(dav.destination(request), Path("/home/movie.mkv"))
                 for invalid in ("https://other.example/webdav/movie.mkv",
-                                "http://cdn-storelimitless.vercel.app/webdav/movie.mkv",
+                                "http://webdav.storelimitless.workers.dev/webdav/movie.mkv",
                                 stable + "/auth/movie.mkv"):
                     request.headers["destination"] = invalid
                     with self.assertRaises(HTTPException):
                         dav.destination(request)
 
     async def test_stable_origin_writes_allowed_but_other_origins_rejected(self):
-        stable = "https://cdn-storelimitless.vercel.app"
+        stable = "https://webdav.storelimitless.workers.dev"
         tunnel = "https://current-example.trycloudflare.com"
         async with AsyncClient(transport=ASGITransport(app=self.app), base_url=tunnel) as client:
             with patch.dict(environ, {"STORELIMITLESS_API_URL": tunnel}), \

@@ -7,6 +7,7 @@ from urllib.error import URLError
 from core.webdav_endpoint import dav_address, probe_webdav, select_cloud_webdav
 
 TUNNEL = "https://current-example.trycloudflare.com"
+STABLE = "https://webdav.storelimitless.workers.dev"
 
 
 def headers(**values):
@@ -29,22 +30,22 @@ class WebDAVEndpointTests(TestCase):
     def test_direct_handshake(self, request):
         request.side_effect = [dav_options(), auth_challenge()]
         origin, _, ready = select_cloud_webdav(TUNNEL + "/")
-        self.assertEqual(origin, TUNNEL)
+        self.assertEqual(origin, STABLE)
         self.assertTrue(ready)
-        self.assertEqual(request.call_args_list[0].args, (TUNNEL + "/webdav/", "OPTIONS"))
-        self.assertEqual(request.call_args_list[1].args, (TUNNEL + "/webdav/", "PROPFIND"))
+        self.assertEqual(request.call_args_list[0].args, (STABLE + "/", "OPTIONS"))
+        self.assertEqual(request.call_args_list[1].args, (STABLE + "/", "PROPFIND"))
         self.assertEqual(request.call_count, 2)
 
     @patch("core.webdav_endpoint._request")
-    def test_failed_probe_never_switches_to_cdn(self, request):
+    def test_failed_probe_reports_stable_endpoint_unverified(self, request):
         for code in (308, 204, 403):
             request.reset_mock()
             request.return_value = (code, headers())
             origin, reason, ready = select_cloud_webdav(TUNNEL)
-            self.assertEqual(origin, TUNNEL)
+            self.assertEqual(origin, STABLE)
             self.assertFalse(ready)
             self.assertIn(f"OPTIONS HTTP {code}", reason)
-            request.assert_called_once_with(TUNNEL + "/webdav/", "OPTIONS")
+            request.assert_called_once_with(STABLE + "/", "OPTIONS")
 
     @patch("core.webdav_endpoint._request")
     def test_wrong_upstream(self, request):
@@ -67,7 +68,7 @@ class WebDAVEndpointTests(TestCase):
     def test_network_failure_direct_endpoint(self, request):
         request.side_effect = URLError("offline")
         origin, _, ready = select_cloud_webdav(TUNNEL)
-        self.assertEqual(origin, TUNNEL)
+        self.assertEqual(origin, STABLE)
         self.assertFalse(ready)
 
 

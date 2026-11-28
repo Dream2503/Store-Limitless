@@ -17,7 +17,7 @@ internal object BackendSelection {
     const val LOCAL_API = "http://127.0.0.1:8000"
     private const val LOCAL_FRONTEND = "http://127.0.0.1:5173"
     private const val HOSTED_FRONTEND = "https://storelimitless.vercel.app"
-    private const val REGISTRY = "https://cdn-storelimitless.vercel.app/api/current-upstream"
+    private const val REGISTRY = "https://cdn.storelimitless.workers.dev/api/current-upstream"
     private const val PREFS = "storelimitless_backend"
     private const val REMOTE = "remote"
     @Volatile var apiBase: String = LOCAL_API

@@ -32,7 +32,7 @@ from core.webdav_endpoint import select_cloud_webdav
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.binaries import start_cloudflare_tunnel, start_redis_server
 from core.utils.discord_ import Discord
-from core.utils_ import get_local_ip, stop_process, ensure_frontend_dependencies, register_vercel_backend_tunnel
+from core.utils_ import get_local_ip, stop_process, ensure_frontend_dependencies, register_cloudflare_backend_tunnel
 
 
 def _release_port(port: int) -> None:
@@ -270,7 +270,7 @@ async def main() -> None:
                 CORSMiddleware,
                 # The hosted frontend sends authenticated file chunks directly to this
                 # Quick Tunnel, so its production origin must be allowed here. The stable
-                # Vercel proxy also redirects public byte-range streams to this tunnel;
+                # CDN Worker also redirects public byte-range streams to this tunnel;
                 # browsers can send Origin: null on those preflights, so keep null allowed too.
                 # Protected endpoints still enforce their bearer/share-token authorization.
                 allow_origins=[website_url, "null"],
@@ -320,7 +320,7 @@ async def main() -> None:
         server_task = create_task(server.serve(), name="storelimitless-api")
 
         if HOST == "CLOUD":
-            await to_thread(register_vercel_backend_tunnel, api_url)
+            await to_thread(register_cloudflare_backend_tunnel, api_url)
 
         if HOST == "LOCAL":
             if frozen:
@@ -413,16 +413,17 @@ async def main() -> None:
                 print("Local API : follows the browser hostname on port 8000")
 
             if HOST == "CLOUD":
-                print("API discovery: https://cdn-storelimitless.vercel.app/api/current-upstream (FastAPI and WebDAV tunnel discovery)")
+                print("API discovery: https://cdn.storelimitless.workers.dev/api/current-upstream (FastAPI and WebDAV tunnel discovery)")
 
             print(f"Website   : {website_url}")
             if HOST == "CLOUD":
                 dav_origin = dav_origin.rstrip("/")
                 dav_label = "" if dav_verified else " (unverified)"
-                print(f"WebDAV    : {dav_origin}/webdav/{dav_label}")
-                print(f"GNOME DAV : {dav_origin.replace('https://', 'davs://', 1)}/webdav/{dav_label}")
+                print(f"WebDAV    : {dav_origin}{dav_label}")
+                print(f"GNOME DAV : {dav_origin.replace('https://', 'davs://', 1)}{dav_label}")
                 if not dav_verified:
                     print(f"DAV status: {dav_status}")
+                print(f"DAV direct: {api_url.rstrip('/')}/webdav/ (fallback)")
                 if public_ftp is not None:
                     print(f"FTP public: {public_ftp.url} (explicit TLS; configured, not externally verified)")
                     print(f"FTP ports : TCP {public_ftp.port}, {public_ftp.passive_start}-{public_ftp.passive_end} (passive)")

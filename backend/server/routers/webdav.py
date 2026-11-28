@@ -142,9 +142,9 @@ def normalize(path: str) -> Path:
     return target
 
 
-def href(path: Path, collection: bool = False):
+def href(path: Path, collection: bool = False, prefix: str = "/webdav/"):
     relative = path.relative_to(Path("/home")).as_posix()
-    value = "/webdav/" + ("" if relative == "." else quote(relative, safe="/"))
+    value = prefix + ("" if relative == "." else quote(relative, safe="/"))
     return value if not collection or value.endswith("/") else value + "/"
 
 
@@ -239,10 +239,10 @@ def requested_properties(body):
         raise HTTPException(400, "Invalid WebDAV XML") from error
 
 
-def append_properties(root, path, item, names, names_only):
+def append_properties(root, path, item, names, names_only, prefix="/webdav/"):
     is_dir = isinstance(item, Directory)
     entry = ET.SubElement(root, DAV + "response")
-    ET.SubElement(entry, DAV + "href").text = href(path, is_dir)
+    ET.SubElement(entry, DAV + "href").text = href(path, is_dir, prefix)
     props = {
         DAV + "displayname": path.name if path != Path("/home") else "StoreLimitless",
         DAV + "resourcetype": None,
@@ -277,12 +277,15 @@ async def propfind(request, user, path, item):
                         media_type="application/xml")
     names, names_only = requested_properties(await limited_body(request, MAX_XML))
     root = ET.Element(DAV + "multistatus")
-    append_properties(root, path, item, names, names_only)
+    # The dedicated Worker mounts the collection at its root. This changes
+    # response hrefs only; authentication and path validation are unchanged.
+    prefix = "/" if cloud_mode() and request.headers.get("X-StoreLimitless-DAV-Root") == "1" else "/webdav/"
+    append_properties(root, path, item, names, names_only, prefix)
     if depth == "1" and isinstance(item, Directory):
         for child in await Directory.get_all(user.username, directory=item.path):
-            append_properties(root, child.path, child, names, names_only)
+            append_properties(root, child.path, child, names, names_only, prefix)
         for child in await File.get_all(user.username, directory_id=item.id):
-            append_properties(root, item.path / child.name, child, names, names_only)
+            append_properties(root, item.path / child.name, child, names, names_only, prefix)
     return response(207, content=ET.tostring(root, encoding="utf-8", xml_declaration=True),
                     media_type="application/xml")
 

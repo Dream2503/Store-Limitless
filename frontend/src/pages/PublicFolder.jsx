@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {Link, useNavigate, useParams, useSearchParams} from "react-router-dom";
-import {API_URL} from "../api.js";
+import {API_URL, publicShareUrl} from "../api.js";
 import {ThemeToggle} from "../ThemeContext.jsx";
 import {formatDate, formatFileSize, getFileIcon} from "./dashboard/utils.js";
 
@@ -346,7 +346,7 @@ export default function PublicFolder() {
         const path = item.type === "folder"
             ? "/f/" + encodeURIComponent(item.share_id)
             : "/s/" + encodeURIComponent(item.share_id);
-        const value = new URL(path, window.location.origin).toString();
+        const value = publicShareUrl(path);
         let copied = false;
         try {
             if (navigator.clipboard?.writeText) {

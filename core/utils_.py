@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from asyncio import Lock, to_thread
 from collections import OrderedDict
+from os import getenv
 from pathlib import Path
 from shutil import rmtree, which
 from socket import AF_INET, SOCK_DGRAM, socket
@@ -216,8 +217,8 @@ def ensure_frontend_dependencies(frontend_dir: Path) -> None:
     print("Frontend dependencies are ready.")
 
 
-def register_vercel_backend_tunnel(api_url: str) -> None:
-    """Register the current Cloudflare API tunnel with the stable Vercel proxy.
+def register_cloudflare_backend_tunnel(api_url: str) -> None:
+    """Register the current Cloudflare API tunnel with the stable Cloudflare registry.
 
     Registration failures are logged instead of aborting startup, allowing the local API, FTP server, and storage clients to remain available when the
     proxy or its registry is offline.
@@ -227,10 +228,10 @@ def register_vercel_backend_tunnel(api_url: str) -> None:
 
     payload: bytes = json.dumps({"url": api_url.rstrip("/")}).encode("utf-8")
     request: URLRequest = URLRequest(
-        "https://cdn-storelimitless.vercel.app/api/register",
+        "https://cdn.storelimitless.workers.dev/api/register",
         data=payload,
         headers={
-            "Authorization": f"Bearer {STORELIMITLESS_PROXY_TOKEN}",
+            "Authorization": f"Bearer {getenv('STORELIMITLESS_PROXY_TOKEN') or STORELIMITLESS_PROXY_TOKEN}",
             "Content-Type": "application/json",
             "Accept": "application/json",
         },
@@ -248,9 +249,9 @@ def register_vercel_backend_tunnel(api_url: str) -> None:
         write_log(
             "INFO",
             BackEnd,
-            "REGISTER VERCEL BACKEND TUNNEL",
+            "REGISTER CLOUDFLARE BACKEND TUNNEL",
             "",
-            "Vercel backend proxy registered the current Cloudflare API tunnel. Stable API URL: https://cdn-storelimitless.vercel.app",
+            "Cloudflare backend proxy registered the current Cloudflare API tunnel. Stable API URL: https://cdn.storelimitless.workers.dev",
         )
 
     except HTTPError as exc:
@@ -260,16 +261,16 @@ def register_vercel_backend_tunnel(api_url: str) -> None:
         except Exception:
             detail = ""
 
-        write_log("WARNING", BackEnd, "REGISTER VERCEL BACKEND TUNNEL", "", f"Vercel backend tunnel registration failed (HTTP {exc.code}). {detail}")
+        write_log("WARNING", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "", f"Cloudflare backend tunnel registration failed (HTTP {exc.code}). {detail}")
 
     except (URLError, TimeoutError, OSError, ValueError, RuntimeError) as exc:
-        write_log("WARNING", BackEnd, "REGISTER VERCEL BACKEND TUNNEL", "", f"Could not register the Vercel backend tunnel: {exc}")
+        write_log("WARNING", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "", f"Could not register the Cloudflare backend tunnel: {exc}")
 
     except Exception as exc:
         write_log(
             "ERROR",
             BackEnd,
-            "REGISTER VERCEL BACKEND TUNNEL",
+            "REGISTER CLOUDFLARE BACKEND TUNNEL",
             "",
-            f"Unexpected error while registering the Vercel backend tunnel: {type(exc).__name__}: {exc}",
+            f"Unexpected error while registering the Cloudflare backend tunnel: {type(exc).__name__}: {exc}",
         )

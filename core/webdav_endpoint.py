@@ -37,7 +37,7 @@ def probe_webdav(origin: str, expected_upstream: str) -> tuple[bool, str]:
     Reject a redirect and a healthy but different registered backend. No
     credentials or response bodies are logged or transmitted.
     """
-    endpoint = origin.rstrip("/") + "/webdav/"
+    endpoint = origin.rstrip("/") + ("/" if origin.rstrip("/") == CLOUD_WEBDAV_ORIGIN else "/webdav/")
     try:
         status, headers = _request(endpoint, "OPTIONS")
         if status != 200:
@@ -54,25 +54,22 @@ def probe_webdav(origin: str, expected_upstream: str) -> tuple[bool, str]:
     return True, "OPTIONS and PROPFIND authentication challenge verified"
 
 
+CLOUD_WEBDAV_ORIGIN = "https://webdav.storelimitless.workers.dev"
+
+
 def select_cloud_webdav(tunnel: str) -> tuple[str, str, bool]:
-    """Use the current Quick Tunnel directly, even if its probe fails.
-
-    Vercel can challenge authenticated DAV requests even when anonymous
-    discovery succeeds. Never choose the CDN as a WebDAV mount endpoint.
-    """
-    tunnel = tunnel.rstrip("/")
-    ready, reason = probe_webdav(tunnel, tunnel)
-    return tunnel, reason, ready
+    """Advertise the stable DAV endpoint, checking the current upstream."""
+    ready, reason = probe_webdav(CLOUD_WEBDAV_ORIGIN, tunnel.rstrip("/"))
+    return CLOUD_WEBDAV_ORIGIN, reason, ready
 
 
-DISCOVERY_URL = "https://cdn-storelimitless.vercel.app/api/current-upstream"
+DISCOVERY_URL = "https://cdn.storelimitless.workers.dev/api/current-upstream"
 
 
 def dav_address(payload: dict) -> str:
     """Derive a safe GNOME DAV URI from the current API origin.
 
-    The old discovery response is also supported, so the client does not
-    require a Vercel redeployment to resolve the current tunnel.
+    This is the direct fallback when the stable Worker is unavailable.
     """
     if not isinstance(payload, dict) or not isinstance(payload.get("api_url"), str):
         raise ValueError("Missing API tunnel in discovery response")

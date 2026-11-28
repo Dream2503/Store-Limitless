@@ -209,6 +209,8 @@ function TransferDetails({transfer, total, status, compact = false, inline = fal
     return <div className={`flex min-w-0 items-center font-mono tabular-nums text-[#789083] ${layoutClass}`}>
         <span>{transferLabel} {formatFileSize(Math.min(num(transfer), num(total)))} / {formatFileSize(total)}</span>
         {finalizing && <span className="text-[#9ab5a5]">· Finalizing</span>}
+        {!done && status === "uploading" && formatFileSize(num(transfer)) === formatFileSize(num(total)) &&
+            <span className="text-[#9ab5a5]">· {formatFileSize(num(total) - num(transfer))} remaining</span>
         {!done && <>
             <span className="text-[#3b5144]">·</span>
             <span className="text-[#9ab5a5]">{formatRate(speed)}</span>
@@ -390,7 +392,7 @@ function TorrentLinkPanel({torrent, items, parentStatus, index}) {
         {selectedCount > 0 && <div className="space-y-2 border-b border-[#293b30] px-3 py-2.5">
             <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2 text-[10px] text-[#9ab5a5]">
-                    <span>Downloaded</span><span className="font-mono tabular-nums">{formatFileSize(downloadedBytes)} / {formatFileSize(totalBytes)} · {downloadPercent.toFixed(0)}%</span>
+                    <span>Downloaded</span><span className="font-mono tabular-nums">{formatFileSize(downloadedBytes)} / {formatFileSize(totalBytes)} · {displayPercent(downloadPercent)}%</span>
                 </div>
                 <ProgressBar percent={downloadPercent} fillClassName={DOWNLOAD_FILL}/>
                 {totalBytes > 0 && <TransferDetails transfer={downloadedBytes} total={totalBytes}
@@ -581,7 +583,10 @@ async function runTorrentImport(job, selection, onStarted) {
 
         updateOwn((item) => {
             const size = Number(item.size) || Number(item.total) || 0;
-            return {...item, status: "completed", message: "Completed", transfer: size, total: size};
+            return {...item, status: "completed", message: "Completed", transfer: size, total: size,
+                upload_transfer: size, upload_total: size, download_transfer: size,
+                download_total: size, download_complete: true, download_speed: 0,
+                upload_speed: 0, download_eta: null, upload_eta: null};
         });
         const completedPatch = await patch({
             items,
@@ -943,12 +948,12 @@ function describeJob(job) {
         : fallbackDownloadPercent;
 
     const storageTotal = reportedStorageTotal || (browserFileUpload ? num(singleItem.size) || num(singleItem.total) : total);
-    const storagePercent = job.uploadTransfer != null || reportedStorageTransfer > 0 || fallbackStoragePercent == null
+    const storagePercent = isComplete ? 100 : job.uploadTransfer != null || reportedStorageTransfer > 0 || fallbackStoragePercent == null
         ? storageTotal > 0
             ? confirmedUploadPercent(reportedStorageTransfer, storageTotal, isComplete)
             : 0
         : Math.min(isComplete ? 100 : 99.9, fallbackStoragePercent);
-    const storageTransfer = job.uploadTransfer != null || reportedStorageTransfer > 0 || fallbackStoragePercent == null
+    const storageTransfer = isComplete ? storageTotal : job.uploadTransfer != null || reportedStorageTransfer > 0 || fallbackStoragePercent == null
         ? reportedStorageTransfer
         : storageTotal * storagePercent / 100;
 

@@ -325,3 +325,5 @@ Required maintenance procedure:
 - Backdrop closes on a fresh pointer release rather than relying solely on a synthetic click, while swipes retain their click suppression. Control height uses natural scrollHeight to avoid clipping wrapped controls.
 
 - **2026-11-28:** Storage upload counters now advance only on a validated successful chunk response collected by the owning transfer loop. HTTP body reads/retries do not increment counters. Preserve exact acknowledged bytes and show finalizing until the file record is saved; frontend bars remain below 100% for unfinished uploads. Redis batch merges carry explicit download completion and phase totals/ETAs. Regression tests added; live Discord verification pending.
+
+- Added async regressions for retry/out-of-order chunk acknowledgements, short final part and incomplete storage responses; preserve acknowledged bytes when another task fails. The UI also retains explicit zero storage counters and avoids rounding 99.x% to 100%.

@@ -248,14 +248,21 @@ async def upload_growing_file(
         done, pending = await wait(upload_tasks, timeout=0)
         upload_tasks = set(pending)
 
+        failure: BaseException | None = None
         for task in done:
-            index, size, message_id, cdn_url = task.result()
-            if index in results:
-                raise RuntimeError(f"Duplicate acknowledged upload part {index}")
-            results[index] = (message_id, cdn_url)
-            # Only the owner event loop counts each successful response once.
-            # Discord.py may rewind and re-read the same HTTP body on retries.
-            progress.transfer += size
+            try:
+                index, size, message_id, cdn_url = task.result()
+                if index in results:
+                    raise RuntimeError(f"Duplicate acknowledged upload part {index}")
+                results[index] = (message_id, cdn_url)
+                # Only the owner event loop counts each successful response once.
+                # Discord.py may rewind and re-read the same HTTP body on retries.
+                progress.transfer += size
+            except BaseException as error:
+                if failure is None:
+                    failure = error
+        if failure is not None:
+            raise failure
 
     async def honor_pause() -> None:
         """Stop scheduling new Discord chunks while paused, draining only in-flight uploads."""

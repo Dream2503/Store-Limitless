@@ -727,11 +727,44 @@ The FTP service exposes the same StoreLimitless data through `pyftpdlib`; it doe
 - FTP uploads are staged locally and passed into `core.transfer.file_upload()` after successful receive. The FTP success reply waits for Discord acknowledgements and metadata save. Existing filenames, append/resumed uploads and STOU are rejected; download resume is supported.
 - FTP reads use a 4 MiB range buffer and the same ordered storage stream as the web interface, without minting public tokens. Independent client workers avoid blocking other FTP sessions. FTP uploads share the existing ingestion FIFO.
 
-The default listener is `0.0.0.0:2121`. The current server setup does not configure a dedicated passive FTP port range. Remote FTP access through NAT,
+The LOCAL listener is `0.0.0.0:2121`. In CLOUD mode, native public FTP requires the explicit FTPS configuration below. Remote FTP access through NAT,
 a firewall, or a TCP tunnel may therefore require extra passive-port configuration and network rules even if the client can connect and authenticate
 to the command port.
 
-**Security:** the server currently uses plain FTP unless TLS is configured elsewhere. Plain FTP does not encrypt usernames, passwords, or file
+### Public FTPS in CLOUD mode
+
+Cloudflare Quick Tunnels and the Vercel HTTPS frontend do not provide native FTP ingress.
+CLOUD starts a loopback-only plain FTP listener unless a public FTPS endpoint is configured.
+For native VLC or FileZilla access from outside your network, use a public IPv4 address or
+DNS hostname with direct TCP ingress (or transparent forwarding that preserves source addresses).
+The host must have a valid certificate for that name and a private key.
+
+```bash
+export STORELIMITLESS_FTP_PUBLIC_HOST=ftp.example.com
+export STORELIMITLESS_FTP_TLS_CERT=/path/to/fullchain.pem
+export STORELIMITLESS_FTP_TLS_KEY=/path/to/privkey.pem
+# Optional defaults:
+export STORELIMITLESS_FTP_PORT=2121
+export STORELIMITLESS_FTP_PASSIVE_START=50000
+export STORELIMITLESS_FTP_PASSIVE_END=50031
+export STORELIMITLESS_FTP_BIND_HOST=0.0.0.0
+```
+
+Install the updated Python requirements (including pyOpenSSL), then start the CLOUD launcher.
+Allow inbound TCP 2121 and 50000-50031 (or the configured ports) in the hosting firewall;
+if behind NAT, forward those same ports to the application. Do not forward Redis or the
+local plaintext FTP service. The launcher prints the configured `ftpes://` URL, but does
+not certify internet reachability. Use explicit FTP over TLS and passive mode in FileZilla;
+VLC uses `ftpes://hostname:2121/path/to/video.mkv`. Authenticate with a StoreLimitless account.
+Public mode rejects plaintext login, unencrypted data and active FTP. Do not use a generic
+TCP relay that replaces all source addresses with the same IP, since passive FTP uses
+source-address checks to associate data connections with a control session.
+
+On Colab or another host without inbound TCP ingress, a public VM and a suitable transparent
+TCP forwarding network are prerequisites. No relay is automatically provisioned, and an HTTP
+Quick Tunnel URL is never printed as a working FTP endpoint.
+
+**Security:** LOCAL mode uses plain FTP; public CLOUD mode requires explicit TLS. Plain FTP does not encrypt usernames, passwords, or file
 contents. Do not expose it on an untrusted network without adding a secure transport and correct firewall/tunnel configuration.
 
 ---

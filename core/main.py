@@ -23,6 +23,7 @@ from uvicorn import Config, Server
 from backend.database.connection import POOL
 from backend.database.redis_server import Redis
 from backend.ftp.server import StoreLimitlessFTPServer
+from backend.ftp.public_config import PublicFTPConfig
 from backend.server.app import app
 from backend.server.frontend import frontend_app
 from core.config import HOST, TRANSFER_PATH
@@ -217,6 +218,8 @@ async def main() -> None:
     cloudflare_processes: list[Popen[str]] = []
     ftp_server: StoreLimitlessFTPServer | None = None
     ftp_started: bool = False
+    public_ftp: PublicFTPConfig | None = None
+    ftp_setup_error: str | None = None
     discord_thread: Thread | None = None
     discord_started: bool = False
     restart_requested: bool = False
@@ -230,7 +233,26 @@ async def main() -> None:
         # Keep it alive for all streamed downloads and close it after the API stops.
         await Discord.initialize_download_session()
         discord_thread = Thread(target=Discord.main, daemon=True, name="storelimitless-discord")
-        ftp_server = StoreLimitlessFTPServer(get_running_loop())
+        if HOST == "CLOUD":
+            # HTTP Quick Tunnels cannot carry public FTP control and passive
+            # data connections. A public FTPS endpoint requires actual TCP ingress.
+            try:
+                public_ftp = await to_thread(PublicFTPConfig.from_environment, environ)
+                if public_ftp is not None:
+                    ftp_server = StoreLimitlessFTPServer(
+                        get_running_loop(), host=public_ftp.bind_host,
+                        port=public_ftp.port, public_config=public_ftp,
+                    )
+            except Exception as error:
+                public_ftp = None
+                ftp_setup_error = sanitize_sensitive_urls(str(error))
+                write_log("WARNING", Database, "FTP PUBLIC", "server",
+                          f"Public FTPS disabled: {type(error).__name__}: {ftp_setup_error}")
+            if ftp_server is None:
+                # Never inadvertently publish unencrypted credentials on a cloud VM.
+                ftp_server = StoreLimitlessFTPServer(get_running_loop(), host="127.0.0.1")
+        else:
+            ftp_server = StoreLimitlessFTPServer(get_running_loop())
         configured_local_ip = environ.get("STORELIMITLESS_LOCAL_IP", "").strip()
         try:
             ip: str = str(IPv4Address(configured_local_ip)) if configured_local_ip else get_local_ip()
@@ -389,7 +411,18 @@ async def main() -> None:
                 print("API discovery: https://cdn-storelimitless.vercel.app/api/current-upstream (browser API traffic uses the direct tunnel)")
 
             print(f"Website   : {website_url}")
-            print(f"FTP       : ftp://{ip}:2121")
+            if HOST == "CLOUD":
+                if public_ftp is not None:
+                    print(f"FTP public: {public_ftp.url} (explicit TLS; configured, not externally verified)")
+                    print(f"FTP ports : TCP {public_ftp.port}, {public_ftp.passive_start}-{public_ftp.passive_end} (passive)")
+                else:
+                    print("FTP local : ftp://127.0.0.1:2121 (server only)")
+                    print("FTP public: not configured; Cloudflare Quick Tunnel supports HTTP, not native FTP.")
+                    print("            Configure STORELIMITLESS_FTP_PUBLIC_HOST, TLS certificate/key, and TCP ingress.")
+                    if ftp_setup_error:
+                        print(f"FTP setup : {ftp_setup_error}")
+            else:
+                print(f"FTP       : ftp://{ip}:2121")
             print("Redis     : redis://127.0.0.1:6379")
             print("=" * 50 + "\n")
             server_mode: bool = False

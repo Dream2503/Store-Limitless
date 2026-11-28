@@ -13,6 +13,7 @@ psycopg-pool
 psycopg[binary]
 pydantic
 pyftpdlib
+pyOpenSSL
 python-jose
 redis>=8.1
 requests

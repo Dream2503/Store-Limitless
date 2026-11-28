@@ -6,16 +6,23 @@ from pyftpdlib.servers import ThreadedFTPServer
 
 from .auth import StoreLimitlessAuthorizer
 from .handler import StoreLimitlessHandler
+from .public_config import PublicFTPConfig
 
 
 class StoreLimitlessFTPServer(Thread):
     """Keep blocking FTP filesystem operations off other FTP clients' loops."""
 
-    def __init__(self, loop: AbstractEventLoop, host: str = "0.0.0.0", port: int = 2121) -> None:
+    def __init__(self, loop: AbstractEventLoop, host: str = "0.0.0.0", port: int = 2121,
+                 *, public_config: PublicFTPConfig | None = None) -> None:
         super().__init__(daemon=True, name="storelimitless-ftp")
         self.stopping = Event()
 
-        class Handler(StoreLimitlessHandler):
+        handler_base = StoreLimitlessHandler
+        if public_config is not None:
+            from .public_tls import public_handler
+            handler_base = public_handler(public_config)
+
+        class Handler(handler_base):
             pass
 
         Handler.authorizer = StoreLimitlessAuthorizer()

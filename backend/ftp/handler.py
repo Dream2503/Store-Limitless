@@ -4,6 +4,7 @@ import logging
 from threading import Event
 
 from pyftpdlib.handlers import DTPHandler, FTPHandler
+from pyftpdlib.exceptions import _RetryError
 
 from backend.database.models import User
 from backend.ftp.filesystem.filesystem import StoreLimitlessFS
@@ -67,12 +68,13 @@ class StoreLimitlessDTPHandler(DTPHandler):
         # A download client never sends payload to the server. If it closes
         # the data socket while waiting for storage, abort the range promptly.
         try:
-            self.socket.recv(1)
-        except BlockingIOError:
+            self.recv(1)
+        except (_RetryError, BlockingIOError):
             return
         except OSError:
             pass
-        self.handle_close()
+        if not self._closed:
+            self.handle_close()
 
     def close(self):
         if self._range_poll is not None:

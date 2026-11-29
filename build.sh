@@ -22,7 +22,7 @@ LOG_FILE="$ROOT/build/logs/build.log"
 # Prevent another unified build/organizer from changing the same output paths
 # while an upload is reading a completed artifact.
 case "${1:-all}" in
-    all|frontend|backend|android|organize)
+    all|frontend|backend|android|web|organize)
         mkdir -p "$ROOT/build"
         command -v flock >/dev/null 2>&1 || { echo "flock is required for safe concurrent build/upload coordination." >&2; exit 1; }
         exec 9>"$ROOT/build/unified-build.lock"
@@ -151,6 +151,9 @@ Usage:
       Build Linux LOCAL/CLOUD and Windows LOCAL/CLOUD executables,
       deploy the Vercel frontend, build Android, and validate all five local artifacts (upload each immediately when permitted).
 
+  ./build.sh web
+      Deploy only the Vercel website; do not rebuild or upload binaries.
+
   ./build.sh frontend
       Deploy the Vercel frontend and build Android; preserve desktop artifacts.
 
@@ -192,6 +195,11 @@ case "$MODE" in
         VERCEL_MODE="frontend"
         PUBLISH_ALL=1
         ;;
+    web)
+        BUILD_DESKTOP=0
+        VERCEL_MODE="frontend"
+        PUBLISH_ALL=0
+        ;;
     frontend)
         BUILD_DESKTOP=0
         VERCEL_MODE="frontend"
@@ -223,7 +231,7 @@ case "$MODE" in
         ;;
     *)
         usage
-        die "Unknown build mode '$MODE'. Use no argument, 'frontend', 'backend', 'proxy', 'android', or 'organize'."
+        die "Unknown build mode '$MODE'. Use no argument, 'frontend', 'backend', 'proxy', 'android', 'web', or 'organize'."
         ;;
 esac
 
@@ -236,6 +244,10 @@ DESKTOP_BUILDER="$ROOT/scripts/internal/build-desktop.sh"
 VERCEL_BUILDER="$ROOT/scripts/internal/build-vercel.sh"
 ANDROID_BUILDER="$ROOT/scripts/internal/build-android.sh"
 
+if [[ "$MODE" == "web" ]]; then
+    [[ -f "$VERCEL_BUILDER" ]] || die "Missing Vercel builder."
+    PUBLISH_RELEASE=0
+else
 for script in "$DESKTOP_BUILDER" "$VERCEL_BUILDER" "$ANDROID_BUILDER"; do
     [[ -f "$script" ]] || die "Required internal builder is missing: $script"
 done
@@ -263,6 +275,8 @@ if [[ "$BUILD_PUBLISH" != "0" ]]; then
     else
         log "Release publishing disabled: repository is public or private access could not be verified. Building local artifacts."
     fi
+fi
+
 fi
 
 export VERSION
@@ -381,8 +395,15 @@ prepare_frontend_dependencies() {
     export STORELIMITLESS_FRONTEND_DEPS_READY=1
 }
 
-if [[ "$BUILD_DESKTOP" == "1" || -n "$VERCEL_MODE" ]]; then
+if [[ "$BUILD_DESKTOP" == "1" || -n "$VERCEL_MODE" || "$MODE" == "android" ]]; then
     prepare_frontend_dependencies
+fi
+
+if [[ "$MODE" == "web" ]]; then
+    log "Deploying only the Vercel website; existing release artifacts remain untouched"
+    bash "$VERCEL_BUILDER" frontend "$ROOT"
+    log "Website deployment completed"
+    exit 0
 fi
 
 linux_asset() {

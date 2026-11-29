@@ -359,7 +359,14 @@ deploy_project() {
     log "Deploying the $label project '$project_name' ($deployment_mode)"
     if ! deployment_output="$(run_vercel_from_repo_root "$working_dir" "${deploy_args[@]}" 2>&1)"; then
         printf '%s\n' "$deployment_output" >&2
-        fail "$label deployment failed. The unified build will not publish a release."
+        if grep -Fq "TEAM_ACCESS_REQUIRED" <<< "$deployment_output"; then
+            printf '%s\n' \
+                'Vercel rejected the Git commit author, not the frontend build.' \
+                'Check https://vercel.com/account/settings/authentication and connect the GitHub account that actually authored the commit.' \
+                'Verify team/project access and the author email; do not impersonate another author.' \
+                'After correcting authorization, retry with ./build.sh web.' >&2
+        fi
+        fail "$label deployment failed. Completed binary artifacts remain in build/releases/; permitted progressive uploads may already have finished."
     fi
     printf '%s\n' "$deployment_output"
 
@@ -434,7 +441,7 @@ remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
         log "Reusing unchanged cached Vercel frontend output"
     else
         log "Building the Vite frontend because its source or production environment changed"
-        (cd "$FRONTEND_DIR" && VITE_API_URL="$BACKEND_API_URL" npm run build -- --outDir "$VERCEL_FRONTEND_DIST")
+        (cd "$FRONTEND_DIR" && VITE_API_URL="$BACKEND_API_URL" npm run build -- --outDir "$VERCEL_FRONTEND_DIST" --emptyOutDir)
         [[ -s "$VERCEL_FRONTEND_DIST/index.html" ]] || fail "The Vercel frontend build did not produce index.html."
         printf '%s\n' "$VERCEL_FRONTEND_FINGERPRINT" > "$VERCEL_FRONTEND_MARKER"
     fi

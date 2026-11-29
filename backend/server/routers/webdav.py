@@ -611,7 +611,7 @@ async def webdav_chunks(request: Request, path: str):
     action = request.headers.get("X-StoreLimitless-DAV-Action", "")
     session_id = request.headers.get("X-StoreLimitless-DAV-Session", "")
     if action == "start":
-        if len(CHUNK_SESSIONS) >= CHUNK_MAX_SESSIONS:
+        if dav_active_uploads() >= CHUNK_MAX_SESSIONS:
             raise HTTPException(503, "Too many staged DAV uploads")
         if target == Path("/home") or request.headers.get("content-range"):
             raise HTTPException(409, "Cannot write a collection or a partial PUT")
@@ -627,7 +627,7 @@ async def webdav_chunks(request: Request, path: str):
                 raise ValueError()
         except ValueError:
             raise HTTPException(400, "Invalid upload size")
-        if len(CHUNK_SESSIONS) >= CHUNK_MAX_SESSIONS:
+        if dav_active_uploads() >= CHUNK_MAX_SESSIONS:
             raise HTTPException(503, "Too many staged DAV uploads")
         staging = TRANSFER_PATH / "webdav"
         directory = None
@@ -711,6 +711,19 @@ async def webdav_chunks(request: Request, path: str):
 NC_SESSIONS: dict[tuple[str, str], dict] = {}
 NC_CHUNK_LIMIT = 16 * 1024 * 1024
 NC_MAX_PARTS = 100000
+NC_MAX_RESULTS = 1024
+
+
+def dav_active_uploads():
+    return sum(session["status"] in {"receiving", "publishing"}
+               for sessions in (CHUNK_SESSIONS, NC_SESSIONS) for session in sessions.values())
+
+
+def nc_prune_results():
+    results = sorted(((session["updated"], key, session) for key, session in NC_SESSIONS.items()
+                      if session["status"] in {"completed", "error"}), key=lambda entry: entry[0])
+    for _, key, session in results[:-NC_MAX_RESULTS]:
+        nc_cleanup(key, session)
 
 
 def nc_range(name):
@@ -754,7 +767,9 @@ async def nc_publish(session):
         session["status"] = "error"
     finally:
         session["updated"] = monotonic()
+        session["parts"].clear()
         session["directory"].cleanup()
+        nc_prune_results()
 
 
 @router.api_route("/remote.php/dav/uploads/{username}/{upload_id}", methods=["MKCOL", "DELETE"], include_in_schema=False)
@@ -780,7 +795,7 @@ async def nextcloud_upload(request: Request, username: str, upload_id: str, part
             raise HTTPException(415, "Unexpected MKCOL body")
         if key in NC_SESSIONS:
             return response(405)
-        if len(NC_SESSIONS) + len(CHUNK_SESSIONS) >= CHUNK_MAX_SESSIONS:
+        if dav_active_uploads() >= CHUNK_MAX_SESSIONS:
             raise HTTPException(503, "Too many staged uploads")
         staging = TRANSFER_PATH / "webdav"
         directory = None
@@ -798,6 +813,7 @@ async def nextcloud_upload(request: Request, username: str, upload_id: str, part
                    "status": "receiving", "updated": monotonic(), "lock": asyncio.Lock()}
         NC_SESSIONS[key] = session
         session["expiry_task"] = asyncio.create_task(nc_expire(key, session))
+        nc_prune_results()
         return response(201)
     if session is None:
         # Rclone may interpret 404 after 423 on MOVE as success. A lost session

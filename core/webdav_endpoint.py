@@ -96,11 +96,23 @@ def cli() -> int:
     parser = argparse.ArgumentParser(description="Mount permanent StoreLimitless WebDAV with automatic direct tunnel discovery.")
     parser.add_argument("--mount", action="store_true", help="Mount using the local chunking bridge with automatic tunnel refresh (supports large PUTs)")
     parser.add_argument("--direct", action="store_true", help="Use a standard direct DAV mount instead (single PUT limit applies)")
+    parser.add_argument("--rclone", metavar="REMOTE", help="Mount a configured Rclone WebDAV remote using Nextcloud chunks")
+    parser.add_argument("--username", help="StoreLimitless account name for the Rclone DAV endpoint")
+    parser.add_argument("--mountpoint", default="~/StoreLimitless", help="Local Rclone mount directory")
     parser.add_argument("--tunnel", help="Use the current https://*.trycloudflare.com origin directly, without a discovery request")
     parser.add_argument("--port", type=int, default=8765, help="Loopback bridge port (default 8765)")
     args = parser.parse_args()
+    if args.rclone and (args.mount or args.direct or not args.username):
+        parser.error('--rclone requires --username and cannot be combined with --mount or --direct')
     try:
         address = dav_address({"api_url": args.tunnel}) if args.tunnel else discover_webdav()
+        if args.rclone:
+            from core.webdav_bridge import mount_rclone
+            upstream = 'https://' + urlsplit(address).hostname
+            def resolve_origin():
+                return 'https://' + urlsplit(discover_webdav()).hostname
+            return mount_rclone(upstream, args.rclone, args.username, args.mountpoint, args.port,
+                                resolver=None if args.tunnel else resolve_origin)
         print(address, flush=True)
         if args.mount:
             if args.direct:

@@ -1680,7 +1680,7 @@ TextureView positioned behind the transparent WebView. The React player
 synchronizes play/pause, seeking, volume, speed, fullscreen, and track choices
 through the `AndroidTransfers` JavaScript bridge. The compact **AUDIO**,
 **VIDEO** (when multiple video tracks are discovered), and **CC** controls open
-track menus styled with the existing player.
+track menus styled with the existing player. In both browser and Android playback, the controls overlay the bottom edge of the fitted video picture with a translucent dark-green gradient and green progress accent. Control width, spacing and icon size follow the actual picture width, not the viewport; portrait, landscape, fullscreen and rotated layouts do not reserve a separate toolbar strip. Captions move above the visible overlay and return to the normal safe area when it hides.
 
 Media3 1.11.1's progressive extractor demuxes the original signed StoreLimitless
 stream while bytes are received. It does not download the complete file first

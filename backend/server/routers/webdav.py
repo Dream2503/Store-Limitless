@@ -595,7 +595,13 @@ async def webdav_chunks(request: Request, path: str):
             raise HTTPException(404, "DAV upload expired")
         session["updated"] = monotonic()
         if action == "status":
-            return JSONResponse({"status": session["status"], "offset": session["size"]})
+            return JSONResponse({"status": session["status"], "offset": session["size"],
+                                 "http_status": 204 if session["replacement"] is not None else 201})
+        if action == "release":
+            if session["status"] not in {"completed", "error"}:
+                raise HTTPException(409, "Upload is still active")
+            _chunk_cleanup(session_id, session)
+            return response(204)
         if action == "abort":
             if session["status"] == "receiving":
                 _chunk_cleanup(session_id, session)

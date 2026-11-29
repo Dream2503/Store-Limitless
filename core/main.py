@@ -418,6 +418,7 @@ async def main() -> None:
                     ("GNOME DAV", dav_origin.replace("https://", "davs://", 1) + " (small PUTs)"),
                     ("Large DAV", "Client: python3 -m core.webdav_endpoint --mount"),
                     ("Large mount", "dav://127.0.0.1:8765/webdav/ (client bridge)"),
+                    ("Rclone DAV", "Client: python3 -m core.webdav_endpoint --rclone StoreLimitless --username YOUR_USERNAME"),
                 ])
                 write_log(
                     "INFO" if dav_verified else "WARNING", Database, "WEBDAV", "server",

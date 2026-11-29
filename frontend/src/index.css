@@ -1664,9 +1664,14 @@ html[data-theme="light"] .clipboard-page {
     .sl-mobile-drawer,.sl-mobile-drawer-panel,.sl-mobile-drawer-scrim { transition: none; }
 }
 
-/* Controls live below the fitted picture, not on the letterbox. */
+/* Video chrome stays transparent over the picture in either application theme. */
 html[data-theme="light"] .ytp-player .ytp-picture-controls,
-.ytp-player .ytp-picture-controls { background: #111713 !important; }
+.ytp-player .ytp-picture-controls {
+    background: linear-gradient(0deg, rgba(8, 15, 11, .88), rgba(8, 15, 11, .48) 58%, transparent) !important;
+}
+html[data-theme="light"] .ytp-player .ytp-picture-controls .ytp-track-button[aria-pressed="true"] {
+    color: var(--accent) !important;
+}
 
 
 /* Single-level storage treemap: no descendants painted over parent names.

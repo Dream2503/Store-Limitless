@@ -33,13 +33,13 @@ export function videoSwipeProgress(dy, height, fullscreen) {
 }
 
 /** Reconstruct the inline rectangle after a physical rotation. */
-export function inlineVideoRect(saved, viewport, aspect = 16 / 9, controlHeight = 0) {
+export function inlineVideoRect(saved, viewport, aspect = 16 / 9) {
     if (saved && Math.abs(saved.viewportWidth - viewport.width) < 2 &&
         Math.abs(saved.viewportHeight - viewport.height) < 2) return saved.rect;
     const top = Math.min(56, viewport.height/4);
     const ratio = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
     const width = viewport.width;
-    const height = Math.min(viewport.height - top, width / ratio + Math.max(0, controlHeight));
+    const height = Math.min(viewport.height - top, width / ratio);
     return {left:0, top, width, height};
 }
 

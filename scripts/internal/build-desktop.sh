@@ -752,6 +752,12 @@ BUILD_JOBS="$(printenv BUILD_JOBS || printf '4')"
 [[ "$BUILD_JOBS" =~ ^[1-4]$ ]] \
     || die "BUILD_JOBS must be an integer from 1 to 4 (received '$BUILD_JOBS')."
 
+signal_release_ready() {
+    if [[ -n "${STORELIMITLESS_READY_DIR:-}" ]]; then
+        : > "$STORELIMITLESS_READY_DIR/${1##*/}.ready"
+    fi
+}
+
 build_linux_variant() {
     local host="$1"
     local overlay_root="$ROOT/build/host-configs/linux-$host-${CORE_SOURCE_FINGERPRINT:0:16}"
@@ -783,6 +789,7 @@ build_linux_variant() {
     copy_if_changed "$binary" "$output"
     chmod +x "$output"
     echo "==> [Linux/$host] Ready: $output"
+    signal_release_ready "$output"
     if [[ "$host" == "LOCAL" ]]; then copy_local_to_sdk_bin linux "$binary"; fi
 }
 
@@ -822,6 +829,7 @@ build_windows_variant() {
     fi
     copy_if_changed "$binary" "$output"
     echo "==> [Windows/$host] Ready: $output"
+    signal_release_ready "$output"
     if [[ "$host" == "LOCAL" ]]; then copy_local_to_sdk_bin windows "$binary"; fi
 }
 

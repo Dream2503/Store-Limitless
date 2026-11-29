@@ -19,6 +19,17 @@ GITHUB_RELEASE_TAG="${GITHUB_RELEASE_TAG:-v$VERSION}"
 GITHUB_REPO="${GITHUB_REPO:-Dream2503/Store-Limitless}"
 LOG_FILE="$ROOT/build/logs/build.log"
 
+# Prevent another unified build/organizer from changing the same output paths
+# while an upload is reading a completed artifact.
+case "${1:-all}" in
+    all|frontend|backend|android|organize)
+        mkdir -p "$ROOT/build"
+        command -v flock >/dev/null 2>&1 || { echo "flock is required for safe concurrent build/upload coordination." >&2; exit 1; }
+        exec 9>"$ROOT/build/unified-build.lock"
+        flock -n 9 || { echo "Another StoreLimitless build or organizer is running." >&2; exit 1; }
+        ;;
+esac
+
 organize_local_layout() {
     python3 - "$ROOT" <<'PY_LAYOUT'
 """Relocate known legacy local build paths without overwriting user data."""
@@ -138,7 +149,7 @@ usage() {
 Usage:
   ./build.sh
       Build Linux LOCAL/CLOUD and Windows LOCAL/CLOUD executables,
-      deploy the Vercel frontend, build Android, and validate all five local artifacts.
+      deploy the Vercel frontend, build Android, and validate all five local artifacts (upload each immediately when permitted).
 
   ./build.sh frontend
       Deploy the Vercel frontend and build Android; preserve desktop artifacts.
@@ -512,6 +523,99 @@ verify_release_has_assets() {
     done
 }
 
+# Each worker publishes a run-specific readiness marker only after its artifact
+# has been fully copied and validated. Never infer readiness from a stale file.
+signal_release_ready() {
+    if [[ -n "${STORELIMITLESS_READY_DIR:-}" ]]; then
+        : > "$STORELIMITLESS_READY_DIR/${1##*/}.ready"
+    fi
+}
+
+build_android_and_signal() {
+    bash "$ANDROID_BUILDER" || return $?
+    validate_android_output || return $?
+    signal_release_ready "$APK_ASSET"
+}
+
+upload_one_asset() {
+    local asset="$1"
+    local name="${asset##*/}"
+    local attempt
+    [[ -s "$asset" ]] || { log "Missing completed artifact: $name"; return 1; }
+    case "$asset" in
+        "$APK_ASSET") ;; # APK was fully validated before the marker.
+        *.exe) file "$asset" | grep -qi 'PE32' || return 1 ;;
+        *) file "$asset" | grep -q 'ELF .* executable' || return 1 ;;
+    esac
+    for attempt in 1 2 3; do
+        # Recheck visibility immediately before each attempt. Never publish
+        # credentials to a public repo, even if its visibility has changed.
+        if [[ "$(gh repo view "$GITHUB_REPO" --json isPrivate --jq .isPrivate 2>/dev/null || true)" != "true" ]]; then
+            log "Refusing upload of $name: private repository could not be verified"
+            return 1
+        fi
+        log "Uploading $name (attempt $attempt/3) while other builds continue"
+        if gh release upload "$GITHUB_RELEASE_TAG" "$asset" --repo "$GITHUB_REPO" --clobber; then
+            log "Uploaded $name successfully"
+            return 0
+        fi
+        log "Upload attempt $attempt failed for $name"
+        if (( attempt < 3 )); then sleep "$((attempt * 2))"; fi
+    done
+    return 1
+}
+
+upload_ready_assets() {
+    local -a assets=("$@")
+    local -A started=() pids=()
+    local asset pid
+    local failures=0 running=0 finished=0
+    while :; do
+        # Reap uploads independently of build workers. The final wait on
+        # each PID preserves its real exit status, including failed retries.
+        for asset in "${!pids[@]}"; do
+            pid="${pids[$asset]}"
+            if ! kill -0 "$pid" 2>/dev/null; then
+                if ! wait "$pid"; then
+                    log "Upload failed after retries: ${asset##*/}"
+                    failures=1
+                fi
+                unset 'pids[$asset]'
+                running=$((running - 1))
+            fi
+        done
+        # Start up to two uploads. Readiness comes from this invocation only.
+        for asset in "${assets[@]}"; do
+            (( running < 2 )) || break
+            [[ -z "${started[$asset]:-}" ]] || continue
+            [[ -f "$STORELIMITLESS_READY_DIR/${asset##*/}.ready" ]] || continue
+            started["$asset"]=1
+            upload_one_asset "$asset" &
+            pids["$asset"]=$!
+            running=$((running + 1))
+        done
+        if [[ -f "$STORELIMITLESS_READY_DIR/builds-finished" ]]; then
+            # A failed build never emits a readiness marker. Drain successful
+            # outputs anyway, then report missing artifacts and upload failures.
+            finished=1
+            for asset in "${assets[@]}"; do
+                if [[ -z "${started[$asset]:-}" ]]; then
+                    if [[ -f "$STORELIMITLESS_READY_DIR/${asset##*/}.ready" ]]; then
+                        finished=0
+                    else
+                        log "Not uploaded (build did not finish): ${asset##*/}"
+                        started["$asset"]=1
+                        failures=1
+                    fi
+                fi
+            done
+            if (( finished == 1 && running == 0 )); then return "$failures"; fi
+        fi
+        sleep 0.5
+    done
+}
+
+
 log "StoreLimitless unified release build"
 printf 'Mode:    %s\n' "$MODE"
 printf 'Version: %s\n' "$VERSION"
@@ -524,6 +628,22 @@ if [[ "$MODE" == "frontend" && "$PUBLISH_RELEASE" == "1" ]]; then
     validate_existing_desktop_release_assets
 fi
 
+
+# Set up the release once, before any producer can signal readiness.
+UPLOAD_PID=""
+STORELIMITLESS_READY_DIR=""
+if [[ "$PUBLISH_RELEASE" == "1" ]]; then
+    ensure_github_release
+    STORELIMITLESS_READY_DIR="$(mktemp -d "$ROOT/build/release-ready.XXXXXX")"
+    export STORELIMITLESS_READY_DIR
+    RELEASE_ASSETS=()
+    if [[ "$PUBLISH_ALL" == "1" ]]; then
+        mapfile -t RELEASE_ASSETS < <(desktop_release_assets)
+    fi
+    RELEASE_ASSETS+=("$APK_ASSET")
+    upload_ready_assets "${RELEASE_ASSETS[@]}" &
+    UPLOAD_PID=$!
+fi
 
 # Run independent release stages together. Desktop packaging, Vercel's remote
 # source deployment, and Android now use isolated build workspaces/caches.
@@ -578,10 +698,20 @@ else
 fi
 
 log "Scheduling Android release APK build"
-start_worker "Android APK build" bash "$ANDROID_BUILDER"
+start_worker "Android APK build" build_android_and_signal
 
-if ! wait_for_workers; then
-    die "One or more build stages failed. Check build/logs/build.log, build/logs/build-desktop.log, and the Android/Gradle output above. GitHub release publishing was skipped."
+BUILD_STATUS=0
+wait_for_workers || BUILD_STATUS=$?
+
+UPLOAD_STATUS=0
+if [[ -n "$UPLOAD_PID" ]]; then
+    : > "$STORELIMITLESS_READY_DIR/builds-finished"
+    wait "$UPLOAD_PID" || UPLOAD_STATUS=$?
+    rm -rf -- "$STORELIMITLESS_READY_DIR"
+fi
+
+if (( BUILD_STATUS != 0 || UPLOAD_STATUS != 0 )); then
+    die "One or more build/upload stages failed. Successful artifacts may already have been published; check build/logs/build.log and build/logs/build-desktop.log."
 fi
 
 if [[ "$BUILD_DESKTOP" == "1" ]]; then
@@ -590,33 +720,7 @@ fi
 validate_android_output
 
 if [[ "$PUBLISH_RELEASE" == "1" ]]; then
-ensure_github_release
-
-if [[ "$PUBLISH_ALL" == "1" ]]; then
-
-    RELEASE_ASSETS=()
-    while IFS= read -r asset; do
-        [[ -n "$asset" ]] && RELEASE_ASSETS+=("$asset")
-    done < <(desktop_release_assets)
-    RELEASE_ASSETS+=("$APK_ASSET")
-
-    # Upload only the named build outputs. Preserve unrelated release assets.
-    log "Publishing all five release assets to GitHub"
-    gh release upload "$GITHUB_RELEASE_TAG" "${RELEASE_ASSETS[@]}" \
-        --repo "$GITHUB_REPO" --clobber
-else
-    # --clobber replaces only this exact asset name. No other release asset is
-    # deleted or re-uploaded in frontend-only or android-only mode.
-    if [[ "$MODE" == "android" ]]; then
-        log "Replacing only StoreLimitless.apk; preserving every other release asset"
-    else
-        log "Replacing only StoreLimitless.apk; preserving all four desktop assets"
-    fi
-    gh release upload "$GITHUB_RELEASE_TAG" "$APK_ASSET" \
-        --repo "$GITHUB_REPO" --clobber
-fi
-
-verify_release_has_assets
+    verify_release_has_assets
 else
     log "Build artifacts retained locally; no GitHub release assets uploaded."
 fi

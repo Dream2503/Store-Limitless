@@ -6,7 +6,8 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VERSION="${VERSION:-0.1.0}"
 
-exec > >(tee "$ROOT/build-desktop.log") 2>&1
+mkdir -p "$ROOT/build/logs"
+exec > >(tee "$ROOT/build/logs/build-desktop.log") 2>&1
 
 die() {
     echo "ERROR: $*" >&2
@@ -61,7 +62,7 @@ CONFIG="$ROOT/core/config.py"
 FRONTEND="$ROOT/frontend"
 FRONTEND_DIST="$FRONTEND/dist"
 SDK_BIN_ROOT="$ROOT/Store-Limitless-api/src/storelimitless/bin"
-RELEASE_ROOT="$ROOT/releases"
+RELEASE_ROOT="$ROOT/build/releases"
 LINUX_RELEASE_DIR="$RELEASE_ROOT/linux"
 WINDOWS_RELEASE_DIR="$RELEASE_ROOT/windows"
 
@@ -935,7 +936,7 @@ for host in LOCAL CLOUD; do
 done
 while (( RUNNING_BUILDS > 0 )); do wait_for_one_build; done
 [[ "$BUILD_FAILED" == "0" ]] \
-    || die "One or more desktop variant workers failed. Check build-desktop.log for the failing target."
+    || die "One or more desktop variant workers failed. Check build/logs/build-desktop.log for the failing target."
 
 
 echo
@@ -969,8 +970,7 @@ echo
 echo "==> Reusable build caches preserved"
 echo "    - build/ (toolchains, pip caches, virtualenvs, Wine prefix, PyInstaller work/dist caches)"
 echo "    - frontend/node_modules and frontend/dist (reused when source fingerprints match)"
-echo "    - backend/storelimitlessbackend dependencies and build outputs"
 echo "    - Python bytecode caches"
-echo "==> Release executables are in releases/linux/ and releases/windows/"
+echo "==> Release executables are in build/releases/linux/ and build/releases/windows/"
 echo "==> Selected release variants and LOCAL SDK binary copies are ready"
-echo "==> Desktop build finished; build-desktop.log has been retained"
+echo "==> Desktop build finished; build/logs/build-desktop.log has been retained"

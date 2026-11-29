@@ -2,7 +2,7 @@
 #
 # StoreLimitless Android release builder for Ubuntu/Debian Linux.
 # Installs/downloads missing build tools, installs Android SDK packages,
-# builds from local core/utils/env.py, and writes releases/android/StoreLimitless.apk.
+# builds from local core/utils/env.py, and writes build/releases/android/StoreLimitless.apk.
 #
 # core/utils/env.py is parsed by android/build_android.py; this script never sources it.
 
@@ -330,12 +330,12 @@ log "Building StoreLimitless Android release"
 cd "$ROOT"
 
 # Retain outputs from older build layouts. The active Gradle output now lives
-# under .android-build/gradle; legacy directories may contain useful caches or
+# under build/android/gradle; legacy directories may contain useful caches or
 # user build files, so the release builder leaves them untouched.
 "$PYTHON_BIN" android/build_android.py
 
-APK="$ROOT/releases/android/StoreLimitless.apk"
-[[ -s "$APK" ]] || die "Build did not create releases/android/StoreLimitless.apk."
+APK="$ROOT/build/releases/android/StoreLimitless.apk"
+[[ -s "$APK" ]] || die "Build did not create build/releases/android/StoreLimitless.apk."
 "$PYTHON_BIN" - "$APK" <<'PY'
 import sys
 import zipfile

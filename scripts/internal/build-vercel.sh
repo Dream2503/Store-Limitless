@@ -79,10 +79,12 @@ FRONTEND_PROJECT="${VERCEL_FRONTEND_PROJECT:-store-limitless-frontend}"
 VERCEL_SCOPE="${VERCEL_SCOPE:-store-limitless1}"
 EXPECTED_VERCEL_USER="${VERCEL_EXPECTED_USER:-}"
 GITHUB_RELEASE_TAG="${GITHUB_RELEASE_TAG:-v$VERSION}"
-RELEASE_ROOT="$REPO_ROOT/releases"
+RELEASE_ROOT="$REPO_ROOT/build/releases"
 LINUX_RELEASE_DIR="$RELEASE_ROOT/linux"
 WINDOWS_RELEASE_DIR="$RELEASE_ROOT/windows"
 
+VERCEL_STATE_DIR="$REPO_ROOT/build/vercel"
+mkdir -p "$VERCEL_STATE_DIR"
 VERCEL_IGNORE_FILE="$REPO_ROOT/.vercelignore"
 VERCEL_IGNORE_BACKUP=""
 VERCEL_IGNORE_EXISTED=0
@@ -92,7 +94,7 @@ save_original_vercelignore() {
     [[ "$VERCEL_IGNORE_SAVED" == "1" ]] && return 0
 
     if [[ -f "$VERCEL_IGNORE_FILE" ]]; then
-        VERCEL_IGNORE_BACKUP="$(mktemp "$REPO_ROOT/.vercelignore.backup.XXXXXX")"
+        VERCEL_IGNORE_BACKUP="$(mktemp "$VERCEL_STATE_DIR/vercelignore.backup.XXXXXX")"
         cp -p "$VERCEL_IGNORE_FILE" "$VERCEL_IGNORE_BACKUP"
         VERCEL_IGNORE_EXISTED=1
     fi
@@ -342,7 +344,7 @@ restore_orphaned_root_vercel() {
     [[ -e "$REPO_ROOT/.vercel" || -L "$REPO_ROOT/.vercel" ]] && return 0
 
     shopt -s nullglob
-    candidates=("$REPO_ROOT"/.vercel-context-backup.*)
+    candidates=("$VERCEL_STATE_DIR"/context-backup.* "$REPO_ROOT"/.vercel-context-backup.*)
     shopt -u nullglob
 
     for candidate in "${candidates[@]}"; do
@@ -370,7 +372,7 @@ run_vercel_from_repo_root() {
     restore_orphaned_root_vercel
 
     if [[ -e "$root_vercel_dir" || -L "$root_vercel_dir" ]]; then
-        backup_dir="$(mktemp -d "${TMPDIR:-/tmp}/storelimitless-vercel-context.XXXXXX")"
+        backup_dir="$(mktemp -d "$VERCEL_STATE_DIR/context-backup.XXXXXX")"
         mv "$root_vercel_dir" "$backup_dir/original"
     fi
 

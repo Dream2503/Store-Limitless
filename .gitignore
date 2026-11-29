@@ -11,6 +11,7 @@ core/transfer/
 .venv/
 .python-version
 build.log
+build-desktop.log
 logs.log
 logs.lock
 busy.sh
@@ -42,4 +43,14 @@ frontend/src-tauri/resources/backend/
 /tests/
 /frontend/tests/
 /android/tests/
-/cloudflare/*.test.mjs
+/backend/cloudflare/*.test.mjs
+
+# Legacy generated paths (not source)
+/data/
+/.vercel-context-backup.*/
+/.vercelignore.backup.*
+/android/app/src/main/assets/assets/
+/android/app/src/main/assets/config.js
+/android/app/src/main/assets/index.html
+/android/app/src/main/assets/vite.svg
+/android/pyaes/

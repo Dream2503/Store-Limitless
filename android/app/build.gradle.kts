@@ -9,9 +9,10 @@ plugins {
 val repositoryRoot = rootProject.projectDir.parentFile
 val appVersionCode = providers.gradleProperty("storelimitlessVersionCode").orNull?.toIntOrNull() ?: 4
 val appVersionName = providers.gradleProperty("storelimitlessVersionName").orNull ?: "0.3.3"
-val frontendDirectory = repositoryRoot.resolve(".android-build/frontend")
+val frontendDirectory = repositoryRoot.resolve("build/android/frontend")
 val generatedPythonDirectory = layout.buildDirectory.dir("generated/chaquopy")
-val generatedMobileAssets = repositoryRoot.resolve(".android-build/generated/mobile-assets")
+val generatedMobileAssets = repositoryRoot.resolve("build/android/generated/mobile-assets")
+val generatedFrontendAssets = repositoryRoot.resolve("build/android/generated/frontend-assets")
 
 android {
     namespace = "com.storelimitless.mobile"
@@ -50,6 +51,7 @@ android {
     sourceSets {
         getByName("main") {
             assets.srcDir(generatedMobileAssets)
+            assets.srcDir(generatedFrontendAssets)
         }
     }
 
@@ -128,7 +130,7 @@ tasks.register<Exec>("buildFrontend") {
 tasks.register<Sync>("syncFrontendAssets") {
     dependsOn("buildFrontend")
     from(frontendDirectory.resolve("dist"))
-    into(layout.projectDirectory.dir("src/main/assets"))
+    into(generatedFrontendAssets)
 }
 
 
@@ -149,6 +151,9 @@ tasks.named("preBuild").configure {
  // Chaquopy's source merge task reads generatedPythonDirectory. Wire it
  // directly to the task which creates that directory for reliable task ordering.
 tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("Assets")) {
+        dependsOn("syncFrontendAssets")
+    }
     if (name.startsWith("merge") && name.endsWith("PythonSources")) {
         dependsOn("preparePythonSources")
     }

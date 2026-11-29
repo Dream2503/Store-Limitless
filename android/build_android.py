@@ -26,7 +26,7 @@ ANDROID_DIR = ROOT / "android"
 ENV_FILE = ROOT / "core" / "utils" / "env.py"
 # Keep generated metadata and incremental Gradle outputs in a persistent,
 # isolated workspace that normal builds never clean.
-BUILD_DIR = ROOT / ".android-build"
+BUILD_DIR = ROOT / "build" / "android"
 # Android Gradle Plugin writes APK outputs to the repository-level Gradle build dir.
 GRADLE_BUILD_DIR = BUILD_DIR / "gradle"
 ANDROID_FRONTEND_WORKSPACE = BUILD_DIR / "frontend"
@@ -36,7 +36,7 @@ GENERATED_CONFIG = GENERATED_RUNTIME_ASSETS / "mobile-env.json"
 CA_CERT_SOURCE = ANDROID_DIR / "app" / "src" / "main" / "res" / "raw" / "prod_ca_2021.crt"
 GENERATED_CA_CERT = GENERATED_RUNTIME_ASSETS / "postgres-ca.crt"
 GENERATED_BUILD_INFO = GENERATED_RUNTIME_ASSETS / "build-info.json"
-APK_OUTPUT_DIR = ROOT / "releases" / "android"
+APK_OUTPUT_DIR = ROOT / "build" / "releases" / "android"
 APK_OUTPUT = APK_OUTPUT_DIR / "StoreLimitless.apk"
 
 STRING_KEYS = (
@@ -415,6 +415,7 @@ def main() -> int:
     subprocess.run(
         [
             gradle,
+            "--project-cache-dir", str(BUILD_DIR / "project-cache"),
             "--stacktrace",
             "--parallel",
             *(["--rerun-tasks", "--no-build-cache"] if force_rebuild else ["--build-cache"]),
@@ -468,7 +469,7 @@ def main() -> int:
         shutil.copy2(apk, APK_OUTPUT)
         print(f"Updated APK artifact: {APK_OUTPUT}")
     else:
-        print("Reusing the unchanged releases/android/StoreLimitless.apk artifact.")
+        print("Reusing the unchanged build/releases/android/StoreLimitless.apk artifact.")
     print()
     print("Build complete.")
     print(f"APK: {APK_OUTPUT}")

@@ -19,7 +19,7 @@ derive_registration_key = runpy.run_path(str(ROOT / "core" / "registration_auth.
 REGISTER_TOKEN = derive_registration_key(secret_key)
 del secret_key
 BASE = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}"
-SOURCE = (ROOT / "cloudflare" / "worker.mjs").read_bytes()
+SOURCE = (ROOT / "backend" / "cloudflare" / "worker.mjs").read_bytes()
 
 def api(method, path, body=None, content_type="application/json"):
     request = urllib.request.Request(BASE + path, method=method, data=body,

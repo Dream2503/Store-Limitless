@@ -17,9 +17,9 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 VERSION="${VERSION:-0.1.0}"
 GITHUB_RELEASE_TAG="${GITHUB_RELEASE_TAG:-v$VERSION}"
 GITHUB_REPO="${GITHUB_REPO:-Dream2503/Store-Limitless}"
-LOG_FILE="$ROOT/build.log"
+LOG_FILE="$ROOT/build/logs/build.log"
 
-mkdir -p "$ROOT/build"
+mkdir -p "$ROOT/build/logs"
 exec > >(tee -a "$LOG_FILE") 2>&1
 
 log() {
@@ -205,18 +205,18 @@ if [[ "$BUILD_DESKTOP" == "1" || -n "$VERCEL_MODE" ]]; then
 fi
 
 linux_asset() {
-    printf '%s' "$ROOT/releases/linux/StoreLimitlessServer.$1._$VERSION"
+    printf '%s' "$ROOT/build/releases/linux/StoreLimitlessServer.$1._$VERSION"
 }
 
 windows_asset() {
     if [[ "$1" == "LOCAL" ]]; then
-        printf '%s' "$ROOT/releases/windows/StoreLimitlessServer.LOCAL_$VERSION.exe"
+        printf '%s' "$ROOT/build/releases/windows/StoreLimitlessServer.LOCAL_$VERSION.exe"
     else
-        printf '%s' "$ROOT/releases/windows/StoreLimitlessServer.CLOUD._$VERSION.exe"
+        printf '%s' "$ROOT/build/releases/windows/StoreLimitlessServer.CLOUD._$VERSION.exe"
     fi
 }
 
-APK_ASSET="$ROOT/releases/android/StoreLimitless.apk"
+APK_ASSET="$ROOT/build/releases/android/StoreLimitless.apk"
 
 desktop_release_assets() {
     printf '%s\n' \
@@ -407,7 +407,7 @@ log "Scheduling Android release APK build"
 start_worker "Android APK build" bash "$ANDROID_BUILDER"
 
 if ! wait_for_workers; then
-    die "One or more build stages failed. Check build.log, build-desktop.log, and the Android/Gradle output above. GitHub release publishing was skipped."
+    die "One or more build stages failed. Check build/logs/build.log, build/logs/build-desktop.log, and the Android/Gradle output above. GitHub release publishing was skipped."
 fi
 
 validate_desktop_outputs_if_requested=0

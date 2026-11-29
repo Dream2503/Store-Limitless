@@ -176,7 +176,7 @@ Environment overrides:
   GITHUB_RELEASE_TAG=v0.1.0
   GITHUB_REPO=Dream2503/Store-Limitless
   BUILD_JOBS=4 (desktop PyInstaller workers; defaults to all four variants concurrently)
-  BUILD_PUBLISH=auto (publish only to private repositories; 0 = local output, 1 = require private publication)
+  BUILD_PUBLISH=auto (publish to writable public or private repositories; 0 = local output, 1 = require publication)
 USAGE
 }
 
@@ -258,8 +258,18 @@ for tool in bash python3 git; do
     command -v "$tool" >/dev/null 2>&1 || die "Required tool '$tool' is missing."
 done
 
-# The desktop and Android packages embed local backend credentials. Never
-# upload those artifacts to a public repository. Local builds still work.
+# The operator explicitly permits public or private release publication.
+# Packaged credentials are extractable; use BUILD_PUBLISH=0 for local-only builds.
+release_repo_writable() {
+    local permission
+    command -v gh >/dev/null 2>&1 || return 1
+    gh auth status --hostname github.com >/dev/null 2>&1 || return 1
+    permission="$(gh repo view "$GITHUB_REPO" --json viewerPermission --jq .viewerPermission 2>/dev/null)" || return 1
+    case "$permission" in
+        ADMIN|MAINTAIN|WRITE) return 0 ;;
+        *) return 1 ;;
+    esac
+}
 BUILD_PUBLISH="${BUILD_PUBLISH:-auto}"
 case "$BUILD_PUBLISH" in
     auto|0|1) ;;
@@ -267,13 +277,12 @@ case "$BUILD_PUBLISH" in
 esac
 PUBLISH_RELEASE=0
 if [[ "$BUILD_PUBLISH" != "0" ]]; then
-    if command -v gh >/dev/null 2>&1 && gh auth status --hostname github.com >/dev/null 2>&1 \
-        && [[ "$(gh repo view "$GITHUB_REPO" --json isPrivate --jq .isPrivate 2>/dev/null || true)" == "true" ]]; then
+    if release_repo_writable; then
         PUBLISH_RELEASE=1
     elif [[ "$BUILD_PUBLISH" == "1" ]]; then
-        die "Publishing credential-bearing binaries requires an authenticated private GitHub repository."
+        die "Publishing binaries requires an authenticated writable GitHub repository."
     else
-        log "Release publishing disabled: repository is public or private access could not be verified. Building local artifacts."
+        log "Release publishing disabled: GitHub authentication or repository write permission could not be verified. Building local artifacts."
     fi
 fi
 
@@ -569,10 +578,9 @@ upload_one_asset() {
         *) file "$asset" | grep -q 'ELF .* executable' || return 1 ;;
     esac
     for attempt in 1 2 3; do
-        # Recheck visibility immediately before each attempt. Never publish
-        # credentials to a public repo, even if its visibility has changed.
-        if [[ "$(gh repo view "$GITHUB_REPO" --json isPrivate --jq .isPrivate 2>/dev/null || true)" != "true" ]]; then
-            log "Refusing upload of $name: private repository could not be verified"
+        # Recheck write access before each attempt, regardless of visibility.
+        if ! release_repo_writable; then
+            log "Refusing upload of $name: GitHub write permission could not be verified"
             return 1
         fi
         log "Uploading $name (attempt $attempt/3) while other builds continue"

@@ -150,7 +150,7 @@ def href(path: Path, collection: bool = False, prefix: str = "/webdav/"):
     return value if not collection or value.endswith("/") else value + "/"
 
 
-def destination(request: Request):
+def destination(request: Request, username=None):
     value = request.headers.get("destination")
     if not value:
         raise HTTPException(400, "Missing Destination")
@@ -162,9 +162,11 @@ def destination(request: Request):
                      for value in allowed_origins(request) }
         if (parsed.scheme or parsed.netloc) and (parsed.scheme, parsed.netloc.lower()) not in expected:
             raise HTTPException(502, "Destination must be on this WebDAV server")
-        if not parsed.path.startswith("/webdav/"):
-            raise HTTPException(403, "Destination outside WebDAV")
-        return normalize(unquote(parsed.path[len("/webdav/"):], errors="strict"))
+        decoded = unquote(parsed.path, errors="strict")
+        prefix = "/webdav/" if username is None else f"/remote.php/dav/files/{username}/"
+        if not decoded.startswith(prefix):
+            raise HTTPException(403, "Destination outside WebDAV account")
+        return normalize(decoded[len(prefix):])
     except (ValueError, UnicodeError) as error:
         raise HTTPException(400, "Invalid Destination") from error
 
@@ -272,7 +274,7 @@ def append_properties(root, path, item, names, names_only, prefix="/webdav/"):
         ET.SubElement(stat, DAV + "status").text = status
 
 
-async def propfind(request, user, path, item):
+async def propfind(request, user, path, item, prefix=None):
     depth = request.headers.get("depth", "infinity")
     if depth not in {"0", "1"}:
         return response(403, content=b'<D:error xmlns:D="DAV:"><D:propfind-finite-depth/></D:error>',
@@ -281,7 +283,8 @@ async def propfind(request, user, path, item):
     root = ET.Element(DAV + "multistatus")
     # The dedicated Worker mounts the collection at its root. This changes
     # response hrefs only; authentication and path validation are unchanged.
-    prefix = "/" if cloud_mode() and request.headers.get("X-StoreLimitless-DAV-Root") == "1" else "/webdav/"
+    if prefix is None:
+        prefix = "/" if cloud_mode() and request.headers.get("X-StoreLimitless-DAV-Root") == "1" else "/webdav/"
     append_properties(root, path, item, names, names_only, prefix)
     if depth == "1" and isinstance(item, Directory):
         for child in await Directory.get_all(user.username, directory=item.path):
@@ -382,8 +385,8 @@ async def put(request, user, path, item):
     return response(204 if item is not None else 201)
 
 
-async def move_or_copy(request, user, path, item):
-    dest = destination(request)
+async def move_or_copy(request, user, path, item, username=None):
+    dest = destination(request, username)
     if dest == Path("/home") or dest == path or path in dest.parents:
         raise HTTPException(403, "Invalid destination")
     parent = await lookup(user, dest.parent)
@@ -429,6 +432,16 @@ async def move_or_copy(request, user, path, item):
 @router.api_route("/webdav", methods=METHODS, include_in_schema=False)
 @router.api_route("/webdav/{path:path}", methods=METHODS, include_in_schema=False)
 async def webdav(request: Request, path: str = ""):
+    return await _webdav(request, path)
+
+
+@router.api_route("/remote.php/dav/files/{username}", methods=METHODS, include_in_schema=False)
+@router.api_route("/remote.php/dav/files/{username}/{path:path}", methods=METHODS, include_in_schema=False)
+async def nextcloud_files(request: Request, username: str, path: str = ""):
+    return await _webdav(request, path, username)
+
+
+async def _webdav(request, path, username=None):
     # Require TLS for cloud credentials; Uvicorn trusts the loopback cloudflared
     # proxy's forwarded scheme. Local mode remains compatible with LAN clients.
     if cloud_mode() and request.url.scheme != "https":
@@ -450,6 +463,8 @@ async def webdav(request: Request, path: str = ""):
         if request.headers.get("if") or request.headers.get("lock-token"):
             raise HTTPException(412, "WebDAV lock tokens are not supported")
     user = await authenticate(request)
+    if username is not None and user.username != username:
+        raise HTTPException(403, "WebDAV account mismatch")
     target = normalize(path)
     item = await lookup(user, target)
     condition = check_preconditions(request, item)
@@ -474,7 +489,8 @@ async def webdav(request: Request, path: str = ""):
         if item is None:
             return response(404)
         if request.method == "PROPFIND":
-            return await propfind(request, user, target, item)
+            prefix = f"/remote.php/dav/files/{quote(username, safe='')}/" if username is not None else None
+            return await propfind(request, user, target, item, prefix)
         if request.method in {"GET", "HEAD"}:
             return await read_file(request, item)
         if request.method == "PROPPATCH":
@@ -486,7 +502,7 @@ async def webdav(request: Request, path: str = ""):
             await item.move_to_trash()
             return response(204)
         if request.method in {"MOVE", "COPY"}:
-            return await move_or_copy(request, user, target, item)
+            return await move_or_copy(request, user, target, item, username)
     except ClientDisconnect:
         return response(400)
     except OSError:
@@ -647,3 +663,167 @@ async def webdav_chunks(request: Request, path: str):
             session["publish_task"] = asyncio.create_task(_publish_chunk_session(session))
             return JSONResponse({"status": "publishing"}, status_code=202)
         raise HTTPException(400, "Unknown DAV upload action")
+
+
+# Rclone's Nextcloud WebDAV compatibility (range-named chunks). The temporary
+# namespace is account-scoped and never appears in the user's file tree.
+NC_SESSIONS: dict[tuple[str, str], dict] = {}
+NC_CHUNK_LIMIT = 16 * 1024 * 1024
+NC_MAX_PARTS = 100000
+
+
+def nc_range(name):
+    match = re.fullmatch(r"(\d{1,18})-(\d{1,18})", name)
+    if not match:
+        raise HTTPException(400, "Expected Rclone byte-range chunk name")
+    start, end = map(int, match.groups())
+    if end < start or end - start + 1 > NC_CHUNK_LIMIT:
+        raise HTTPException(413, "Invalid or oversized chunk range")
+    return start, end + 1
+
+
+def nc_cleanup(key, session):
+    if NC_SESSIONS.get(key) is session:
+        NC_SESSIONS.pop(key, None)
+        session["directory"].cleanup()
+
+
+async def nc_expire(key, session):
+    while NC_SESSIONS.get(key) is session:
+        await asyncio.sleep(30)
+        async with session["lock"]:
+            if session["status"] != "publishing" and monotonic() - session["updated"] >= (
+                CHUNK_IDLE_SECONDS if session["status"] == "receiving" else CHUNK_RESULT_SECONDS
+            ):
+                nc_cleanup(key, session)
+                return
+
+
+async def nc_publish(session):
+    try:
+        async with WRITE_GATE:
+            await FilesystemUtils.upload_file(session["file"], session["payload"], replacement=session["replacement"])
+        session["status"] = "completed"
+    except asyncio.CancelledError:
+        session["status"] = "error"
+        raise
+    except Exception:
+        session["status"] = "error"
+    finally:
+        session["updated"] = monotonic()
+        session["directory"].cleanup()
+
+
+@router.api_route("/remote.php/dav/uploads/{username}/{upload_id}", methods=["MKCOL", "DELETE"], include_in_schema=False)
+@router.api_route("/remote.php/dav/uploads/{username}/{upload_id}/{part:path}",
+                  methods=["MKCOL", "PUT", "MOVE", "DELETE"], include_in_schema=False)
+async def nextcloud_upload(request: Request, username: str, upload_id: str, part: str = ""):
+    if cloud_mode() and request.url.scheme != "https":
+        raise HTTPException(403, "Use HTTPS")
+    if ((request.headers.get("origin") is not None and request.headers["origin"] not in allowed_origins(request))
+            or request.headers.get("sec-fetch-site") == "cross-site"):
+        raise HTTPException(403, "Cross-origin writes are not permitted")
+    if request.headers.get("if") or request.headers.get("lock-token"):
+        raise HTTPException(412, "WebDAV lock tokens are not supported")
+    user = await authenticate(request)
+    if user.username != username:
+        raise HTTPException(403, "WebDAV account mismatch")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", upload_id):
+        raise HTTPException(400, "Invalid upload directory")
+    key = (username, upload_id)
+    session = NC_SESSIONS.get(key)
+    if request.method == "MKCOL" and not part:
+        if await limited_body(request, MAX_XML):
+            raise HTTPException(415, "Unexpected MKCOL body")
+        if key in NC_SESSIONS:
+            return response(405)
+        if len(NC_SESSIONS) + len(CHUNK_SESSIONS) >= CHUNK_MAX_SESSIONS:
+            raise HTTPException(503, "Too many staged uploads")
+        staging = TRANSFER_PATH / "webdav"
+        directory = None
+        try:
+            staging.mkdir(parents=True, exist_ok=True)
+            directory = tempfile.TemporaryDirectory(prefix="nc-", dir=staging)
+            payload = Path(directory.name) / "payload"
+            payload.touch()
+        except OSError:
+            if directory is not None:
+                directory.cleanup()
+            raise HTTPException(507, "Insufficient staging storage")
+        session = {"directory": directory, "payload": payload, "size": 0, "parts": {},
+                   "status": "receiving", "updated": monotonic(), "lock": asyncio.Lock()}
+        NC_SESSIONS[key] = session
+        session["expiry_task"] = asyncio.create_task(nc_expire(key, session))
+        return response(201)
+    if session is None:
+        # Rclone may interpret 404 after 423 on MOVE as success. A lost session
+        # must instead be an explicit failure, never a successful upload.
+        return response(409 if request.method == "MOVE" else 404)
+    async with session["lock"]:
+        if NC_SESSIONS.get(key) is not session:
+            return response(409 if request.method == "MOVE" else 404)
+        session["updated"] = monotonic()
+        if request.method == "DELETE" and not part:
+            if session["status"] == "publishing":
+                return response(423)
+            nc_cleanup(key, session)
+            return response(204)
+        if request.method == "PUT":
+            if session["status"] != "receiving":
+                return response(409)
+            start, end = nc_range(part)
+            block = await limited_body(request, NC_CHUNK_LIMIT)
+            if len(block) != end - start:
+                return response(400)
+            digest = hashlib.sha256(block).digest()
+            previous = session["parts"].get(start)
+            if previous is not None:
+                # A lost acknowledgement can be retried without appending bytes.
+                return response(204 if previous == (end, digest) else 409)
+            if start != session["size"] or len(session["parts"]) >= NC_MAX_PARTS:
+                return response(409)
+            try:
+                async with aiofiles.open(session["payload"], "ab") as output:
+                    await output.write(block)
+            except OSError:
+                nc_cleanup(key, session)
+                return response(507)
+            session["parts"][start] = (end, digest)
+            session["size"] = end
+            return response(201)
+        if request.method == "MOVE" and part == ".file":
+            dest = destination(request, username)
+            if dest == Path("/home"):
+                return response(403)
+            if session["status"] != "receiving":
+                if dest != session.get("target"):
+                    return response(409)
+                if session["status"] == "completed":
+                    return response(session["http_status"])
+                return response(423 if session["status"] == "publishing" else 502)
+            total = request.headers.get("OC-Total-Length")
+            if total is not None:
+                if not re.fullmatch(r"[0-9]{1,19}", total) or int(total) != session["size"]:
+                    return response(400)
+            if not session["parts"]:
+                return response(400)
+            existing = await lookup(user, dest)
+            check_preconditions(request, existing)
+            parent = await lookup(user, dest.parent)
+            if isinstance(existing, Directory) or not isinstance(parent, Directory):
+                return response(409)
+            overwrite = request.headers.get("overwrite", "T").upper()
+            if overwrite not in {"T", "F"}:
+                return response(400)
+            if existing is not None and overwrite == "F":
+                return response(412)
+            staged = File(directory_id=parent.id, name=dest.name, type=get_file_mime_type(dest.name),
+                          size=session["size"], links=[], username=user.username,
+                          modified_at=datetime.now(timezone.utc))
+            session.update(target=dest, file=staged, replacement=existing,
+                           http_status=204 if existing is not None else 201, status="publishing")
+            session["publish_task"] = asyncio.create_task(nc_publish(session))
+            # Return promptly before Cloudflare's response timeout. Rclone
+            # retries 423 with backoff until the real publication completes.
+            return response(423, headers={"Retry-After": "5"})
+        return response(405)

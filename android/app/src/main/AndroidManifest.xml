@@ -23,11 +23,34 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true"
+            android:launchMode="singleTop"
             android:hardwareAccelerated="true"
             android:screenOrientation="unspecified">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="storelimitless.vercel.app" />
+                <data android:path="/" />
+                <data android:pathPrefix="/s/" />
+                <data android:pathPrefix="/f/" />
+                <data android:pathPrefix="/view/" />
+                <data android:path="/home" />
+                <data android:pathPrefix="/home/" />
+                <data android:path="/guide" />
+                <data android:pathPrefix="/guide/" />
+                <data android:path="/login" />
+                <data android:path="/signup" />
+                <data android:path="/upload" />
+                <data android:path="/upload-tray" />
+                <data android:path="/clipboard" />
+                <data android:path="/dashboard" />
             </intent-filter>
         </activity>
 

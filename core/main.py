@@ -405,32 +405,41 @@ async def main() -> None:
                     select_cloud_webdav, api_url
                 )
             write_log("INFO", Database, "LIFECYCLE", "server", "API, frontend, FTP, and Discord startup completed")
+            endpoints: list[tuple[str, str]] = [("FastAPI", api_url)]
+            if HOST == "LOCAL":
+                endpoints.append(("Local API", "follows the browser hostname on port 8000"))
+            if HOST == "CLOUD":
+                endpoints.append(("API discovery", "https://cdn.storelimitless.workers.dev/api/current-upstream"))
+
+            endpoints.append(("Website", website_url))
+            if HOST == "CLOUD":
+                dav_origin = dav_origin.rstrip("/")
+                endpoints.extend([
+                    ("WebDAV", dav_origin),
+                    ("GNOME DAV", dav_origin.replace("https://", "davs://", 1)),
+                ])
+                write_log(
+                    "INFO" if dav_verified else "WARNING", Database, "WEBDAV", "server",
+                    f"Stable WebDAV verification: {dav_status}; direct fallback: {api_url.rstrip('/')}/webdav/",
+                )
+                if public_ftp is not None:
+                    endpoints.extend([
+                        ("FTP public", f"{public_ftp.url} (explicit TLS; configured, not externally verified)"),
+                        ("FTP ports", f"TCP {public_ftp.port}, {public_ftp.passive_start}-{public_ftp.passive_end} (passive)"),
+                    ])
+            else:
+                endpoints.extend([
+                    ("FTP", f"ftp://{ip}:2121"),
+                    ("WebDAV", f"{api_url.rstrip('/')}/webdav/"),
+                ])
+            endpoints.append(("Redis", "redis://127.0.0.1:6379"))
+
+            label_width = max(len(label) for label, _ in endpoints)
             print("\n" + "=" * 50)
             print("Servers started")
             print("=" * 50)
-            print(f"FastAPI   : {api_url}")
-            if HOST == "LOCAL":
-                print("Local API : follows the browser hostname on port 8000")
-
-            if HOST == "CLOUD":
-                print("API discovery: https://cdn.storelimitless.workers.dev/api/current-upstream (FastAPI and WebDAV tunnel discovery)")
-
-            print(f"Website   : {website_url}")
-            if HOST == "CLOUD":
-                dav_origin = dav_origin.rstrip("/")
-                dav_label = "" if dav_verified else " (unverified)"
-                print(f"WebDAV    : {dav_origin}{dav_label}")
-                print(f"GNOME DAV : {dav_origin.replace('https://', 'davs://', 1)}{dav_label}")
-                if not dav_verified:
-                    print(f"DAV status: {dav_status}")
-                print(f"DAV direct: {api_url.rstrip('/')}/webdav/ (fallback)")
-                if public_ftp is not None:
-                    print(f"FTP public: {public_ftp.url} (explicit TLS; configured, not externally verified)")
-                    print(f"FTP ports : TCP {public_ftp.port}, {public_ftp.passive_start}-{public_ftp.passive_end} (passive)")
-            else:
-                print(f"FTP       : ftp://{ip}:2121")
-                print(f"WebDAV    : {api_url.rstrip('/')}/webdav/")
-            print("Redis     : redis://127.0.0.1:6379")
+            for label, value in endpoints:
+                print(f"{label:<{label_width}} : {value}")
             print("=" * 50 + "\n")
             server_mode: bool = False
 

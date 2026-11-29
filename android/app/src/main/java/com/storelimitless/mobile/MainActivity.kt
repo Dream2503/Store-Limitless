@@ -45,6 +45,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -117,9 +118,69 @@ class MainActivity : Activity() {
     private val fileChooserRequestCode = 4107
     private val folderChooserRequestCode = 4108
     private val frontendUrl: String get() = BackendSelection.frontendOrigin
+    private var pendingAppLink: String? = null
+    private var appPageReady = false
+    private var appLaunched = false
+
+    // Never load incoming external HTML into a WebView that has native bridges.
+    // Convert trusted frontend links to paths on the selected APK-owned origin.
+    private fun appLinkRoute(raw: String?): String? {
+        if (raw == null || raw.length > 16384) return null
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host?.lowercase()
+        if (scheme !in setOf("https", "http") ||
+            host !in setOf("storelimitless.vercel.app", "cdn.storelimitless.workers.dev") ||
+            uri.userInfo != null || (uri.port != -1 && uri.port != if (scheme == "https") 443 else 80)) return null
+        val path = uri.path.orEmpty().ifEmpty { "/" }
+        val rawPath = uri.rawPath.orEmpty().ifEmpty { "/" }
+        if (!path.startsWith("/") || path.startsWith("//") ||
+            path.any { it == '\\' || it.code < 32 || it.code == 127 } ||
+            path.split('/').any { it == "." || it == ".." } ||
+            Regex("%2f|%5c", RegexOption.IGNORE_CASE).containsMatchIn(rawPath)) return null
+        val supported = path == "/" || path in setOf("/home", "/guide", "/login", "/signup",
+            "/upload", "/upload-tray", "/clipboard", "/dashboard") ||
+            path.startsWith("/home/") || path.startsWith("/guide/") ||
+            Regex("/(?:s|f|view)/[^/]+/?").matches(path)
+        if (!supported) return null
+        // The legacy CDN host serves API and raw media, not the full SPA.
+        if (host == "cdn.storelimitless.workers.dev" &&
+            !Regex("/(?:s|f|view)/[^/]+/?").matches(path)) return null
+        return rawPath + (uri.rawQuery?.let { "?$it" } ?: "") +
+            (uri.rawFragment?.let { "#$it" } ?: "")
+    }
+
+    private fun acceptAppLink(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val route = appLinkRoute(intent.dataString) ?: return
+        pendingAppLink = route
+        deliverAppLink()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        acceptAppLink(intent)
+    }
+
+    private fun deliverAppLink() {
+        val route = pendingAppLink ?: return
+        if (!appLaunched || !appPageReady || !::webView.isInitialized ||
+            !BackendSelection.isFrontendUrl(Uri.parse(webView.url.orEmpty()))) return
+        if (fullscreenCustomView != null) hideFullscreenCustomView()
+        if (::nativeMedia3Controller.isInitialized) nativeMedia3Controller.handleBack()
+        pendingAppLink = null
+        val quoted = JSONObject.quote(route)
+        webView.evaluateJavascript(
+            "window.__storeLimitlessPendingLink=$quoted;" +
+                "window.dispatchEvent(new Event('storelimitless:app-link'));",
+            null
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        acceptAppLink(intent)
         configureSystemBars()
         createContentRoot()
 
@@ -279,6 +340,17 @@ class MainActivity : Activity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                appPageReady = false
+                super.onPageStarted(view, url, favicon)
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                super.onPageFinished(view, url)
+                appPageReady = appLaunched && BackendSelection.isFrontendUrl(Uri.parse(url.orEmpty()))
+                deliverAppLink()
+            }
+
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 // Serve the APK's React build from the established production frontend
                 // origin (already permitted by hosted CORS). Never load hosted HTML
@@ -322,6 +394,14 @@ class MainActivity : Activity() {
                 val uri = request.url
                 if (BackendSelection.isFrontendUrl(uri)) {
                     return false
+                }
+                if (request.isForMainFrame) {
+                    val route = appLinkRoute(uri.toString())
+                    if (route != null) {
+                        pendingAppLink = route
+                        deliverAppLink()
+                        return true
+                    }
                 }
 
                 return try {
@@ -481,7 +561,11 @@ class MainActivity : Activity() {
 
     private fun launchApp() {
         showInContent(webView)
-        webView.loadUrl(frontendUrl)
+        appLaunched = true
+        appPageReady = false
+        val route = pendingAppLink ?: "/"
+        pendingAppLink = null
+        webView.loadUrl(frontendUrl + route)
     }
 
     private fun showStartupFailure(detail: String) {

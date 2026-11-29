@@ -13,12 +13,15 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
+from pathlib import Path
 
 CHUNK_SIZE = 8 * 1024 * 1024
+NC_REQUEST_LIMIT = 16 * 1024 * 1024
+NC_PREFIX = "/remote.php/dav/"
 DAV_METHODS = ("OPTIONS", "PROPFIND", "GET", "HEAD", "PUT", "MKCOL", "DELETE", "MOVE", "COPY", "PROPPATCH")
 REQUEST_HEADERS = {"authorization", "depth", "destination", "overwrite", "if-match", "if-none-match",
                    "if-modified-since", "if-unmodified-since", "if-range", "range", "content-type",
-                   "content-range", "if", "lock-token", "user-agent", "accept"}
+                   "content-range", "if", "lock-token", "user-agent", "accept", "oc-total-length", "x-oc-mtime", "oc-checksum"}
 HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
                "te", "trailer", "transfer-encoding", "upgrade", "server", "date"}
 
@@ -98,8 +101,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site") == "cross-site":
             raise BridgeError(403, "Browser cross-origin access is not permitted")
         parsed = urlsplit(self.path)
-        if parsed.scheme or parsed.netloc or parsed.fragment or parsed.query or not parsed.path.startswith("/webdav/"):
-            raise BridgeError(404, "Use /webdav/")
+        allowed_path = parsed.path.startswith("/webdav/") or re.fullmatch(r"/remote\.php/dav/(?:files|uploads)/[^/]+(?:/.*)?", parsed.path)
+        if parsed.scheme or parsed.netloc or parsed.fragment or parsed.query or not allowed_path:
+            raise BridgeError(404, "Use the configured DAV endpoint")
         return parsed.path
 
     def _length(self):
@@ -161,7 +165,7 @@ class Handler(BaseHTTPRequestHandler):
             if (parsed.scheme or parsed.netloc) and (parsed.scheme not in {"http", "dav"} or
                     parsed.netloc != f"127.0.0.1:{self.server.server_port}"):
                 raise BridgeError(502, "Destination must be on this mount")
-            if parsed.query or parsed.fragment or not parsed.path.startswith("/webdav/"):
+            if parsed.query or parsed.fragment or not (parsed.path.startswith("/webdav/") or parsed.path.startswith(NC_PREFIX + "files/")):
                 raise BridgeError(400, "Invalid Destination")
             result["Destination"] = f"https://{self.operation_upstream}{parsed.path}"
         return result
@@ -315,15 +319,16 @@ class Handler(BaseHTTPRequestHandler):
             self.operation_upstream = self.server.resolve_upstream()
             headers = self._headers()
             length = self._length()
-            if self.command == "PUT":
+            if self.command == "PUT" and path.startswith("/webdav/"):
                 self._put(path, headers, length)
                 return
-            if length is not None and length > 65536:
-                raise BridgeError(413, "DAV metadata request too large")
+            limit = NC_REQUEST_LIMIT if self.command == "PUT" and path.startswith(NC_PREFIX) else 65536
+            if length is not None and length > limit:
+                raise BridgeError(413, "DAV request too large")
             body = bytearray()
             for block in self._body(length):
-                if len(body) + len(block) > 65536:
-                    raise BridgeError(413, "DAV metadata request too large")
+                if len(body) + len(block) > limit:
+                    raise BridgeError(413, "DAV request too large")
                 body.extend(block)
             conn, reply = self._upstream(self.command, path, headers, bytes(body))
             try:
@@ -361,3 +366,43 @@ def mount_bridge(upstream, port=8765, resolver=None):
         finally:
             server.shutdown()
     return 0
+
+
+def mount_rclone(upstream, remote, mountpoint, port=8765, resolver=None):
+    """Run an existing Nextcloud-configured rclone remote over the local relay."""
+    if not re.fullmatch(r"[A-Za-z0-9 _.-]+:?", remote):
+        raise ValueError("Provide a configured rclone remote name")
+    remote = remote.rstrip(":") + ":"
+    mountpoint = Path(mountpoint).expanduser().absolute()
+    mountpoint.mkdir(parents=True, exist_ok=True)
+    # The remote's URL is set once in rclone config to the loopback DAV files
+    # endpoint. Only the relay resolves the public tunnel. VFS writes cache
+    # permits normal file-manager copy/write operations, including unknown sizes.
+    with DAVBridge("127.0.0.1", port, upstream, resolver=resolver) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        child = None
+        try:
+            print(f"StoreLimitless rclone mount: {mountpoint}", flush=True)
+            print(f"Remote URL must be http://127.0.0.1:{server.server_port}/remote.php/dav/files/USERNAME/", flush=True)
+            child = subprocess.Popen([
+                "rclone", "mount", remote, str(mountpoint),
+                "--webdav-vendor", "nextcloud",
+                "--webdav-nextcloud-chunk-size", "8Mi",
+                "--vfs-cache-mode", "writes",
+                "--dir-cache-time", "30s",
+                "--low-level-retries", "20",
+                "--no-update-modtime",
+            ])
+            return child.wait()
+        except KeyboardInterrupt:
+            return 0
+        finally:
+            if child is not None and child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+            server.shutdown()

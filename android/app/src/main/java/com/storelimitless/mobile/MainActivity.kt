@@ -53,8 +53,6 @@ class MainActivity : Activity() {
     private lateinit var nativeMedia3Controller: NativeMedia3Controller;
     private val startupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     @Volatile private var startupCancelled = false
-    @Volatile private var skipColabStartup = false
-    private var startupStatus: TextView? = null
     private var appUpdater: AppUpdater? = null
     private var updateDialog: AppUpdateDialog? = null
     private var updateProgress: UpdateProgress? = null
@@ -328,43 +326,13 @@ class MainActivity : Activity() {
     }
 
     private fun startPreferredBackend() {
-        skipColabStartup = false
-        showStartupMessage("Step 1 of 3: Checking hosted StoreLimitless backend…")
+        showStartupMessage("Checking hosted StoreLimitless backend…")
         startupExecutor.execute {
             try {
                 // A running local transfer must stay on its original backend.
                 val keepLocal = MobileTransferScheduler.hasActiveTransfers(this) &&
                     !BackendSelection.wasRemote(this)
-                val remote = if (keepLocal) null else BackendSelection.discoverHosted()
-                val selected = remote ?: if (!keepLocal && !startupCancelled) {
-                    // Use the user's browser and Google sign-in; never expose the
-                    // app's privileged WebView bridge to the Colab origin.
-                    runOnUiThread {
-                        if (!isDestroyed && !isFinishing) {
-                            showStartupMessage(
-                                "Step 2 of 3: Open Colab, select Runtime > Run all, then return here.",
-                                colabActions = true,
-                            )
-                            if (updateForeground) openColabNotebook()
-                        }
-                    }
-                    ColabStartupWait.awaitHosted(
-                        probe = BackendSelection::discoverHosted,
-                        cancelled = { startupCancelled },
-                        skip = { skipColabStartup },
-                        now = SystemClock::elapsedRealtime,
-                        sleep = { Thread.sleep(it) },
-                        onWaiting = { elapsed ->
-                            runOnUiThread {
-                                if (!isDestroyed && !isFinishing) {
-                                    startupStatus?.text = "Step 2 of 3: Waiting for hosted backend.\n" +
-                                        "In Colab, select Runtime > Run all, then return here.\n" +
-                                        "${elapsed / 1000}s elapsed (up to 180s)."
-                                }
-                            }
-                        },
-                    )
-                } else null
+                val selected = if (keepLocal) null else BackendSelection.discoverHosted()
 
                 if (startupCancelled) return@execute
                 if (selected != null) {
@@ -375,7 +343,7 @@ class MainActivity : Activity() {
 
                 BackendSelection.select(this, BackendSelection.LOCAL_API)
                 runOnUiThread {
-                    if (!isDestroyed && !isFinishing) showStartupMessage("Step 3 of 3: Starting local servers…")
+                    if (!isDestroyed && !isFinishing) showStartupMessage("Starting local servers…")
                 }
                 val module = EmbeddedPythonRuntime.start(this)
                 val deadline = System.currentTimeMillis() + 120_000
@@ -455,13 +423,11 @@ class MainActivity : Activity() {
     }
 
     private fun launchApp() {
-        startupStatus = null
         showInContent(webView)
         webView.loadUrl(frontendUrl)
     }
 
     private fun showStartupFailure(detail: String) {
-        startupStatus = null
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -488,21 +454,7 @@ class MainActivity : Activity() {
         showInContent(root)
     }
 
-    private fun openColabNotebook() {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(COLAB_NOTEBOOK_URL)).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
-            })
-        } catch (error: android.content.ActivityNotFoundException) {
-            skipColabStartup = true
-            showMessage("No browser available. Starting the local backend.")
-        } catch (error: SecurityException) {
-            skipColabStartup = true
-            showMessage("Could not open Colab. Starting the local backend.")
-        }
-    }
-
-    private fun showStartupMessage(message: String, colabActions: Boolean = false) {
+    private fun showStartupMessage(message: String) {
         val screen = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -573,28 +525,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setTextColor(COLOR_MUTED)
         }
-        startupStatus = status
         card.addView(status)
-        if (colabActions) {
-            card.addView(Button(this).apply {
-                text = "Open Google Colab"
-                setOnClickListener { openColabNotebook() }
-            }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(16) })
-            card.addView(Button(this).apply {
-                text = "Start local server instead"
-                setOnClickListener {
-                    skipColabStartup = true
-                    isEnabled = false
-                    status.text = "Switching to local startup…"
-                }
-            }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ))
-        }
 
         screen.addView(card, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1302,7 +1233,6 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         startupCancelled = true
-        startupStatus = null
         if (fullscreenCustomView != null) hideFullscreenCustomView()
         if (::nativeMedia3Controller.isInitialized) nativeMedia3Controller.release()
         fileChooserCallback?.onReceiveValue(null)
@@ -1327,7 +1257,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val TAG = "StoreLimitlessMobile"
-        private const val COLAB_NOTEBOOK_URL = "https://colab.research.google.com/drive/19_LwitYhZ1z18Cf8p5fJngYmFUAzOnRR"
         private const val AUTH_PREFERENCES = "storelimitless_auth"
         private const val AUTH_TOKEN_KEY = "access_token"
         private const val MAX_AUTH_TOKEN_LENGTH = 8_192

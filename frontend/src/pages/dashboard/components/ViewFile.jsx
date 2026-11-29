@@ -356,6 +356,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
     // while the browser path updates it through the standard fullscreen event.
     useEffect(() => {
         onFullscreenChange?.(fullscreen);
+        return () => onFullscreenChange?.(false);
     }, [fullscreen, onFullscreenChange]);
 
     const clearBufferWatchdog = useCallback(() => {
@@ -2219,7 +2220,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
  * Resolve a signed stream URL and render the selected preview.
  * @returns {import("react").ReactElement}
  */
-export default function ViewFile({active = true} = {}) {
+export default function ViewFile({active = true, onVideoFullscreenChange} = {}) {
     const location = useLocation();
     const viewRouteMatch = location.pathname.match(/^\/(?:view|s)\/([^/]+)\/?$/);
     const lastViewContextRef = useRef(null);
@@ -2354,7 +2355,10 @@ export default function ViewFile({active = true} = {}) {
     const [isVideoFullscreen, setIsVideoFullscreen] = useState(false);
     const handleVideoFullscreenChange = useCallback((fullscreen) => {
         setIsVideoFullscreen(Boolean(fullscreen));
-    }, []);
+        onVideoFullscreenChange?.(Boolean(fullscreen));
+    }, [onVideoFullscreenChange]);
+
+    useEffect(() => () => onVideoFullscreenChange?.(false), [onVideoFullscreenChange]);
 
     // Let the Android TextureView behind the WebView show through the video
     // player. Restore the original document backgrounds when the viewer closes

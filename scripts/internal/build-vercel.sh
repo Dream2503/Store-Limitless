@@ -152,7 +152,7 @@ trap restore_vercelignore EXIT
 
 
 [[ -f "$FRONTEND_DIR/package.json" && -f "$FRONTEND_DIR/package-lock.json" && -f "$FRONTEND_DIR/vercel.json" ]] || fail "Incomplete Vite frontend source."
-for tool in git node npm; do
+for tool in git node npm curl python3; do
     command -v "$tool" >/dev/null 2>&1 || fail "Missing $tool; invoke this worker through ./build.sh."
 done
 
@@ -330,6 +330,26 @@ extract_deployment_url() {
         | tail -n 1 || true
 }
 
+# App Links must match the key already used by the APK. Only its public
+# certificate digest is sent to Vercel; never generate or replace a key here.
+resolve_app_link_fingerprint() {
+    local keytool_bin="" keystore candidate digest
+    if [[ -n "${STORELIMITLESS_APP_LINK_SHA256:-}" ]]; then
+        digest="${STORELIMITLESS_APP_LINK_SHA256^^}"
+    else
+        keystore="${ANDROID_USER_HOME:-${ANDROID_SDK_HOME:+$ANDROID_SDK_HOME/.android}}"
+        keystore="${keystore:-$HOME/.android}/debug.keystore"
+        [[ -s "$keystore" ]] || fail "Android signing keystore not found. Build the APK first with ./build.sh android, then run ./build.sh web, or set STORELIMITLESS_APP_LINK_SHA256 to the actual APK signer fingerprint."
+        for candidate in "${JAVA_HOME:-}/bin/keytool" "$(command -v keytool || true)" /usr/lib/jvm/*/bin/keytool; do
+            if [[ -x "$candidate" ]]; then keytool_bin="$candidate"; break; fi
+        done
+        [[ -n "$keytool_bin" ]] || fail "Cannot read Android signing certificate: keytool not found. Set JAVA_HOME or STORELIMITLESS_APP_LINK_SHA256."
+        digest="$("$keytool_bin" -exportcert -alias androiddebugkey -keystore "$keystore" -storepass android | sha256sum | awk '{print toupper($1)}' | sed 's/../&:/g; s/:$//')" || fail "Could not export the APK signing certificate."
+    fi
+    [[ "$digest" =~ ^([0-9A-F]{2}:){31}[0-9A-F]{2}$ ]] || fail "Invalid Android signing certificate SHA-256 fingerprint."
+    export STORELIMITLESS_APP_LINK_SHA256="$digest"
+}
+
 DEPLOYMENT_URL_RESULT=""
 deploy_project() {
     local working_dir="$1"
@@ -344,7 +364,7 @@ deploy_project() {
             # Archive the monorepo upload as one .tgz to stay below Vercel's
             # 15,000 individual-file upload limit.
             # The production build still runs remotely with encrypted env vars.
-            deploy_args+=(--archive=tgz)
+            deploy_args+=(--archive=tgz --build-env "STORELIMITLESS_APP_LINK_SHA256=$STORELIMITLESS_APP_LINK_SHA256")
             ;;
         prebuilt)
             deploy_args+=(--prebuilt)
@@ -412,6 +432,7 @@ if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     done
 fi
 
+resolve_app_link_fingerprint
 ensure_project_link "$FRONTEND_DIR" "$FRONTEND_PROJECT_JSON" "$FRONTEND_PROJECT" "frontend"
 remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
     if [[ "${STORELIMITLESS_FRONTEND_DEPS_READY:-0}" != "1" ]]; then
@@ -432,7 +453,7 @@ remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
                 -type f ! -name '.env*' ! -name '*.log' ! -name '*.pyc' ! -name '*.pyo' -print0 \
                 | sort -z | xargs -0 -r sha256sum
             sha256sum "$FRONTEND_ENV_FILE"
-            printf '%s\n' "$BACKEND_API_URL"
+            printf '%s\n' "$BACKEND_API_URL" "$STORELIMITLESS_APP_LINK_SHA256"
         } | sha256sum | awk '{print $1}'
     )"
     if [[ -f "$VERCEL_FRONTEND_MARKER" \
@@ -448,4 +469,31 @@ remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
 write_frontend_vercelignore
 deploy_project "$FRONTEND_DIR" "$FRONTEND_PROJECT" "frontend" "source"
 restore_vercelignore
+# Android requires HTTPS 200, JSON and no redirects. Validate the production
+# domain instead of assuming the successful Vite build was served correctly.
+log "Verifying Android App Links website association"
+python3 - "$FRONTEND_DOMAIN" "$STORELIMITLESS_APP_LINK_SHA256" <<'PY'
+import json
+import sys
+import urllib.request
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+url = "https://" + sys.argv[1] + "/.well-known/assetlinks.json"
+with urllib.request.build_opener(NoRedirect()).open(url, timeout=30) as response:
+    if response.status != 200 or response.headers.get_content_type() != "application/json":
+        raise SystemExit("Android App Links association must return HTTP 200 application/json")
+    data = json.loads(response.read(65536))
+if not any(
+    "delegate_permission/common.handle_all_urls" in entry.get("relation", [])
+    and entry.get("target", {}).get("namespace") == "android_app"
+    and entry["target"].get("package_name") == "com.storelimitless.mobile"
+    and sys.argv[2] in entry["target"].get("sha256_cert_fingerprints", [])
+    for entry in data
+):
+    raise SystemExit("Production Android App Links association does not match the signing certificate")
+print("Android App Links association verified.")
+PY
 printf '\nFrontend deployed: https://%s\n' "$FRONTEND_DOMAIN"

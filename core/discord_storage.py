@@ -6,6 +6,7 @@ from asyncio import AbstractEventLoop, TimeoutError as AsyncTimeoutError, get_ru
 from collections.abc import AsyncGenerator, Callable
 from io import BytesIO
 import re
+from secrets import token_hex
 from traceback import format_exc
 from typing import ClassVar
 
@@ -116,14 +117,18 @@ class Discord(Storage, metaclass=ConfigMeta):
 
     @staticmethod
     async def upload(chunk: bytes, filename: str, progress: Progress) -> tuple[str, str]:
-        """Return the accepted message/attachment pair; never count HTTP body reads as progress."""
+        """Upload with an opaque attachment name; return the durable message/URL pair."""
 
+        # Each part gets an independent 192-bit random name. Do not expose the
+        # original filename, extension, or part index in the Discord channel.
+        # Keep the same opaque name across retries of this particular upload.
+        attachment_name = f"{token_hex(24)}.bin"
         max_attempts: int = 5
 
         for attempt in range(1, max_attempts + 1):
             try:
                 send_future = run_coroutine_threadsafe(
-                    Discord.FILE_DUMP.send(file=discord.File(BytesIO(chunk), filename=filename)),
+                    Discord.FILE_DUMP.send(file=discord.File(BytesIO(chunk), filename=attachment_name)),
                     Discord.LOOP,
                 )
                 message: Message = await wrap_future(send_future)

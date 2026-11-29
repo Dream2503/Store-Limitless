@@ -691,21 +691,48 @@ without an account.
 
 ## WebDAV interface
 
-CLOUD mode uses `davs://webdav.storelimitless.workers.dev` (root path).
-The dedicated Worker streams authenticated DAV requests to the current Quick
-Tunnel at /webdav/, maps same-host Destination headers and asks the backend
-to emit root-relative DAV hrefs. It never caches private responses. No
-cross-host DAV redirects are used. Local WebDAV remains /webdav/ on port 8000.
-If the Worker is unavailable, run `python -m core.webdav_endpoint --mount`
-to discover and mount the direct tunnel. Startup checks the stable endpoint's
-anonymous OPTIONS and PROPFIND authentication challenge; it does not certify
-authenticated file operations.
+CLOUD mode advertises the current random Quick Tunnel at
+`davs://<current-tunnel>.trycloudflare.com/webdav/`. All new DAV mounts use
+the direct tunnel for browsing, reads, writes, moves and copies. A standard
+direct mount still has a 95 MiB single-PUT limit. The legacy WebDAV Worker
+remains available for old clients but is not used by the new mount helper.
+
+For multi-gigabyte uploads from GNOME Files, run on the client computer from
+the repository checkout:
+
+```bash
+python -m core.webdav_endpoint --mount
+```
+
+This performs one CDN registry lookup, starts a loopback-only adapter at
+`dav://127.0.0.1:8765/webdav/` and mounts it using gio. Keep the terminal open.
+To avoid even the discovery request, use the current HTTPS Quick Tunnel URL
+printed by the server:
+
+```bash
+python -m core.webdav_endpoint --mount --tunnel https://CURRENT.trycloudflare.com
+```
+
+Replace CURRENT with the actual random tunnel hostname. Unmount the old
+Worker/direct mount first; restart the adapter after the tunnel changes.
+Use `--port` to select another loopback port, or `--mount --direct` for the
+standard single-PUT mount. The bridge forwards ordinary DAV methods to the
+direct tunnel, splits PUT into authenticated requests of at most 8 MiB,
+reconciles offsets on retries, and reports success only after the existing
+storage publication completes. Basic credentials are forwarded only to the
+validated HTTPS tunnel, never written to disk. No file payload is staged by
+the client bridge; the server stages the full file and therefore needs
+sufficient free disk space. Sessions expire after inactivity, and completed
+sessions are released. Interrupted sessions do not resume after process
+restart; a failed transfer must be retried. Storage publication may take time
+after the file manager finishes sending bytes. Quick Tunnels still have their
+own service limits and are not an unlimited production service.
 
 Supported: PROPFIND depth 0/1, GET/HEAD including byte ranges, PUT, MKCOL,
 DELETE, file MOVE/COPY and folder MOVE. LOCK, recursive collection COPY and
-collection overwrite are unsupported. PUT remains limited to 95 MiB CLOUD /
-1 GiB LOCAL and uses temporary staging. Use browser chunked uploads for
-larger files. Public FTP is separate; LOCAL FTP is unchanged.
+collection overwrite are unsupported. LOCAL WebDAV at /webdav/ on port 8000
+has no fixed application upload-size cap, subject to staging disk capacity.
+Public FTP is separate; LOCAL FTP is unchanged.
 
 ## Cloudflare gateway migration
 
@@ -713,7 +740,7 @@ larger files. Public FTP is separate; LOCAL FTP is unchanged.
 - Browser file and folder share links use https://storelimitless.vercel.app/s/{share_id} and https://storelimitless.vercel.app/f/{share_id}.
 - Registry and raw public stream/download links use https://cdn.storelimitless.workers.dev.
   Existing CDN /s/ and /f/ links continue redirecting to the frontend for compatibility.
-- WebDAV: https://webdav.storelimitless.workers.dev (root).
+- WebDAV: direct current Quick Tunnel at `/webdav/`; the legacy Worker root is retained only for older clients.
 - Actual API calls, uploads, media and downloads use the random Quick Tunnel.
 - Registry: authenticated POST /api/register stores one validated HTTPS origin
   in Workers KV; GET /api/current-upstream returns api_url and updated_at.

@@ -1,6 +1,5 @@
 package com.storelimitless.mobile
 
-import android.app.Activity
 import android.graphics.Color
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
@@ -57,7 +56,7 @@ import kotlin.math.roundToInt
  */
 @OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class NativeMedia3Controller(
-    private val activity: Activity,
+    private val activity: MainActivity,
     private val contentRoot: FrameLayout,
     private val webView: android.webkit.WebView,
 ) {
@@ -899,7 +898,7 @@ internal class NativeMedia3Controller(
             )
             savedOrientation = activity.requestedOrientation
             contentRoot.setPadding(0, 0, 0, 0)
-            activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            activity.beginFullscreenVideoRotation()
             activity.window.decorView.systemUiVisibility =
                 android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
                     android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
@@ -914,6 +913,7 @@ internal class NativeMedia3Controller(
             savedRootPadding = null
             savedSystemUiVisibility?.let { activity.window.decorView.systemUiVisibility = it }
             savedSystemUiVisibility = null
+            activity.endFullscreenVideoRotation()
             savedOrientation?.let { activity.requestedOrientation = it }
             savedOrientation = null
         }

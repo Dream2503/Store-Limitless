@@ -29,21 +29,47 @@ class BridgeError(Exception):
         self.status = status
 
 
+def validated_upstream(upstream):
+    parsed = urlsplit(upstream)
+    if (parsed.scheme != "https" or not parsed.hostname
+            or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com", parsed.hostname)
+            or parsed.netloc != parsed.hostname or parsed.path not in ("", "/")
+            or parsed.query or parsed.fragment):
+        raise ValueError("Invalid Quick Tunnel origin")
+    return parsed.hostname
+
+
 class DAVBridge(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, host, port, upstream):
-        parsed = urlsplit(upstream)
-        if (parsed.scheme != "https" or not parsed.hostname
-                or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com", parsed.hostname)
-                or parsed.netloc != parsed.hostname or parsed.path not in ("", "/")
-                or parsed.query or parsed.fragment):
-            raise ValueError("Invalid Quick Tunnel origin")
+    def __init__(self, host, port, upstream, resolver=None, refresh_seconds=60):
         if host != "127.0.0.1":
             raise ValueError("DAV bridge must be loopback-only")
-        self.upstream = parsed.hostname
+        self.upstream = validated_upstream(upstream)
+        self.resolver = resolver
+        self.refresh_seconds = refresh_seconds
+        self.next_refresh = time.monotonic() + refresh_seconds
+        self.upstream_lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(4)
         super().__init__((host, port), Handler)
+
+    def resolve_upstream(self):
+        # Resolve once per interval, not once per file/chunk. Pin each
+        # operation to one origin so upload sessions never cross backends.
+        with self.upstream_lock:
+            if self.resolver is not None and time.monotonic() >= self.next_refresh:
+                try:
+                    self.upstream = validated_upstream(self.resolver())
+                except (OSError, ValueError):
+                    self.next_refresh = time.monotonic() + 5
+                    raise BridgeError(503, "StoreLimitless backend discovery unavailable")
+                self.next_refresh = time.monotonic() + self.refresh_seconds
+            return self.upstream
+
+    def invalidate_upstream(self, origin):
+        with self.upstream_lock:
+            if self.resolver is not None and self.upstream == origin:
+                self.next_refresh = 0
 
     @property
     def address(self):
@@ -132,18 +158,21 @@ class Handler(BaseHTTPRequestHandler):
                 raise BridgeError(502, "Destination must be on this mount")
             if parsed.query or parsed.fragment or not parsed.path.startswith("/webdav/"):
                 raise BridgeError(400, "Invalid Destination")
-            result["Destination"] = f"https://{self.server.upstream}{parsed.path}"
+            result["Destination"] = f"https://{self.operation_upstream}{parsed.path}"
         return result
 
     def _upstream(self, method, path, headers, body=b""):
-        conn = http.client.HTTPSConnection(self.server.upstream, timeout=120)
+        conn = http.client.HTTPSConnection(self.operation_upstream, timeout=120)
         try:
             conn.request(method, path, body=body, headers=headers)
             reply = conn.getresponse()
+            if reply.status in {502, 503, 504, 530}:
+                self.server.invalidate_upstream(self.operation_upstream)
             if 300 <= reply.status < 400 and reply.status != 304:
                 raise BridgeError(502, "Unexpected tunnel redirect")
             return conn, reply
         except BaseException:
+            self.server.invalidate_upstream(self.operation_upstream)
             conn.close()
             raise
 
@@ -278,6 +307,7 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         try:
             path = self._validate()
+            self.operation_upstream = self.server.resolve_upstream()
             headers = self._headers()
             length = self._length()
             if self.command == "PUT":
@@ -309,8 +339,8 @@ for _method in DAV_METHODS:
     setattr(Handler, "do_" + _method, Handler._handle)
 
 
-def mount_bridge(upstream, port=8765):
-    with DAVBridge("127.0.0.1", port, upstream) as server:
+def mount_bridge(upstream, port=8765, resolver=None):
+    with DAVBridge("127.0.0.1", port, upstream, resolver=resolver) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

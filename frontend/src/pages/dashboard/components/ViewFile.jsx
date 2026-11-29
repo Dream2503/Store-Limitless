@@ -242,12 +242,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         const controls = controlsRef.current;
         if (!stage || !wrap || !picture || !controls) return;
         const parent = wrap.parentElement;
-        // Reserve the actual toolbar height, including a wrapped button row.
-        // A 64px minimum keeps the layout stable while controls fade out.
-        const reserve = Math.max(64, controls.scrollHeight, controls.offsetHeight);
         if (parent && parent.clientWidth > 0 && parent.clientHeight > 0) {
             wrap.style.setProperty("--sl-inline-height", inlinePlayerHeight(
-                parent.clientWidth, parent.clientHeight, aspectRef.current, reserve) + "px");
+                parent.clientWidth, parent.clientHeight, aspectRef.current) + "px");
         }
         const stageBounds = readRect(stage);
         if (!stageBounds) {
@@ -260,18 +257,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         const full = wrap.classList.contains("ytp-native-fullscreen") ||
             (document.fullscreenElement || document.webkitFullscreenElement) === wrap;
         wrap.toggleAttribute("data-fullscreen-layout", full);
-        const geometry = videoLayout(stageBounds.width, stageBounds.height, aspectRef.current, reserve, full);
-        const setRect = (element, bounds, sizeHeight = true) => {
-            element.style.left = bounds.left + "px";
-            element.style.top = bounds.top + "px";
-            element.style.width = bounds.width + "px";
-            if (sizeHeight) element.style.height = bounds.height + "px";
-        };
-        setRect(picture, geometry.picture);
-        setRect(controls, geometry.controls, false);
-        const availableControlsHeight = Math.max(1, stageBounds.height - geometry.controls.top);
-        controls.style.maxHeight = availableControlsHeight + "px";
-        controls.style.overflowY = controls.scrollHeight > availableControlsHeight + 1 ? "auto" : "visible";
+        const geometry = videoLayout(stageBounds.width, stageBounds.height, aspectRef.current);
+        const {left, top, width, height} = geometry.picture;
+        Object.assign(picture.style, {left: left + "px", top: top + "px", width: width + "px", height: height + "px"});
+        // The controls are a child of the picture, so their bottom edge follows
+        // the fitted image during aspect changes, rotation and swipe animation.
+        controls.style.overflowY = controls.scrollHeight > picture.clientHeight + 1 ? "auto" : "visible";
         if (isNativeMedia3) {
             // In fullscreen let Media3 contain the picture inside a black
             // viewport-sized native surface, rather than exposing the app
@@ -1196,7 +1187,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         if (!enabled) {
             // Shrink the actual playing surface before leaving the browser top
             // layer / restoring Android system bars. No cloned video element.
-            animateVideoRect(origin, () => inlineVideoRect(motion.inline, viewportRect(), aspectRef.current, Math.max(64, controlsRef.current?.scrollHeight || 0)), async () => {
+            animateVideoRect(origin, () => inlineVideoRect(motion.inline, viewportRect(), aspectRef.current), async () => {
                 try { await changeFullscreen(); } catch { /* exit denied */ }
                 finally {
                     // Browser fullscreenchange may have already cleared the
@@ -1531,7 +1522,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             (start.full ? dy <= 0 : dy >= 0))) return;
         start.preview = true;
         const viewport = viewportRect();
-        const destination = start.full ? inlineVideoRect(motionRef.current.inline, viewport, aspectRef.current, Math.max(64, controlsRef.current?.scrollHeight || 0)) : viewport;
+        const destination = start.full ? inlineVideoRect(motionRef.current.inline, viewport, aspectRef.current) : viewport;
         applyVideoRect(interpolateVideoRect(start.initial, destination, videoSwipeProgress(dy, viewport.height, start.full)));
     }, [applyVideoRect, restoreLongPressSpeed]);
 
@@ -1842,9 +1833,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             if (layout) positionDefaultCues(track, managed, layout.cueLine);
         };
         const measure = () => {
-            // Controls are outside the picture: captions need only the
-            // picture's own safe-area inset, not the toolbar height.
-            layout = subtitleLayout(picture.clientWidth, picture.clientHeight, aspectRef.current, 1, 0, captionScale);
+            // Lift captions above the visible overlay; reclaim the picture's
+            // normal caption safe area when the controls fade out.
+            const controlsHeight = controlsVisible && !pausedCleanView ? (controlsRef.current?.offsetHeight || 0) : 0;
+            layout = subtitleLayout(picture.clientWidth, picture.clientHeight, aspectRef.current, 1, controlsHeight, captionScale);
             wrap.style.setProperty("--caption-size", layout.fontSize + "px");
             wrap.style.setProperty("--caption-bottom", layout.overlayBottom + "px");
             if (!isNativeMedia3) Array.from(video.textTracks || []).forEach(position);
@@ -1863,6 +1855,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         };
         const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
         observer?.observe(picture);
+        if (controlsRef.current) observer?.observe(controlsRef.current);
         video.addEventListener("loadedmetadata", syncTracks);
         video.addEventListener("resize", measure);
         video.textTracks?.addEventListener?.("addtrack", syncTracks);
@@ -1878,7 +1871,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
             window.removeEventListener("resize", measure);
             attached.forEach((listener, track) => track.removeEventListener?.("cuechange", listener));
         };
-    }, [activeSource, captionScale, isNativeMedia3, useBrowserShaka]);
+    }, [activeSource, captionScale, isNativeMedia3, useBrowserShaka, controlsVisible, pausedCleanView]);
 
     useEffect(() => {
         const video = videoRef.current;
@@ -2042,7 +2035,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
                 + ".ytp-paused-clean .ytp-center,.ytp-paused-clean .ytp-feedback,.ytp-paused-clean .ytp-seek,.ytp-paused-clean .ytp-controls{visibility:hidden;opacity:0;pointer-events:none}"
                 + "@media(any-pointer:coarse){.ytp-video,.ytp-native-media3{touch-action:none;overscroll-behavior:contain}}"
                 + ".ytp-stage{position:absolute;inset:0;overflow:hidden;border-radius:inherit;background:#000}.ytp-native-media3 .ytp-stage{background:transparent}.ytp-player[data-motion=true]{overflow:visible;background:transparent;z-index:40}.ytp-player[data-motion=true] .ytp-stage{z-index:40;touch-action:none}.ytp-player:fullscreen::backdrop{background:#000}"
-                + ".ytp-player:not(.ytp-native-fullscreen){height:var(--sl-inline-height,auto)}.ytp-player:fullscreen{height:100dvh}.ytp-player:-webkit-full-screen{height:100dvh}.ytp-picture{position:absolute;inset:0;overflow:hidden;background:#000;border-radius:inherit}.ytp-native-media3 .ytp-picture{background:transparent}.ytp-picture-controls{inset:auto;box-sizing:border-box;background:#111713;padding:5px 8px;width:100%;overflow:visible;overscroll-behavior:contain}.ytp-picture-controls .ytp-controls-row{flex-wrap:wrap;row-gap:3px}.ytp-picture-controls .ytp-volume-slider{max-width:48px}.ytp-picture-controls .ytp-time{display:inline;font-size:10px}.ytp-picture-controls .ytp-progress{margin-bottom:2px}.ytp-picture-controls .ytp-spacer{min-width:0}.ytp-picture-controls .ytp-button{flex-shrink:0}.ytp-player[data-fullscreen-layout] .ytp-picture-controls{background:linear-gradient(0deg,rgba(0,0,0,.94),rgba(0,0,0,.66) 60%,transparent);padding:16px 8px 5px}"
+                + ".ytp-player:not(.ytp-native-fullscreen){height:var(--sl-inline-height,auto)}.ytp-player:fullscreen{height:100dvh}.ytp-player:-webkit-full-screen{height:100dvh}.ytp-picture{position:absolute;inset:0;overflow:hidden;background:#000;border-radius:inherit}.ytp-native-media3 .ytp-picture{background:transparent}.ytp-picture{container-type:inline-size}.ytp-picture-controls{inset:auto 0 0;box-sizing:border-box;width:100%;max-height:100%;padding:clamp(10px,3cqw,32px) clamp(6px,1.5cqw,18px) clamp(3px,.8cqw,9px);background:linear-gradient(0deg,rgba(8,15,11,.88),rgba(8,15,11,.48) 58%,transparent);overflow:visible;overscroll-behavior:contain;text-shadow:0 1px 3px #000}.ytp-picture-controls .ytp-controls-row{flex-wrap:wrap;gap:clamp(2px,.7cqw,9px);row-gap:0}.ytp-picture-controls .ytp-button{width:clamp(28px,4.6cqw,46px);height:clamp(30px,4.5cqw,44px);border-radius:50%;flex-shrink:0}.ytp-picture-controls .ytp-button svg{width:clamp(17px,2.8cqw,26px);height:clamp(17px,2.8cqw,26px);filter:drop-shadow(0 1px 2px #0008)}.ytp-picture-controls .ytp-time{display:inline;font-size:clamp(10px,1.65cqw,14px);color:#fff;margin:0}.ytp-picture-controls .ytp-progress{height:16px;margin:0 2px 1px}.ytp-picture-controls .ytp-track{height:3px;border-radius:2px}.ytp-picture-controls .ytp-progress:hover .ytp-track,.ytp-picture-controls .ytp-progress:focus-visible .ytp-track,.ytp-picture-controls .ytp-progress.ytp-dragging .ytp-track{height:5px}.ytp-picture-controls .ytp-knob{width:11px;height:11px}.ytp-picture-controls .ytp-spacer{min-width:0}.ytp-picture-controls .ytp-volume-slider{width:0;max-width:0;opacity:0;accent-color:var(--accent)}.ytp-picture-controls .ytp-volume:hover .ytp-volume-slider,.ytp-picture-controls .ytp-volume:focus-within .ytp-volume-slider,.ytp-volume-expanded .ytp-picture-controls .ytp-volume-slider{width:clamp(32px,8cqw,68px);max-width:clamp(32px,8cqw,68px);opacity:1}.ytp-picture-controls .ytp-track-button{width:auto;min-width:30px;padding:0 4px;border-radius:5px;font-size:clamp(9px,1.4cqw,12px);letter-spacing:0}.ytp-picture-controls .ytp-track-button[aria-pressed=true]{color:var(--accent)}.ytp-picture-controls .ytp-track-button span{font-size:inherit!important}@container(max-width:260px){.ytp-picture-controls .ytp-time{flex:1 0 0;font-size:10px}.ytp-picture-controls .ytp-spacer{display:none}.ytp-picture-controls .ytp-button{width:26px;height:28px}.ytp-picture-controls .ytp-track-button{width:auto;min-width:24px;padding:0 2px}.ytp-picture-controls .ytp-controls-row{justify-content:space-between}}"
                 + ".ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px;}"
                 + ".ytp-video::cue{font-size:var(--caption-size,18px);background-color:rgba(0,0,0,.55)!important;text-shadow:0 1px 2px #000;}"
                 + (isNativeMedia3
@@ -2122,7 +2115,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
                 {icon(playing ? "pause" : "play", 38)}
             </button>
 
-            </div>
             <div ref={controlsRef} className="ytp-controls ytp-picture-controls" inert={pausedCleanView || !controlsVisible} aria-label="Video controls">
                 <div
                     ref={progressRef}
@@ -2164,6 +2156,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
                 </div>
             </div>
 
+            </div>
             {trackMenuType && <div className="ytp-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setTrackMenuType(""); }}>
                 <div className="ytp-modal" role="dialog" aria-modal="true" aria-labelledby="ytp-track-title">
                     <div className="ytp-modal-header">

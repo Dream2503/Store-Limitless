@@ -17,7 +17,7 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _request(url: str, method: str):
-    headers = {"Cache-Control": "no-cache", "Accept": "*/*"}
+    headers = {"Cache-Control": "no-cache", "Accept": "*/*", "User-Agent": "StoreLimitless-WebDAV/1.0"}
     if method == "PROPFIND":
         headers["Depth"] = "0"
     request = Request(url, method=method, headers=headers)
@@ -83,7 +83,7 @@ def dav_address(payload: dict) -> str:
 
 
 def discover_webdav() -> str:
-    request = Request(DISCOVERY_URL, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
+    request = Request(DISCOVERY_URL, headers={"Accept": "application/json", "Cache-Control": "no-cache", "User-Agent": "StoreLimitless-WebDAV/1.0"})
     with build_opener(_NoRedirect()).open(request, timeout=10) as reply:
         data = reply.read(16385)
     if len(data) > 16384:

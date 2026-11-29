@@ -232,6 +232,7 @@ def register_cloudflare_backend_tunnel(api_url: str) -> None:
             data=json.dumps({"url": api_url.rstrip("/")}).encode("utf-8"),
             headers={
                 "Authorization": f"Bearer {derive_registration_key(SECRET_KEY)}",
+                "User-Agent": "StoreLimitless-Backend/1.0",
                 "Content-Type": "application/json",
                 "Accept": "application/json",
             },

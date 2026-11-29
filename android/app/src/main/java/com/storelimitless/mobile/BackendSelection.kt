@@ -53,6 +53,7 @@ internal object BackendSelection {
             connection.readTimeout = timeout
             connection.useCaches = false
             connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("User-Agent", "StoreLimitless-Android/1.0")
             val status = connection.responseCode
             if (status != 200) return status to null
             val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }

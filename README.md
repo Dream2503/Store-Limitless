@@ -726,6 +726,8 @@ larger files. Public FTP is separate; LOCAL FTP is unchanged.
 - Workers share their free daily request allowance; DAV uses one Worker request
   per operation. Quick Tunnels have concurrency and acceptable-use limits.
 
+Cloudflare workers.dev requires a descriptive application User-Agent for programmatic requests; the backend and DAV probe send one rather than the urllib default. HTTP 403 / error 1010 indicates a Cloudflare edge rejection, not a Worker authentication response.
+
 The CDN Worker secret TUNNEL_REGISTRATION_KEY is derived from the local SECRET_KEY using HMAC-SHA256. Never upload the raw SECRET_KEY. The local environment requires DATABASE_URL, SECRET_KEY, GOOGLE_API_KEY, DISCORD_TOKEN and DISCORD_FILE_DUMP_ID. For future Worker deployments, run ./build.sh proxy with CLOUDFLARE_API_TOKEN in the shell; the script derives and deploys the registration key automatically. The Vercel frontend is the only retained Vercel build target. The legacy backend deployment can be retired after a live registration and transfer check.
 
 ## FTP interface

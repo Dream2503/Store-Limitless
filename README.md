@@ -553,7 +553,7 @@ files as part of a torrent session, while the StoreLimitless file records are up
 ### How `file_upload()` works
 
 `core.transfer.file_upload()` uploads every file through the Discord client, delegating chunk processing to `upload_growing_file()` in `core.transfers.progress`. That
-helper coordinates reading the local file, uploads individual parts, updates progress, and records the resulting remote links. Unless invoked in
+helper coordinates reading the local file, uploads individual parts, updates progress, and records the resulting remote links. Every new Discord attachment uses an independent cryptographically random 48-character hexadecimal name with a `.bin` suffix, kept stable across retries of that part. The original filename and ordered message-ID/CDN-URL pairs remain in StoreLimitless metadata; reconstruction, streaming and URL refresh never depend on attachment names. Existing attachments are unchanged. This obscures names only, not file bytes, sizes or upload timing. Unless invoked in
 intermediate mode, the function saves the completed file record and yields a final progress message containing its file ID.
 
 The separate `link_upload()` function selects the supported downloader, streams its progress, saves the final file record, and reports completion.

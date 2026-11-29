@@ -1,8 +1,35 @@
 import {defineConfig} from "vite";
 import react from "@vitejs/plugin-react";
 
+// Public certificate digest only; never package the Android keystore.
+function androidAppLinks() {
+    return {
+        name: "storelimitless-android-app-links",
+        apply: "build",
+        generateBundle() {
+            const fingerprint = process.env.STORELIMITLESS_APP_LINK_SHA256?.trim().toUpperCase();
+            if (!fingerprint) return;
+            if (!/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(fingerprint)) {
+                throw new Error("Invalid Android signing certificate SHA-256 fingerprint");
+            }
+            this.emitFile({
+                type: "asset",
+                fileName: ".well-known/assetlinks.json",
+                source: JSON.stringify([{
+                    relation: ["delegate_permission/common.handle_all_urls"],
+                    target: {
+                        namespace: "android_app",
+                        package_name: "com.storelimitless.mobile",
+                        sha256_cert_fingerprints: [fingerprint],
+                    },
+                }], null, 2) + "\n",
+            });
+        },
+    };
+}
+
 export default defineConfig({
-    plugins: [react()],
+    plugins: [react(), androidAppLinks()],
     server: {
         host: "0.0.0.0",
         port: 5173,

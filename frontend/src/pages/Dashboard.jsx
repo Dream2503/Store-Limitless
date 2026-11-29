@@ -107,7 +107,7 @@ function triggerBrowserDownload(url) {
  * Render file browsing, search, selection, and file-management interactions.
  * @returns {import("react").ReactElement}
  */
-export default function DashboardPage({active = true} = {}) {
+export default function DashboardPage({active = true, hideUploadTray = false} = {}) {
     const navigate = useNavigate();
     const location = useLocation();
     const isDashboardRoute = location.pathname === "/home" || location.pathname.startsWith("/home/");
@@ -2792,6 +2792,7 @@ export default function DashboardPage({active = true} = {}) {
         />)}
 
         <UploadJobsTray
+            hidden={hideUploadTray}
             traySide="right"
             trayPosition="bottom"
             uploadJobs={uploadJobs}

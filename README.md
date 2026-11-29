@@ -1870,6 +1870,45 @@ Explorer to inspect them when the local servers fail to start.
 The app checks its configured GitHub release when opened and approximately every 90 seconds while visible, with shorter bounded retries for temporary errors and longer waits when GitHub rate-limits requests. Asset metadata is revalidated using ETag when available. A new APK downloads automatically with progress and checksum verification, followed by a themed Install update / Later dialog. Android's system installer still requires confirmation. Existing app data is not cleared. The updater cannot detect an APK until GitHub has finished publishing the replacement asset.
 
 
+### Android App Links
+
+The release app registers verified HTTP/HTTPS App Links for the canonical
+`storelimitless.vercel.app` frontend. Shared files (`/s/`), shared folders
+(`/f/`), legacy file viewers (`/view/`) and normal frontend routes open in
+the installed app. A cold start keeps the requested route through hosted
+backend discovery/local fallback; an existing app uses React Router without
+reloading the WebView or resetting the upload tray. External origins and raw
+API/download URLs are not loaded into the privileged WebView. Old CDN share
+URLs are recognized if delivered inside the app, but the CDN host is not a
+verified Android App Link.
+
+Run `./build.sh frontend` on the existing Android signing machine to deploy
+the website association and build the APK. The Vercel builder reads the public
+SHA-256 digest of the same default debug signing certificate used by Gradle,
+or accepts `STORELIMITLESS_APP_LINK_SHA256` set to the actual APK signing
+certificate digest (colon-separated hex) for a web-only deployment. It never
+creates, changes or uploads a keystore. If the keystore is absent, build
+Android first and retry `./build.sh web`; keep the original signing key for
+existing installations. Vite emits `/.well-known/assetlinks.json` and the
+deployment script checks the live production response and fingerprint.
+The SPA rewrite excludes this path.
+
+Install the updated APK after the website deploys. On Android, enable
+Settings > Apps > StoreLimitless > Open by default > Open supported links.
+With ADB on Android 12+:
+
+```bash
+adb shell pm verify-app-links --re-verify com.storelimitless.mobile
+adb shell pm get-app-links com.storelimitless.mobile
+adb shell am start -a android.intent.action.VIEW -d 'https://storelimitless.vercel.app/s/EXAMPLE'
+```
+
+Replace EXAMPLE with an actual public share ID for a content test. The
+domain must report verified; Android verification can take time. Some
+messengers' internal webviews may require opening links externally. Guests
+still use the existing public-share authorization rules and the selected
+backend must be able to resolve the share.
+
 ### Automatic hosted/local startup
 
 The APK first checks the hosted registry and backend health. If the hosted backend is healthy, the app uses its bundled React assets and connects directly to that backend. If discovery or health verification fails, the app immediately starts the embedded local backend and frontend on loopback, with the existing 120-second readiness check. An active local transfer retains its local backend. No browser redirect, Google Colab prompt, or additional hosted polling is performed.

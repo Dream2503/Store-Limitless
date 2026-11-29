@@ -19,10 +19,11 @@ from email.utils import format_datetime
 from pathlib import Path
 from time import monotonic
 from urllib.parse import quote, unquote, urlsplit
+from uuid import uuid4
 
 import aiofiles
 from fastapi import APIRouter, HTTPException, Request
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.requests import ClientDisconnect
 
 from backend.database.models import Directory, File, User
@@ -489,3 +490,147 @@ async def webdav(request: Request, path: str = ""):
         # Storage failures never masquerade as successful writes or EOF.
         return response(502)
     return response(405)
+
+# A loopback DAV adapter sends ordinary PUT bodies as sequential, bounded
+# HTTPS requests. The original standard DAV endpoint remains compatible.
+# Sessions are deliberately process-local, like temporary staging itself.
+CHUNK_SIZE = 8 * 1024 * 1024
+CHUNK_IDLE_SECONDS = 900
+CHUNK_RESULT_SECONDS = 600
+CHUNK_MAX_SESSIONS = 8
+CHUNK_SESSIONS: dict[str, dict] = {}
+
+
+def _chunk_cleanup(session_id, session):
+    if CHUNK_SESSIONS.get(session_id) is not session:
+        return
+    CHUNK_SESSIONS.pop(session_id, None)
+    session["directory"].cleanup()
+
+
+async def _expire_chunk_session(session_id, session):
+    while CHUNK_SESSIONS.get(session_id) is session:
+        await asyncio.sleep(30)
+        async with session["lock"]:
+            if session["status"] == "publishing":
+                continue
+            timeout = CHUNK_IDLE_SECONDS if session["status"] == "receiving" else CHUNK_RESULT_SECONDS
+            if monotonic() - session["updated"] >= timeout:
+                _chunk_cleanup(session_id, session)
+                return
+
+
+async def _publish_chunk_session(session):
+    try:
+        async with WRITE_GATE:
+            await FilesystemUtils.upload_file(session["file"], session["payload"], replacement=session["replacement"])
+        session["status"] = "completed"
+    except asyncio.CancelledError:
+        session["status"] = "error"
+        raise
+    except Exception:
+        session["status"] = "error"
+    finally:
+        session["updated"] = monotonic()
+        session["directory"].cleanup()
+
+
+@router.post("/webdav-chunks/{path:path}", include_in_schema=False)
+async def webdav_chunks(request: Request, path: str):
+    """Private extension used by the local adapter, never a partial DAV PUT."""
+    if cloud_mode() and request.url.scheme != "https":
+        raise HTTPException(403, "Use HTTPS")
+    request_origin = request.headers.get("origin")
+    if ((request_origin is not None and request_origin not in allowed_origins(request))
+            or request.headers.get("sec-fetch-site") == "cross-site"):
+        raise HTTPException(403, "Cross-origin writes are not permitted")
+    if request.headers.get("if") or request.headers.get("lock-token"):
+        raise HTTPException(412, "WebDAV lock tokens are not supported")
+    user = await authenticate(request)
+    target = normalize(path)
+    action = request.headers.get("X-StoreLimitless-DAV-Action", "")
+    session_id = request.headers.get("X-StoreLimitless-DAV-Session", "")
+    if action == "start":
+        if len(CHUNK_SESSIONS) >= CHUNK_MAX_SESSIONS:
+            raise HTTPException(503, "Too many staged DAV uploads")
+        if target == Path("/home") or request.headers.get("content-range"):
+            raise HTTPException(409, "Cannot write a collection or a partial PUT")
+        item = await lookup(user, target)
+        check_preconditions(request, item)
+        parent = await lookup(user, target.parent)
+        if isinstance(item, Directory) or not isinstance(parent, Directory):
+            raise HTTPException(409, "Invalid upload destination")
+        raw_total = request.headers.get("X-StoreLimitless-DAV-Total")
+        try:
+            total = int(raw_total) if raw_total is not None else None
+            if total is not None and total < 0:
+                raise ValueError()
+        except ValueError:
+            raise HTTPException(400, "Invalid upload size")
+        if len(CHUNK_SESSIONS) >= CHUNK_MAX_SESSIONS:
+            raise HTTPException(503, "Too many staged DAV uploads")
+        staging = TRANSFER_PATH / "webdav"
+        staging.mkdir(parents=True, exist_ok=True)
+        directory = tempfile.TemporaryDirectory(prefix="chunks-", dir=staging)
+        payload = Path(directory.name) / "payload"
+        try:
+            payload.touch()
+        except OSError:
+            directory.cleanup()
+            raise HTTPException(507, "Insufficient staging storage")
+        session_id = uuid4().hex
+        session = {"owner": user.username, "target": target, "directory": directory,
+                   "payload": payload, "replacement": item, "total": total, "size": 0,
+                   "file": File(directory_id=parent.id, name=target.name, type=get_file_mime_type(target.name),
+                                size=0, links=[], username=user.username, modified_at=datetime.now(timezone.utc)),
+                   "lock": asyncio.Lock(), "status": "receiving", "updated": monotonic()}
+        CHUNK_SESSIONS[session_id] = session
+        session["expiry_task"] = asyncio.create_task(_expire_chunk_session(session_id, session))
+        return JSONResponse({"session": session_id, "offset": 0})
+    session = CHUNK_SESSIONS.get(session_id)
+    if not session or session["owner"] != user.username or session["target"] != target:
+        raise HTTPException(404, "DAV upload not found")
+    async with session["lock"]:
+        if CHUNK_SESSIONS.get(session_id) is not session:
+            raise HTTPException(404, "DAV upload expired")
+        session["updated"] = monotonic()
+        if action == "status":
+            return JSONResponse({"status": session["status"], "offset": session["size"]})
+        if action == "abort":
+            if session["status"] == "receiving":
+                _chunk_cleanup(session_id, session)
+                return response(204)
+            raise HTTPException(409, "Upload is already finalizing or finished")
+        if session["status"] != "receiving":
+            raise HTTPException(409, "Upload is not receiving")
+        if action == "chunk":
+            try:
+                offset = int(request.headers.get("X-StoreLimitless-DAV-Offset", "-1"))
+                if offset != session["size"]:
+                    raise ValueError()
+            except ValueError:
+                raise HTTPException(409, "Unexpected chunk offset")
+            block = await limited_body(request, CHUNK_SIZE)
+            if not block or (session["total"] is not None and offset + len(block) > session["total"]):
+                raise HTTPException(400, "Invalid chunk size")
+            try:
+                async with aiofiles.open(session["payload"], "ab") as output:
+                    await output.write(block)
+            except OSError:
+                _chunk_cleanup(session_id, session)
+                raise HTTPException(507, "Insufficient staging storage")
+            session["size"] += len(block)
+            session["updated"] = monotonic()
+            return JSONResponse({"offset": session["size"]})
+        if action == "finish":
+            try:
+                final_size = int(request.headers.get("X-StoreLimitless-DAV-Total", "-1"))
+            except ValueError:
+                raise HTTPException(400, "Invalid upload size")
+            if final_size != session["size"] or (session["total"] is not None and final_size != session["total"]):
+                raise HTTPException(400, "Incomplete upload")
+            session["file"].size = final_size
+            session["status"] = "publishing"
+            session["publish_task"] = asyncio.create_task(_publish_chunk_session(session))
+            return JSONResponse({"status": "publishing"}, status_code=202)
+        raise HTTPException(400, "Unknown DAV upload action")

@@ -131,7 +131,7 @@ class MainActivity : Activity() {
         val host = uri.host?.lowercase()
         if (scheme !in setOf("https", "http") ||
             host !in setOf("storelimitless.vercel.app", "cdn.storelimitless.workers.dev") ||
-            uri.userInfo != null || (uri.port != -1 && uri.port != if (scheme == "https") 443 else 80)) return null
+            uri.userInfo != null || (uri.port != -1 && uri.port != (if (scheme == "https") 443 else 80))) return null
         val path = uri.path.orEmpty().ifEmpty { "/" }
         val rawPath = uri.rawPath.orEmpty().ifEmpty { "/" }
         if (!path.startsWith("/") || path.startsWith("//") ||

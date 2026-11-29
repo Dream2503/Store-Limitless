@@ -415,8 +415,9 @@ async def main() -> None:
             if HOST == "CLOUD":
                 endpoints.extend([
                     ("WebDAV", dav_origin),
-                    ("GNOME DAV", dav_origin.replace("https://", "davs://", 1)),
-                    ("Large DAV", "Client: python -m core.webdav_endpoint --mount --tunnel " + api_url.rstrip("/")),
+                    ("GNOME DAV", dav_origin.replace("https://", "davs://", 1) + " (small PUTs)"),
+                    ("Large DAV", "Client: python3 -m core.webdav_endpoint --mount"),
+                    ("Large mount", "dav://127.0.0.1:8765/webdav/ (client bridge)"),
                 ])
                 write_log(
                     "INFO" if dav_verified else "WARNING", Database, "WEBDAV", "server",

@@ -8,6 +8,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
@@ -15,6 +17,8 @@ import android.os.Build
 import android.graphics.drawable.GradientDrawable
 import android.content.res.ColorStateList
 import android.view.Gravity
+import android.view.OrientationEventListener
+import android.view.Surface
 import android.view.View
 import android.view.WindowInsets
 import android.widget.FrameLayout
@@ -72,6 +76,33 @@ class MainActivity : Activity() {
     private var fullscreenOriginalSystemUiVisibility = 0
     private var fullscreenOriginalOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     private var fullscreenOriginalPadding = intArrayOf(0, 0, 0, 0)
+    private var fullscreenRotationActive = false
+    private var fullscreenNaturalPortrait = true
+    private val fullscreenRotationListener by lazy {
+        object : OrientationEventListener(this) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (!fullscreenRotationActive || orientation == ORIENTATION_UNKNOWN) return
+                // Only commit near a cardinal angle; the gaps prevent rotation
+                // jitter while the user is moving between orientations.
+                val next = if (fullscreenNaturalPortrait) {
+                    when (orientation) {
+                        in 0..30, in 330..359 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        in 60..120 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                        in 240..300 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        else -> return // Keep last allowed orientation, including at 180 degrees.
+                    }
+                } else {
+                    when (orientation) {
+                        in 0..30, in 330..359 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        in 150..210 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                        in 240..300 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        else -> return
+                    }
+                }
+                if (requestedOrientation != next) requestedOrientation = next
+            }
+        }
+    }
     @Volatile private var folderPickerNext = false
     private var folderPickerRequest = false
     private data class NativeDownloadRequest(val fileId: Long, val filename: String, val accessToken: String)
@@ -178,7 +209,7 @@ class MainActivity : Activity() {
                         FrameLayout.LayoutParams.MATCH_PARENT
                     )
                 )
-                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                beginFullscreenVideoRotation()
                 window.decorView.systemUiVisibility = (
                     View.SYSTEM_UI_FLAG_FULLSCREEN or
                         View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
@@ -304,6 +335,31 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Keep upright portrait and both landscapes; never request reverse portrait. */
+    @Suppress("DEPRECATION")
+    internal fun beginFullscreenVideoRotation() {
+        if (fullscreenRotationActive) return
+        val rotation = windowManager.defaultDisplay.rotation
+        val portrait = resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
+        val sideways = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+        fullscreenNaturalPortrait = portrait != sideways
+        fullscreenRotationActive = true
+        requestedOrientation = if (portrait) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else if (rotation == (if (fullscreenNaturalPortrait) Surface.ROTATION_270 else Surface.ROTATION_180)) {
+            ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+        if (updateForeground && fullscreenRotationListener.canDetectOrientation()) fullscreenRotationListener.enable()
+    }
+
+    internal fun endFullscreenVideoRotation() {
+        if (!fullscreenRotationActive) return
+        fullscreenRotationActive = false
+        fullscreenRotationListener.disable()
+    }
+
     private fun hideFullscreenCustomView() {
         val view = fullscreenCustomView ?: return
         contentRoot.removeView(view)
@@ -316,6 +372,7 @@ class MainActivity : Activity() {
             fullscreenOriginalPadding[3]
         )
         window.decorView.systemUiVisibility = fullscreenOriginalSystemUiVisibility
+        endFullscreenVideoRotation()
         requestedOrientation = fullscreenOriginalOrientation
         webView.visibility = View.VISIBLE
         showInContent(webView)
@@ -537,12 +594,14 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         updateForeground = true
+        if (fullscreenRotationActive && fullscreenRotationListener.canDetectOrientation()) fullscreenRotationListener.enable()
         renderUpdateDialog()
         scheduleUpdateCheck()
     }
 
     override fun onStop() {
         updateForeground = false
+        if (fullscreenRotationActive) fullscreenRotationListener.disable()
         updateHandler.removeCallbacks(updateCheckTask)
         updateDialog?.dismiss()
         updateDialog = null
@@ -1235,6 +1294,7 @@ class MainActivity : Activity() {
         startupCancelled = true
         if (fullscreenCustomView != null) hideFullscreenCustomView()
         if (::nativeMedia3Controller.isInitialized) nativeMedia3Controller.release()
+        endFullscreenVideoRotation()
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = null
         EmbeddedPythonRuntime.detachDirectoryRenderer(this)

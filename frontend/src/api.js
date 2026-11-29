@@ -17,6 +17,7 @@ const localApiUrl = window.location.port === "5173"
 
 const configuredApiUrl = runtimeApiUrl || localApiUrl || import.meta.env.VITE_API_URL;
 export const STABLE_API_PROXY_ORIGIN = "https://cdn.storelimitless.workers.dev";
+const CLOUD_FRONTEND_ORIGIN = "https://storelimitless.vercel.app";
 const FALLBACK_API_URL = String(
     configuredApiUrl === "https://cdn-storelimitless.vercel.app" ? STABLE_API_PROXY_ORIGIN : configuredApiUrl || STABLE_API_PROXY_ORIGIN
 ).replace(/\/+$/, "");
@@ -28,7 +29,7 @@ function usesCloudShareOrigin() {
     return usesDynamicTunnel || /^https:\/\/[^.]+\.trycloudflare\.com$/i.test(API_URL);
 }
 export function publicShareUrl(path) {
-    return new URL(path, usesCloudShareOrigin() ? STABLE_API_PROXY_ORIGIN : window.location.origin).toString();
+    return new URL(path, usesCloudShareOrigin() ? CLOUD_FRONTEND_ORIGIN : window.location.origin).toString();
 }
 export function publicMediaUrl(path) {
     return new URL(path, usesCloudShareOrigin() ? STABLE_API_PROXY_ORIGIN : API_URL).toString();

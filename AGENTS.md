@@ -355,3 +355,5 @@ Required maintenance procedure:
 - FTP finalization rechecks the target after FIFO admission, rejects active folder conflicts, and reports concurrent suffix allocation as a failure rather than claiming the requested filename was saved. Range cache replaces its offset only after a complete successful read. FTP protocol clean EOF still signals receive completion (no client-supplied expected size/hash); a TCP FIN cannot always be distinguished from an interrupted client. FTP does not expose a live browser upload job.
 
 - 2026-11-29: Complete the five-variable migration using HMAC-derived TUNNEL_REGISTRATION_KEY, remove tracked test suites and legacy Next.js proxy source, retain Vercel frontend and direct Quick Tunnels. Never upload raw SECRET_KEY. Keep legacy hosted proxy only until live cutover is verified.
+
+- **2026-11-29:** Browser share links (file and folder) use the Vercel frontend origin in CLOUD mode. Raw public stream/download links remain on the CDN; existing CDN viewer redirects are retained. LOCAL links preserve their respective local frontend/API origins.

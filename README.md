@@ -713,8 +713,9 @@ larger files. Public FTP is separate; LOCAL FTP is unchanged.
 ## Cloudflare gateway migration
 
 - Main frontend: https://storelimitless.vercel.app (Vercel static frontend).
-- Registry and public share links: https://cdn.storelimitless.workers.dev
-  (e.g. /s/{share_id} and /f/{share_id}; redirects to the frontend for viewing).
+- Browser file and folder share links use https://storelimitless.vercel.app/s/{share_id} and https://storelimitless.vercel.app/f/{share_id}.
+- Registry and raw public stream/download links use https://cdn.storelimitless.workers.dev.
+  Existing CDN /s/ and /f/ links continue redirecting to the frontend for compatibility.
 - WebDAV: https://webdav.storelimitless.workers.dev (root).
 - Actual API calls, uploads, media and downloads use the random Quick Tunnel.
 - Registry: authenticated POST /api/register stores one validated HTTPS origin

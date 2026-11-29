@@ -691,11 +691,12 @@ without an account.
 
 ## WebDAV interface
 
-CLOUD mode advertises the current random Quick Tunnel at
-`davs://<current-tunnel>.trycloudflare.com/webdav/`. All new DAV mounts use
-the direct tunnel for browsing, reads, writes, moves and copies. A standard
-direct mount still has a 95 MiB single-PUT limit. The legacy WebDAV Worker
-remains available for old clients but is not used by the new mount helper.
+CLOUD mode advertises the permanent address
+`davs://webdav.storelimitless.workers.dev`. Ordinary direct mounts at this
+address still have a 95 MiB single-PUT application limit and Cloudflare's
+HTTP request-size ceiling. For large uploads, use the client bridge below:
+the file-manager address is constant and all DAV operations go directly to
+the automatically discovered Quick Tunnel, not through the account Worker.
 
 For multi-gigabyte uploads from GNOME Files, run on the client computer from
 the repository checkout:
@@ -704,17 +705,22 @@ the repository checkout:
 python -m core.webdav_endpoint --mount
 ```
 
-This performs one CDN registry lookup, starts a loopback-only adapter at
-`dav://127.0.0.1:8765/webdav/` and mounts it using gio. Keep the terminal open.
-To avoid even the discovery request, use the current HTTPS Quick Tunnel URL
-printed by the server:
+This performs an initial CDN registry lookup, starts a loopback-only adapter
+at `dav://127.0.0.1:8765/webdav/` and mounts it using gio. Keep the terminal
+open. The adapter refreshes discovery on demand after a 60-second cache
+interval or an upstream connection failure. New operations follow the latest
+registered tunnel without remounting; an in-flight operation remains pinned
+to its original tunnel. A failed in-flight upload must be retried.
+Only discovery requests use the registry Worker; file operations do not.
+For optional fixed-origin use without even a discovery request:
 
 ```bash
 python -m core.webdav_endpoint --mount --tunnel https://CURRENT.trycloudflare.com
 ```
 
-Replace CURRENT with the actual random tunnel hostname. Unmount the old
-Worker/direct mount first; restart the adapter after the tunnel changes.
+Replace CURRENT with the actual random tunnel hostname only in this optional
+fixed-origin mode. Unmount the old Worker/direct mount first. Automatic
+discovery mode does not need a new URL or a restart when the tunnel changes.
 Use `--port` to select another loopback port, or `--mount --direct` for the
 standard single-PUT mount. The bridge forwards ordinary DAV methods to the
 direct tunnel, splits PUT into authenticated requests of at most 8 MiB,
@@ -740,7 +746,7 @@ Public FTP is separate; LOCAL FTP is unchanged.
 - Browser file and folder share links use https://storelimitless.vercel.app/s/{share_id} and https://storelimitless.vercel.app/f/{share_id}.
 - Registry and raw public stream/download links use https://cdn.storelimitless.workers.dev.
   Existing CDN /s/ and /f/ links continue redirecting to the frontend for compatibility.
-- WebDAV: direct current Quick Tunnel at `/webdav/`; the legacy Worker root is retained only for older clients.
+- WebDAV: permanent Worker root for ordinary mounts; the large-file client bridge automatically discovers and connects directly to the current Quick Tunnel.
 - Actual API calls, uploads, media and downloads use the random Quick Tunnel.
 - Registry: authenticated POST /api/register stores one validated HTTPS origin
   in Workers KV; GET /api/current-upstream returns api_url and updated_at.

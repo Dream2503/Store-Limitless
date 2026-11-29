@@ -58,10 +58,10 @@ CLOUD_WEBDAV_ORIGIN = "https://webdav.storelimitless.workers.dev"
 
 
 def select_cloud_webdav(tunnel: str) -> tuple[str, str, bool]:
-    """Advertise the current direct tunnel; do not probe the DAV Worker."""
+    """Advertise the permanent DAV address; verify the direct backend."""
     origin = tunnel.rstrip("/")
     ready, reason = probe_webdav(origin, origin)
-    return origin + "/webdav/", reason, ready
+    return CLOUD_WEBDAV_ORIGIN, reason, ready
 
 
 DISCOVERY_URL = "https://cdn.storelimitless.workers.dev/api/current-upstream"
@@ -93,8 +93,8 @@ def discover_webdav() -> str:
 
 
 def cli() -> int:
-    parser = argparse.ArgumentParser(description="Mount StoreLimitless WebDAV through the current direct Quick Tunnel.")
-    parser.add_argument("--mount", action="store_true", help="Mount using the local chunking bridge (supports large PUTs)")
+    parser = argparse.ArgumentParser(description="Mount permanent StoreLimitless WebDAV with automatic direct tunnel discovery.")
+    parser.add_argument("--mount", action="store_true", help="Mount using the local chunking bridge with automatic tunnel refresh (supports large PUTs)")
     parser.add_argument("--direct", action="store_true", help="Use a standard direct DAV mount instead (single PUT limit applies)")
     parser.add_argument("--tunnel", help="Use the current https://*.trycloudflare.com origin directly, without a discovery request")
     parser.add_argument("--port", type=int, default=8765, help="Loopback bridge port (default 8765)")
@@ -107,7 +107,11 @@ def cli() -> int:
                 return subprocess.run(["gio", "mount", address], check=False).returncode
             from core.webdav_bridge import mount_bridge
             upstream = "https://" + urlsplit(address).hostname
-            return mount_bridge(upstream, args.port)
+            def resolve_origin():
+                return "https://" + urlsplit(discover_webdav()).hostname
+
+            return mount_bridge(upstream, args.port,
+                                resolver=None if args.tunnel else resolve_origin)
     except (ValueError, OSError, URLError) as error:
         print(f"WebDAV discovery or mount failed: {type(error).__name__}", file=sys.stderr)
         return 1

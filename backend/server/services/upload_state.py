@@ -19,7 +19,7 @@ from backend.database.redis_server import Redis
 from core.storage import Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.transfer import file_upload
-from core.utils.progress import Progress
+from core.transfers.progress import Progress
 
 BACKGROUND_UPLOAD_TASKS: set[Task[None]] = set()
 UPLOAD_JOB_TASKS: dict[str, Task[None]] = {}

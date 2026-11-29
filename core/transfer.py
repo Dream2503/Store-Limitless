@@ -10,13 +10,13 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from urllib.parse import ParseResult, parse_qs, urlparse
 
 from backend.database.models import File, User
-from core.utils.discord_ import Discord
+from core.discord_storage import Discord
 from core.utils import sanitize_sensitive_urls, write_log
-from core.utils.download_ import download_processed_link, download_unprocessed_link
-from core.utils.download_utils import download_google_drive_folder, is_google_drive_folder_url
-from core.utils.http_directory import download_http_directory, inspect_http_directory
-from core.utils.progress import Progress, upload_growing_file
-from core.utils.upload_manager import (
+from core.ingestion.download import download_processed_link, download_unprocessed_link
+from core.ingestion.sources import download_google_drive_folder, is_google_drive_folder_url
+from core.ingestion.http_directory import download_http_directory, inspect_http_directory
+from core.transfers.progress import Progress, upload_growing_file
+from core.ingestion.queue import (
     IngestionUploadTicket,
     cancel_ingestion_upload,
     enqueue_ingestion_upload,
@@ -123,7 +123,7 @@ async def link_upload(
 ) -> AsyncGenerator[Progress]:
     """Import a direct URL, YouTube link, or selected torrent files into Discord storage."""
 
-    from core.utils.download_utils import download_torrent
+    from core.ingestion.sources import download_torrent
 
     user: User | None = await User.get(file.username)
 

@@ -127,7 +127,7 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
     # Match desktop LOCAL mode: advertise the phone's active LAN address for
     # generated share links, while the WebView itself uses loopback.
     try:
-        from core.utils_ import get_local_ip
+        from core.runtime import get_local_ip
 
         local_ip = get_local_ip()
         if local_ip and local_ip != "127.0.0.1":
@@ -207,7 +207,7 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
                 await Storage.initialize_cache()
 
                 # Discord is the sole storage backend for this application.
-                from core.utils.discord_ import Discord
+                from core.discord_storage import Discord
 
                 if DISCORD_TOKEN and DISCORD_FILE_DUMP_ID:
                     await Discord.initialize_download_session()
@@ -282,7 +282,7 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
                 if tasks:
                     await asyncio.gather(*tasks, return_exceptions=True)
 
-                from core.utils.discord_ import Discord
+                from core.discord_storage import Discord
 
                 if discord_session_started:
                     try:

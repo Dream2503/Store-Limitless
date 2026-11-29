@@ -220,93 +220,6 @@ PY
     fi
 }
 
-node_supports_vite() {
-    command -v node >/dev/null 2>&1 || return 1
-    command -v npm >/dev/null 2>&1 || return 1
-
-    node --version | python3 -c '
-import sys
-parts = sys.stdin.read().strip().lstrip("v").split(".")
-try:
-    major, minor = int(parts[0]), int(parts[1])
-except (ValueError, IndexError):
-    raise SystemExit(1)
-supported = (major == 20 and minor >= 19) or (major == 22 and minor >= 12) or major > 22
-raise SystemExit(0 if supported else 1)
-'
-}
-
-ensure_node_runtime() {
-    if node_supports_vite; then
-        echo "==> Node $(node --version) and npm $(npm --version) are ready"
-        return
-    fi
-
-    echo "==> Installing a supported Node.js LTS runtime locally for this build"
-    local node_version="${NODE_RUNTIME_VERSION:-}"
-    local node_arch
-    local archive_name
-    local archive_path
-    local expected_sha
-    local node_dir="$ROOT/build/node-runtime"
-
-    # Reuse an already unpacked Node runtime before checking the network for
-    # a newer release. The runtime is only replaced when it is unavailable or
-    # no longer meets Vite's supported Node.js version requirements.
-    if [[ -z "$node_version" && -x "$node_dir/bin/node" && -x "$node_dir/bin/npm" ]]; then
-        local previous_path="$PATH"
-        export PATH="$node_dir/bin:$PATH"
-        if node_supports_vite; then
-            echo "==> Reusing cached Node $(node --version) and npm $(npm --version)"
-            return
-        fi
-        export PATH="$previous_path"
-    fi
-
-    if [[ -z "$node_version" ]]; then
-        node_version="$(curl -fsSL --retry 3 https://nodejs.org/dist/index.json | python3 -c '
-import json, sys
-for release in json.load(sys.stdin):
-    version = release.get("version", "")
-    major = int(version.lstrip("v").split(".")[0]) if version else 0
-    if release.get("lts") and major >= 22:
-        print(version)
-        break
-')"
-    fi
-    [[ -n "$node_version" ]] || die "Could not determine a supported Node.js LTS release. Set NODE_RUNTIME_VERSION explicitly."
-
-    [[ "$node_version" == v* ]] || node_version="v$node_version"
-    [[ "$node_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Invalid NODE_RUNTIME_VERSION '$node_version'."
-
-    case "$(uname -m)" in
-        x86_64|amd64) node_arch="x64" ;;
-        aarch64|arm64) node_arch="arm64" ;;
-        *) die "Automatic Node.js installation does not support architecture $(uname -m)." ;;
-    esac
-
-    archive_name="node-${node_version}-linux-${node_arch}.tar.xz"
-    archive_path="$ROOT/build/$archive_name"
-    if [[ ! -s "$archive_path" ]]; then
-        curl -fsSL --retry 3 "https://nodejs.org/dist/${node_version}/${archive_name}" -o "$archive_path" \
-            || die "Could not download Node.js ${node_version}."
-    else
-        echo "==> Reusing cached Node.js archive: $archive_path"
-    fi
-    expected_sha="$(curl -fsSL --retry 3 "https://nodejs.org/dist/${node_version}/SHASUMS256.txt" | awk -v filename="$archive_name" '$2 == filename {print $1; exit}')"
-    [[ "$expected_sha" =~ ^[a-fA-F0-9]{64}$ ]] || die "Could not find the official SHA-256 checksum for ${archive_name}."
-    printf '%s  %s\n' "$expected_sha" "$archive_path" | sha256sum -c - \
-        || die "Node.js archive checksum validation failed."
-
-    # Extract over the existing cached runtime without deleting its directory.
-    mkdir -p "$node_dir"
-    tar -xJf "$archive_path" -C "$node_dir" --strip-components=1
-    export PATH="$node_dir/bin:$PATH"
-
-    node_supports_vite || die "Downloaded Node.js is not compatible with the installed frontend toolchain."
-    echo "==> Node $(node --version) and npm $(npm --version) are ready"
-}
-
 install_playwright_linux_dependencies() {
     local python_executable="$1"
     local -a installer=("$python_executable" -m playwright install-deps chromium)
@@ -355,7 +268,8 @@ install_playwright_linux_dependencies() {
 ensure_build_prerequisites() {
     mkdir -p "$ROOT/build"
     install_system_prerequisites
-    ensure_node_runtime
+    command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 \
+        || die "Node.js is missing; invoke this worker through ./build.sh."
 
     if [[ "$BUILD_LINUX" == "1" ]]; then
         local probe_dir

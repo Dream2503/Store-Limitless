@@ -9,8 +9,8 @@ from shutil import rmtree
 from time import monotonic
 from uuid import uuid4
 
-from core.utils.torrent_performance import create_torrent_session
-from core.utils.torrent_window import metadata_parameters
+from core.torrent.performance import create_torrent_session
+from core.torrent.window import metadata_parameters
 
 CACHE_TTL = 900
 CACHE_ENTRIES = 8

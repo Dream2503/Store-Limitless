@@ -26,7 +26,7 @@ from backend.server.jwt_handler import OAuth2_scheme, create_access_token, get_c
 from backend.server.security import hash_password, verify_password
 from core.config import TRANSFER_PATH
 from core.storage import Database, Storage
-from core.utils.discord_ import Discord
+from core.discord_storage import Discord
 from core.transfer import file_upload
 from core.utils import write_log
 

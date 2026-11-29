@@ -17,10 +17,10 @@ from requests import Response, get
 
 from backend.database.models import File
 from core.config import IS_ANDROID, TRANSFER_PATH
-from core.utils.discord_ import Discord
+from core.discord_storage import Discord
 from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
-from core.utils.binaries import get_ffmpeg_path
-from core.utils.download_utils import (
+from core.runtime.binaries import get_ffmpeg_path
+from core.ingestion.sources import (
     download_torrent,
     ProcessedDownloadProgress,
     download_youtube_file,
@@ -30,8 +30,8 @@ from core.utils.download_utils import (
     stream_response
 )
 from core.utils.env import GOOGLE_API_KEY
-from core.utils.progress import Progress, upload_growing_file
-from core.utils.upload_manager import (
+from core.transfers.progress import Progress, upload_growing_file
+from core.ingestion.queue import (
     IngestionUploadTicket,
     cancel_ingestion_upload,
     enqueue_ingestion_upload,

@@ -36,12 +36,12 @@ from yt_dlp.utils import DownloadError
 
 from backend.database.models import Directory, File
 from core.config import TRANSFER_PATH
-from core.utils.discord_ import Discord
+from core.discord_storage import Discord
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
-from core.utils.progress import Progress, TransferRateTracker
-from core.utils.torrent_performance import create_torrent_session
-from core.utils.torrent_metadata import MetadataDiscovery
-from core.utils.upload_manager import (
+from core.transfers.progress import Progress, TransferRateTracker
+from core.torrent.performance import create_torrent_session
+from core.torrent.metadata import MetadataDiscovery
+from core.ingestion.queue import (
     UPLOAD_CONCURRENCY,
     IngestionUploadTicket,
     cancel_ingestion_upload,
@@ -1576,8 +1576,8 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
     if libtorrent is None:
         raise RuntimeError("Torrent downloading requires a server with libtorrent enabled")
 
-    from core.utils.torrent_window import metadata_parameters
-    from core.utils.torrent_disk_pipeline import ReadyParts, Part
+    from core.torrent.window import metadata_parameters
+    from core.torrent.pipeline import ReadyParts, Part
     from core.utils import read_chunk
 
     storage = Discord

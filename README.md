@@ -9,9 +9,9 @@ The web UI is branded **DriveBot** in places, while the overall application and 
 
 > **Scope:** This document covers the StoreLimitless application, including its internal backend, frontend, storage/transfer code, FTP interface,
 > runtime data, and packaging workflow. The separate Python SDK source package is not part of the tracked application tree. The unified root `build.sh`
-> is the only public release-build entry point: no arguments build four desktop executables, deploy the Vercel frontend, build Android, and publish all
-> five release assets; `frontend` updates only the Vercel frontend and APK; `backend` builds all desktop variants without deploying the Vercel frontend, and
-> updates all five release assets; `android` builds and replaces only the APK. The internal service under `backend/server/` is documented because the frontend, uploads, streaming, and FTP integration depend on it.
+> is the only public release-build entry point: no arguments build four desktop executables, deploy the Vercel frontend, build Android, and produce all
+> five local release artifacts; GitHub publication is allowed only to an authenticated private repository; `frontend` updates only the Vercel frontend and APK; `backend` builds all desktop variants without deploying the Vercel frontend, and
+> produces all five local artifacts; `android` builds only the APK. The internal service under `backend/server/` is documented because the frontend, uploads, streaming, and FTP integration depend on it.
 
 
 ---
@@ -232,37 +232,29 @@ generated caches, virtual environments, and dependency folders are deliberately 
 │   │   ├── security.py               # Password hashes and signed public tokens
 │   │   ├── utils.py                  # Input validation helpers
 │   │   ├── zip_stream.py             # Streaming ZIP64 archive writer
-│   │   └── routers/
-│   │       ├── __init__.py            # Router composition
-│   │       ├── accounts.py           # Registration, login, metadata
-│   │       ├── directories.py        # Directory/file operations, search, trash
-│   │       ├── public_routes.py      # Readiness, upload status, stream/download
-│   │       ├── uploads.py            # Browser uploads and URL-import jobs
-│   │       └── upload_state.py       # Redis upload-session and chunk coordination
-│   └── storelimitlessbackend/         # Next.js stable API proxy for CLOUD deployments
-│       ├── app/
-│       │   ├── api/register/route.ts  # Authenticated tunnel registration
-│       │   ├── health/route.ts       # Proxy registry health
-│       │   └── page.tsx              # Proxy project's minimal root page
-│       ├── proxy.ts                  # Routes API traffic to registered tunnel
-│       ├── package.json
-│       └── next.config.ts
+│   │   ├── routers/                 # HTTP endpoint definitions
+│   │   │   ├── accounts.py
+│   │   │   ├── directories.py
+│   │   │   ├── public_routes.py
+│   │   │   ├── uploads.py
+│   │   │   └── webdav.py
+│   │   └── services/
+│   │       └── upload_state.py      # Shared upload job/session state
 ├── core/
-│   ├── config.py                     # Hosting mode, paths, logging, runtime settings
-│   ├── storage.py                    # Discord storage interface and bounded local cache
-│   ├── main.py                       # Startup, service coordination, shutdown
-│   ├── stream.py                     # Remote-part reconstruction and byte ranges
-│   ├── transfer.py                   # File and link upload orchestration
-│   ├── utils_.py                     # Cache bookkeeping and shared helpers
-│   └── utils/
-│       ├── __init__.py
-│       ├── binaries.py               # Redis, FFmpeg, and Cloudflare helpers
-│       ├── discord_.py               # Discord storage backend
-│       ├── download_.py              # Public remote-link download dispatcher
-│       ├── download_utils.py         # Google Drive, YouTube, and libtorrent helpers
-│       ├── http_directory.py         # Recursive public HTTP directory-index importer
-│       ├── env.py                    # Credentials/configuration constants
-│       ├── progress.py               # Progress tracking and part uploader
+│   ├── main.py                     # Application lifecycle
+│   ├── config.py                   # Hosting mode and runtime configuration
+│   ├── cache.py                    # Stored-chunk LRU cache
+│   ├── storage.py                  # Storage/database abstractions
+│   ├── discord_storage.py          # Discord file-part transport
+│   ├── stream.py                   # Byte-range streaming
+│   ├── transfer.py                 # Transfer orchestration
+│   ├── registration_auth.py        # Tunnel registration key derivation
+│   ├── webdav_endpoint.py          # DAV discovery and mount CLI
+│   ├── runtime/                    # Process, networking and binary helpers
+│   ├── ingestion/                  # Remote sources, queues and HTTP directory imports
+│   ├── torrent/                    # Metadata, performance, piece windows and buffers
+│   ├── transfers/                  # Download coordination, progress and single flight
+│   └── utils/                      # Shared logging/MIME helpers and local-only env.py
 ├── data/
 │   ├── logs.lock                     # Runtime log-file lock
 │   ├── logs.log                      # Runtime application log
@@ -367,7 +359,7 @@ authenticated user's `Directory` and `File` records.
 
 ### 3. Discord storage and part size
 
-The application uses one storage implementation: `core.utils.discord_.Discord`. Files are uploaded to Discord in **10 MiB** (`10 * 1024 * 1024`)
+The application uses one storage implementation: `core.discord_storage.Discord`. Files are uploaded to Discord in **10 MiB** (`10 * 1024 * 1024`)
 parts. `Discord.MAX_PARALLEL_UPLOADS` controls simultaneous part uploads (currently four per active file), and `Discord.MAX_PARALLEL_DOWNLOADS` controls parallel reads. The
 `links` JSONB array stores one two-element pair for every part: the Discord message reference and a nullable CDN URL. Existing Discord message
 references are retained by the database migration, and CDN URLs can be refreshed from the message when they expire.
@@ -517,7 +509,7 @@ access, expired links, or unsupported or authenticated source pages may fail eve
 
 ### Torrent download and upload flow
 
-Torrent imports are implemented in `core/utils/download_utils.py`; `core/utils/download_.py` retains the public downloader interface used by
+Torrent imports are implemented in `core/ingestion/sources.py`; `core/ingestion/download.py` retains the public downloader interface used by
 `link_upload()`. The shared download utility contains the torrent engine integration, progress/name updates, safe path handling, temporary file
 staging,
 and the helpers used for direct HTTP (S), Google Drive, and YouTube downloads.
@@ -560,7 +552,7 @@ files as part of a torrent session, while the StoreLimitless file records are up
 
 ### How `file_upload()` works
 
-`core.transfer.file_upload()` uploads every file through the Discord client, delegating chunk processing to `upload_growing_file()` in `core.utils.progress`. That
+`core.transfer.file_upload()` uploads every file through the Discord client, delegating chunk processing to `upload_growing_file()` in `core.transfers.progress`. That
 helper coordinates reading the local file, uploads individual parts, updates progress, and records the resulting remote links. Unless invoked in
 intermediate mode, the function saves the completed file record and yields a final progress message containing its file ID.
 
@@ -568,7 +560,7 @@ The separate `link_upload()` function selects the supported downloader, streams 
 
 ### Upload progress
 
-`core.utils.progress.Progress` is a small shared object containing a name, status message, transferred byte count, and total byte count. Redis
+`core.transfers.progress.Progress` is a small shared object containing a name, status message, transferred byte count, and total byte count. Redis
 serializes progress so the HTTP status route can return updates to the frontend independently of the background transfer task.
 
 The tray measures source-download/receive and storage-upload throughput from separate cumulative byte counters. The shared growing-file uploader
@@ -580,7 +572,7 @@ shows that speed/ETA is still being calculated rather than inventing a rate. For
 confirmed ranges and bytes currently arriving in active chunk requests, so the **Downloaded** bar displays the client-to-server receive speed even
 while the server is waiting for a Discord upload slot. The **Uploaded to storage** bar measures the separate Discord transfer.
 
-`backend/server/routers/upload_state.py` contains the concurrency and session-state logic for browser chunk uploads. It tracks background tasks
+`backend/server/services/upload_state.py` contains the concurrency and session-state logic for browser chunk uploads. It tracks background tasks
 strongly, coordinates range updates with a Redis lock, waits for contiguous input bytes, and cleans up session keys and temporary files when the job
 ends.
 
@@ -1431,6 +1423,8 @@ Run **only `./build.sh`** for release builds. It coordinates the desktop PyInsta
 
 ### Build modes
 
+**Credential safety:** The current packaged desktop and Android runtimes contain private server credentials. All five outputs are built under `build/releases/`. `BUILD_PUBLISH=auto` (default) publishes only if GitHub CLI confirms the target repository is private; otherwise the artifacts remain local. Set `BUILD_PUBLISH=0` for local builds without GitHub release authentication, or `BUILD_PUBLISH=1` to require an authenticated private release target. Existing GitHub release assets are not deleted by this guard. Do not distribute secret-bearing builds publicly. `./build.sh organize` performs local cleanup only; normal builds also relocate known legacy generated paths automatically.
+
 | Command | Desktop builds | Vercel deployment | Android APK | GitHub release update |
 |---|---|---|---|---|
 | `./build.sh` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | Frontend project | Always | Replaces all five assets |
@@ -1530,7 +1524,7 @@ not rebuilt.
 
 ### Build caches and release outputs
 
-For older checkouts, stop running builds and run `python3 scripts/internal/organize-local.py` once to relocate legacy generated directories, release assets and build logs. The organizer never overwrites artifacts; it archives nonempty stale Vercel backups and conflicting outputs. Actual Vercel project links, local credentials, runtime data, the SDK checkout and source directories are retained. Android's generated web assets live in `build/android/generated/frontend-assets/`, separate from tracked licensing assets.
+For older checkouts, stop running builds and run `./build.sh organize` once to relocate legacy generated directories, release assets and build logs. The organizer never overwrites artifacts; it archives nonempty stale Vercel backups and conflicting outputs. Actual Vercel project links, local credentials, runtime data, the SDK checkout and source directories are retained. Android's generated web assets live in `build/android/generated/frontend-assets/`, separate from tracked licensing assets.
 
 The unified builder preserves reusable toolchains and build outputs between runs. The desktop worker retains its Linux virtual environment and pip
 cache, Wine prefix, Windows Python installation and pip cache, per-OS/per-HOST PyInstaller work/dist directories, fingerprinted HOST overlays,
@@ -1769,7 +1763,7 @@ The SDK installer accepts the Android SDK licences non-interactively.
 
 ### Build the Android release APK locally
 
-From the repository root, update `main` and run the unified build in Android-only mode. This builds the APK and replaces only the Android asset on the GitHub release without deploying Vercel:
+From the repository root, update `main` and run the unified build in Android-only mode. This builds the APK locally without deploying Vercel; an authenticated private repository may receive the APK if publication is enabled:
 
 ```bash
 git switch main
@@ -1994,14 +1988,14 @@ This project should be treated as a self-hosted application that requires securi
 - **New account behavior:** `backend/server/routers/accounts.py`, `backend/server/jwt_handler.py`, `backend/server/security.py`, and
   `backend/database/models/user.py`.
 - **Browser upload behavior and cross-device tray synchronization:** `frontend/src/pages/dashboard/components/UploadModal.jsx`,
-  `frontend/src/pages/dashboard/hooks/useUploadJobs.js`, `backend/server/routers/uploads.py`, `backend/server/routers/upload_state.py`,
-  `backend/server/routers/public_routes.py`, and `core/utils/progress.py`. Keep the username-to-job Redis index and ownership checks aligned with the
+  `frontend/src/pages/dashboard/hooks/useUploadJobs.js`, `backend/server/routers/uploads.py`, `backend/server/services/upload_state.py`,
+  `backend/server/routers/public_routes.py`, and `core/transfers/progress.py`. Keep the username-to-job Redis index and ownership checks aligned with the
   API contract.
-- **Discord storage behavior:** implement and test the direct storage implementation in `core/utils/discord_.py` and its shared cache interface in `core/storage.py`.
+- **Discord storage behavior:** implement and test the direct storage implementation in `core/discord_storage.py` and its shared cache interface in `core/storage.py`.
 - **Dashboard directory data, refresh, and recursive sizes:** `frontend/src/pages/dashboard/hooks/useDashboardData.js` and the authenticated
   `GET /auth/tree` endpoint in `backend/server/routers/directories.py`. Keep the full-tree response fields (`directories`, `files`, and
   `storage_used_bytes`) aligned with the hook. Preserve `GET /auth/directory` for targeted updates after local mutations.
-- **Chunk layout or streaming behavior:** `core/storage.py`, `core/transfer.py`, `core/utils/progress.py`, and `core/stream.py`. Keep upload chunk
+- **Chunk layout or streaming behavior:** `core/storage.py`, `core/transfer.py`, `core/transfers/progress.py`, and `core/stream.py`. Keep upload chunk
   sizing and stream part calculations consistent.
 - **FTP semantics:** `backend/ftp/filesystem/filesystem.py` and its upload/download adapters.
 - **Runtime URLs or packaging:** `core/main.py`, `core/config.py`, `backend/server/frontend.py`, `frontend/src/App.jsx` and its API URL resolution,
@@ -2106,7 +2100,7 @@ For licensing terms, see the repository's `LICENSE` file.
 
 - Torrent selection tasks now expose per-file download progress and per-file sequential upload progress in the upload tray. The selection dialog
   closes as soon as the first selected torrent job is accepted, while the task continues in the background.
-- Upload concurrency is configured through `Discord.MAX_PARALLEL_UPLOADS` in `core/utils/discord_.py`.
+- Upload concurrency is configured through `Discord.MAX_PARALLEL_UPLOADS` in `core/discord_storage.py`.
 - Torrent file-level progress is persisted with the child upload status so the tray can show individual status, byte counts, and progress bars rather
   than only a batch-level percentage.
 - Streaming storage-chunk reads use a bounded long timeout and retry policy, Discord CDN reads retry incomplete responses without a fixed total-read
@@ -2127,4 +2121,4 @@ For licensing terms, see the repository's `LICENSE` file.
   Cloudflare tunnel. The allowlist is in `backend/server/routers/public_routes.py` and must be kept in sync with the deployed frontend origin.
 - The Redis process started by StoreLimitless writes stdout/stderr to `logs.log`; discord.py's default console logging handler is disabled so client and
   gateway messages can flow through the application's file logger. Expected Cloudflare disconnect noise is filtered from application logs.
-- Running `./build.sh` without arguments builds all four desktop variants, deploys the Vercel frontend, builds Android and publishes the selected release assets. The internal desktop builder retains its platform flags.
+- Running `./build.sh` without arguments builds all four desktop variants, deploys the Vercel frontend, builds Android and produces all five local artifacts. The internal desktop builder retains its platform flags.

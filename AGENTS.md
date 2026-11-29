@@ -97,10 +97,12 @@ Use this map to find likely entry points. Confirm current paths and responsibili
 | `core/main.py` | Application startup/shutdown and coordination of API, frontend, FTP, Redis, and storage services |
 | `core/config.py` | Runtime paths and configuration constants |
 | `core/storage.py` | Shared storage/database abstractions and access points |
-| `core/utils.py`, `core/utils_/` | Shared utilities and runtime helpers |
-| `core/utils/discord_.py` | Discord-backed file-part storage integration |
+| `core/utils/`, `core/runtime/`, `core/cache.py` | Shared utilities, process lifecycle and synchronized cache |
+| `core/discord_storage.py` | Discord-backed file-part storage integration |
 | `backend/server/app.py` | FastAPI application construction and middleware |
-| `backend/server/routers/` | HTTP route modules for accounts, directories, uploads, public routes, and related APIs |
+| `backend/server/routers/` | HTTP endpoints for accounts, files, uploads, public routes and WebDAV |
+| `backend/server/services/` | API service and upload-job state |
+| `core/ingestion/`, `core/torrent/`, `core/transfers/` | Remote import, torrent primitives, and transfer coordination |
 | `backend/server/security.py`, `jwt_handler.py` | Password/public-token security and authentication token handling |
 | `backend/database/connection.py` | PostgreSQL pool, schema initialization, and migrations |
 | `backend/database/models/` | User, directory, and file persistence operations |
@@ -158,7 +160,7 @@ When investigating a feature, use repository-wide search to find all references 
 - Cancellation must be safe against in-flight work and database finalization. Do not leave a partial file record or orphaned temporary state.
 - For remote imports, inspect the source-specific downloader and its integration with the common upload path.
 - For streaming changes, inspect byte-range parsing, seeking, cache behavior, Discord reads, HTTP response headers, browser player behavior, and Android playback separately. Do not infer Android behavior from desktop browser behavior.
-- For HTTP directory imports, inspect `core/utils/http_directory.py`, `core/utils/playwright_runtime.py`, the Playwright startup check in `core/main.py`, and `storelimitless-backend.spec`. PyInstaller must collect the Playwright Python package and its bundled Node driver; Chromium itself is downloaded into the target user's persistent cache at executable startup. On Linux, dependency validation must inspect both the full Chromium executable and the separate `chromium_headless_shell` executable that headless launches use. If launch validation fails despite a clean `ldd` check, rerun the idempotent Chromium installer to repair a partial/missing headless-shell download, rerun Playwright's host dependency installer once, and perform a fresh headless launch check. Keep this setup optional to ordinary API startup, but surface detailed failure diagnostics and retry it when an HTTP directory is imported.
+- For HTTP directory imports, inspect `core/ingestion/http_directory.py`, `core/ingestion/browser.py`, the Playwright startup check in `core/main.py`, and `storelimitless-backend.spec`. PyInstaller must collect the Playwright Python package and its bundled Node driver; Chromium itself is downloaded into the target user's persistent cache at executable startup. On Linux, dependency validation must inspect both the full Chromium executable and the separate `chromium_headless_shell` executable that headless launches use. If launch validation fails despite a clean `ldd` check, rerun the idempotent Chromium installer to repair a partial/missing headless-shell download, rerun Playwright's host dependency installer once, and perform a fresh headless launch check. Keep this setup optional to ordinary API startup, but surface detailed failure diagnostics and retry it when an HTTP directory is imported.
 - A UI progress change is not complete unless the underlying API/job state supports it reliably.
 
 ## 6. Frontend and API contract rules
@@ -251,9 +253,9 @@ The root `build.sh` is not a harmless compile shortcut:
 
 | Command | Current documented effect |
 |---|---|
-| `./build.sh` | Builds Linux/Windows LOCAL and CLOUD desktop executables, deploys the Vercel frontend, builds Android, and publishes the five release assets |
+| `./build.sh` | Builds Linux/Windows LOCAL and CLOUD desktop executables, deploys the Vercel frontend, builds Android, and builds all five local release artifacts |
 | `./build.sh frontend` | Deploys the Vercel frontend, builds Android, and replaces only the APK release asset |
-| `./build.sh backend` | Builds the four desktop executables, builds Android, and publishes release assets without deploying Vercel |
+| `./build.sh backend` | Builds the four desktop executables, builds Android, and produces release artifacts without deploying Vercel |
 | `./build.sh android` | Builds Android and replaces only the APK release asset |
 
 Normal invocations preserve reusable build files and caches: do not add `gradle clean`, remove release directories, clear PyInstaller work/dist directories, delete SDK binary versions, or prune unrelated GitHub release attachments. Desktop executables are reused when source, frontend (for LOCAL), toolchain, and installed-package fingerprints match. Tool archives are reused when already cached; dependency managers update existing environments in place. Desktop executables, frontend outputs, and Android APKs use input fingerprints or Gradle's up-to-date checks to skip unchanged work. Android versionCode advances only when APK inputs change. Do not add destructive cleanup of build/cache paths unless the user explicitly requests a clean rebuild.
@@ -363,3 +365,5 @@ Required maintenance procedure:
 - **2026-11-29:** Consolidate Android state, release artifacts, build logs and Vercel temporary context backups under build/. Move Worker source to backend/cloudflare/. Keep runtime data, credentials, SDK checkout and tracked Android license assets intact. Use the local organizer for legacy generated paths; do not blindly delete backups or overwrite artifacts.
 
 - **2026-11-29:** All tracked application README documentation lives in the repository-root README.md, including Android architecture, native playback, prerequisites, APK build and diagnostics. Do not add component README files; use sections in the root README. The independent SDK repository retains its own README.
+
+- **2026-11-29:** Organize runtime, ingestion, torrents, transfers, Discord storage and upload state by domain; update internal imports. Keep `core/utils/env.py` unchanged. Root build.sh bootstraps Node once, owns the local layout organizer (`./build.sh organize`), invokes the Cloudflare deploy Python directly, validates all selected executable/APK outputs, and refuses public release publication of credential-bearing artifacts. Default BUILD_PUBLISH=auto; use 0 for local output or 1 to require a verified private target. Do not create extra wrappers or test files.

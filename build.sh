@@ -19,6 +19,100 @@ GITHUB_RELEASE_TAG="${GITHUB_RELEASE_TAG:-v$VERSION}"
 GITHUB_REPO="${GITHUB_REPO:-Dream2503/Store-Limitless}"
 LOG_FILE="$ROOT/build/logs/build.log"
 
+organize_local_layout() {
+    python3 - "$ROOT" <<'PY_LAYOUT'
+"""Relocate known legacy local build paths without overwriting user data."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import sys
+
+ROOT = Path(sys.argv[1]).resolve()
+BUILD = ROOT / "build"
+
+
+def exists(path: Path) -> bool:
+    return path.exists() or path.is_symlink()
+
+
+def tracked(path: Path) -> bool:
+    result = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "--", path.relative_to(ROOT).as_posix()],
+        check=True, capture_output=True, text=True,
+    )
+    return bool(result.stdout.strip())
+
+
+def main() -> None:
+    BUILD.mkdir(exist_ok=True)
+    archive = None
+
+    def relocate(source: Path, destination: Path | None = None) -> None:
+        nonlocal archive
+        if not exists(source):
+            return
+        if tracked(source):
+            print(f"Skipped tracked source: {source.relative_to(ROOT)}")
+            return
+        if destination is None or exists(destination):
+            if archive is None:
+                archive = Path(tempfile.mkdtemp(prefix="legacy-", dir=BUILD))
+            destination = archive / source.relative_to(ROOT)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(source), str(destination))
+        print(f"Moved {source.relative_to(ROOT)} -> {destination.relative_to(ROOT)}")
+
+    old_android = ROOT / ".android-build"
+    new_android = BUILD / "android"
+    # Preserve the highest Android version counter when both workspaces exist.
+    if old_android.is_dir() and new_android.is_dir():
+        def read_version(directory):
+            try:
+                return int((directory / "android-version-code.txt").read_text(encoding="ascii"))
+            except (OSError, ValueError):
+                return 0
+        if read_version(old_android) > read_version(new_android):
+            (new_android / "android-version-code.txt").write_text(
+                str(read_version(old_android)) + "\n", encoding="ascii")
+            (new_android / "android-version-fingerprint.txt").unlink(missing_ok=True)
+    relocate(old_android, new_android)
+    relocate(ROOT / "releases", BUILD / "releases")
+    for name in ("build.log", "build-desktop.log"):
+        relocate(ROOT / name, BUILD / "logs" / name)
+    # Backups can contain a genuine project link. Delete only empty directories.
+    for backup in sorted(ROOT.glob(".vercel-context-backup.*")):
+        if backup.is_dir() and not backup.is_symlink() and not any(backup.iterdir()) and not tracked(backup):
+            backup.rmdir()
+            print(f"Removed empty backup: {backup.name}")
+        else:
+            relocate(backup, BUILD / "vercel" / backup.name.replace(".vercel-context-backup.", "context-backup."))
+    for backup in sorted(ROOT.glob(".vercelignore.backup.*")):
+        relocate(backup, BUILD / "vercel" / backup.name.lstrip("."))
+    # Old Gradle Sync put web output beside tracked licenses.
+    assets = ROOT / "android" / "app" / "src" / "main" / "assets"
+    for name in ("assets", "config.js", "index.html", "vite.svg"):
+        relocate(assets / name)
+    relocate(ROOT / "android" / "pyaes")
+    relocate(ROOT / "android" / ".gradle", BUILD / "android" / "project-cache")
+    relocate(ROOT / "android" / "build")
+    relocate(ROOT / "android" / "app" / "build")
+    print("Local layout organized. Credentials, runtime data, SDK and tracked source retained.")
+
+
+if __name__ == "__main__":
+    main()
+PY_LAYOUT
+}
+
+# A standalone cleanup does not build, deploy, or publish.
+if [[ "${1:-}" == "organize" && "$#" == 1 ]]; then
+    organize_local_layout
+    exit 0
+fi
+if [[ "$#" -le 1 ]]; then
+    case "${1:-all}" in all|frontend|backend|android) organize_local_layout ;; esac
+fi
 mkdir -p "$ROOT/build/logs"
 exec > >(tee -a "$LOG_FILE") 2>&1
 
@@ -44,30 +138,31 @@ usage() {
 Usage:
   ./build.sh
       Build Linux LOCAL/CLOUD and Windows LOCAL/CLOUD executables,
-      deploy the Vercel frontend, build Android, and publish all five assets.
+      deploy the Vercel frontend, build Android, and validate all five local artifacts.
 
   ./build.sh frontend
-      Deploy the Vercel frontend and build Android. Replace only
-      StoreLimitless.apk on the existing GitHub release; preserve all
-      four Linux/Windows assets exactly as they are.
+      Deploy the Vercel frontend and build Android; preserve desktop artifacts.
 
   ./build.sh backend
       Build all four Linux/Windows executables, leave Vercel unchanged,
-      build Android, and publish all five release assets.
+      build Android, and validate all five local artifacts.
 
   ./build.sh proxy
       Deploy only the Cloudflare CDN and WebDAV Workers. No desktop/Android builds, frontend
       deployment or GitHub release publishing.
 
+  ./build.sh organize
+      Relocate old generated files into build/ without building or publishing.
+
   ./build.sh android
-      Build Android only and replace StoreLimitless.apk on the GitHub release.
-      Preserve the four Linux/Windows assets and every other release asset.
+      Build Android only; preserve the four Linux/Windows artifacts.
 
 Environment overrides:
   VERSION=0.1.0
   GITHUB_RELEASE_TAG=v0.1.0
   GITHUB_REPO=Dream2503/Store-Limitless
   BUILD_JOBS=4 (desktop PyInstaller workers; defaults to all four variants concurrently)
+  BUILD_PUBLISH=auto (publish only to private repositories; 0 = local output, 1 = require private publication)
 USAGE
 }
 
@@ -99,7 +194,11 @@ case "$MODE" in
     proxy)
         # Dispatch before desktop/Android prerequisites or GitHub release checks.
         log "Deploying Cloudflare CDN and WebDAV Workers"
-        bash "$ROOT/scripts/internal/build-cloudflare.sh"
+        DEPLOY_PYTHON="${STORELIMITLESS_DEPLOY_PYTHON:-python3}"
+        if [[ -z "${STORELIMITLESS_DEPLOY_PYTHON:-}" && -x "$ROOT/.venv/bin/python" ]]; then
+            DEPLOY_PYTHON="$ROOT/.venv/bin/python"
+        fi
+        "$DEPLOY_PYTHON" "$ROOT/scripts/internal/deploy-cloudflare.py"
         exit 0
         ;;
     android)
@@ -113,7 +212,7 @@ case "$MODE" in
         ;;
     *)
         usage
-        die "Unknown build mode '$MODE'. Use no argument, 'frontend', 'backend', 'proxy', or 'android'."
+        die "Unknown build mode '$MODE'. Use no argument, 'frontend', 'backend', 'proxy', 'android', or 'organize'."
         ;;
 esac
 
@@ -132,25 +231,41 @@ done
 [[ -f "$ROOT/core/utils/env.py" ]] || die "Missing core/utils/env.py."
 [[ -f "$ROOT/android/build_android.py" ]] || die "Missing android/build_android.py."
 
-for tool in bash python3 gh; do
+for tool in bash python3 git; do
     command -v "$tool" >/dev/null 2>&1 || die "Required tool '$tool' is missing."
 done
 
-log "Checking GitHub authentication"
-gh auth status --hostname github.com >/dev/null 2>&1 \
-    || die "GitHub CLI is not authenticated. Run 'gh auth login' with access to $GITHUB_REPO."
+# The desktop and Android packages embed local backend credentials. Never
+# upload those artifacts to a public repository. Local builds still work.
+BUILD_PUBLISH="${BUILD_PUBLISH:-auto}"
+case "$BUILD_PUBLISH" in
+    auto|0|1) ;;
+    *) die "BUILD_PUBLISH must be auto, 0 or 1." ;;
+esac
+PUBLISH_RELEASE=0
+if [[ "$BUILD_PUBLISH" != "0" ]]; then
+    if command -v gh >/dev/null 2>&1 && gh auth status --hostname github.com >/dev/null 2>&1 \
+        && [[ "$(gh repo view "$GITHUB_REPO" --json isPrivate --jq .isPrivate 2>/dev/null || true)" == "true" ]]; then
+        PUBLISH_RELEASE=1
+    elif [[ "$BUILD_PUBLISH" == "1" ]]; then
+        die "Publishing credential-bearing binaries requires an authenticated private GitHub repository."
+    else
+        log "Release publishing disabled: repository is public or private access could not be verified. Building local artifacts."
+    fi
+fi
 
 export VERSION
 export GITHUB_RELEASE_TAG
 export GITHUB_REPO
 
-frontend_node_supported() {
+node_supports_vite() {
     command -v node >/dev/null 2>&1 || return 1
     command -v npm >/dev/null 2>&1 || return 1
-    node --version 2>/dev/null | python3 -c '
+
+    node --version | python3 -c '
 import sys
+parts = sys.stdin.read().strip().lstrip("v").split(".")
 try:
-    parts = sys.stdin.read().strip().lstrip("v").split(".")
     major, minor = int(parts[0]), int(parts[1])
 except (ValueError, IndexError):
     raise SystemExit(1)
@@ -160,22 +275,77 @@ raise SystemExit(0 if supported else 1)
 }
 
 ensure_frontend_node_runtime() {
-    if frontend_node_supported; then
-        return 0
+    if node_supports_vite; then
+        echo "==> Node $(node --version) and npm $(npm --version) are ready"
+        return
     fi
 
-    local candidate
-    local previous_path="$PATH"
-    for candidate in "$ROOT/build/node-runtime" "$ROOT/build/node-runtime-vercel"; do
-        [[ -x "$candidate/bin/node" && -x "$candidate/bin/npm" ]] || continue
-        export PATH="$candidate/bin:$previous_path"
-        if frontend_node_supported; then
-            log "Reusing cached Node $(node --version) and npm $(npm --version) from $candidate"
-            return 0
-        fi
+    for tool in curl tar sha256sum; do
+        command -v "$tool" >/dev/null 2>&1 || die "Node.js bootstrap requires '$tool'."
     done
-    export PATH="$previous_path"
-    die "Node.js 20.19+ or 22.12+ is required. No compatible system or cached Node.js runtime was found."
+    log "Installing a supported Node.js LTS runtime locally for this build"
+    local node_version="${NODE_RUNTIME_VERSION:-}"
+    local node_arch
+    local archive_name
+    local archive_path
+    local expected_sha
+    local node_dir="$ROOT/build/node-runtime"
+
+    # Reuse an already unpacked Node runtime before checking the network for
+    # a newer release. The runtime is only replaced when it is unavailable or
+    # no longer meets Vite's supported Node.js version requirements.
+    if [[ -z "$node_version" && -x "$node_dir/bin/node" && -x "$node_dir/bin/npm" ]]; then
+        local previous_path="$PATH"
+        export PATH="$node_dir/bin:$PATH"
+        if node_supports_vite; then
+            echo "==> Reusing cached Node $(node --version) and npm $(npm --version)"
+            return
+        fi
+        export PATH="$previous_path"
+    fi
+
+    if [[ -z "$node_version" ]]; then
+        node_version="$(curl -fsSL --retry 3 https://nodejs.org/dist/index.json | python3 -c '
+import json, sys
+for release in json.load(sys.stdin):
+    version = release.get("version", "")
+    major = int(version.lstrip("v").split(".")[0]) if version else 0
+    if release.get("lts") and major >= 22:
+        print(version)
+        break
+')"
+    fi
+    [[ -n "$node_version" ]] || die "Could not determine a supported Node.js LTS release. Set NODE_RUNTIME_VERSION explicitly."
+
+    [[ "$node_version" == v* ]] || node_version="v$node_version"
+    [[ "$node_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Invalid NODE_RUNTIME_VERSION '$node_version'."
+
+    case "$(uname -m)" in
+        x86_64|amd64) node_arch="x64" ;;
+        aarch64|arm64) node_arch="arm64" ;;
+        *) die "Automatic Node.js installation does not support architecture $(uname -m)." ;;
+    esac
+
+    archive_name="node-${node_version}-linux-${node_arch}.tar.xz"
+    archive_path="$ROOT/build/$archive_name"
+    if [[ ! -s "$archive_path" ]]; then
+        curl -fsSL --retry 3 "https://nodejs.org/dist/${node_version}/${archive_name}" -o "$archive_path" \
+            || die "Could not download Node.js ${node_version}."
+    else
+        echo "==> Reusing cached Node.js archive: $archive_path"
+    fi
+    expected_sha="$(curl -fsSL --retry 3 "https://nodejs.org/dist/${node_version}/SHASUMS256.txt" | awk -v filename="$archive_name" '$2 == filename {print $1; exit}')"
+    [[ "$expected_sha" =~ ^[a-fA-F0-9]{64}$ ]] || die "Could not find the official SHA-256 checksum for ${archive_name}."
+    printf '%s  %s\n' "$expected_sha" "$archive_path" | sha256sum -c - \
+        || die "Node.js archive checksum validation failed."
+
+    # Extract over the existing cached runtime without deleting its directory.
+    mkdir -p "$node_dir"
+    tar -xJf "$archive_path" -C "$node_dir" --strip-components=1
+    export PATH="$node_dir/bin:$PATH"
+
+    node_supports_vite || die "Downloaded Node.js is not compatible with the installed frontend toolchain."
+    echo "==> Node $(node --version) and npm $(npm --version) are ready"
 }
 
 prepare_frontend_dependencies() {
@@ -285,6 +455,10 @@ try:
             "assets/runtime/mobile-env.json",
             "assets/runtime/postgres-ca.crt",
             "assets/runtime/build-info.json",
+            "assets/index.html",
+            "assets/config.js",
+            "assets/licenses/COPYING.LGPLv2.1",
+            "assets/licenses/FFmpeg-Media3-NOTICE.txt",
         }
         missing = required - names
         if missing:
@@ -344,7 +518,7 @@ printf 'Version: %s\n' "$VERSION"
 printf 'Release: %s\n' "$GITHUB_RELEASE_TAG"
 printf 'Target:  %s\n' "$GITHUB_REPO"
 
-if [[ "$MODE" == "frontend" ]]; then
+if [[ "$MODE" == "frontend" && "$PUBLISH_RELEASE" == "1" ]]; then
     # Do this before deployment/building so frontend mode cannot create a
     # partial release or accidentally claim that desktop assets were rebuilt.
     validate_existing_desktop_release_assets
@@ -410,16 +584,15 @@ if ! wait_for_workers; then
     die "One or more build stages failed. Check build/logs/build.log, build/logs/build-desktop.log, and the Android/Gradle output above. GitHub release publishing was skipped."
 fi
 
-validate_desktop_outputs_if_requested=0
 if [[ "$BUILD_DESKTOP" == "1" ]]; then
     validate_desktop_outputs
 fi
 validate_android_output
 
+if [[ "$PUBLISH_RELEASE" == "1" ]]; then
 ensure_github_release
 
 if [[ "$PUBLISH_ALL" == "1" ]]; then
-    validate_desktop_outputs
 
     RELEASE_ASSETS=()
     while IFS= read -r asset; do
@@ -444,14 +617,20 @@ else
 fi
 
 verify_release_has_assets
+else
+    log "Build artifacts retained locally; no GitHub release assets uploaded."
+fi
 
 printf '\n\033[1;32m============================================================\033[0m\n'
 printf '\033[1;32m StoreLimitless %s build completed\033[0m\n' "$MODE"
 printf '\033[1;32m============================================================\033[0m\n'
-printf 'GitHub release: https://github.com/%s/releases/tag/%s\n' "$GITHUB_REPO" "$GITHUB_RELEASE_TAG"
+if [[ "$PUBLISH_RELEASE" == "1" ]]; then
+    printf 'GitHub release: https://github.com/%s/releases/tag/%s\n' "$GITHUB_REPO" "$GITHUB_RELEASE_TAG"
+fi
 printf 'Android APK:    %s\n' "$APK_ASSET"
 if [[ "$PUBLISH_ALL" == "1" ]]; then
-    printf 'Desktop assets: 2 Linux + 2 Windows\n'
+    printf 'Desktop assets:\n'
+    desktop_release_assets | sed 's/^/  /'
 else
     printf 'Desktop assets: unchanged\n'
 fi

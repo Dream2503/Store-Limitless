@@ -15,8 +15,8 @@ from typing import Any, Literal, cast, TYPE_CHECKING
 
 from backend.database.connection import POOL, DirectoryDict, FileDict
 from core.utils import JsonObject, write_log
-from core.utils.progress import Progress
-from core.utils.single_flight import SingleFlight
+from core.transfers.progress import Progress
+from core.transfers.single_flight import SingleFlight
 
 if TYPE_CHECKING:
     from backend.database.models import User, Directory, File

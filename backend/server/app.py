@@ -98,7 +98,7 @@ class RequestFlowLoggingMiddleware:
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    from core.utils.download_utils import warm_torrent_metadata_discovery, close_torrent_metadata_discovery
+    from core.ingestion.sources import warm_torrent_metadata_discovery, close_torrent_metadata_discovery
 
     try:
         # DHT bootstrap happens on native threads while the server is idle.

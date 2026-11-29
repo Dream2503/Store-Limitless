@@ -27,9 +27,9 @@ from backend.server.zip_stream import VirtualZip64Archive, ZipStreamEntry, strea
 from core.storage import Database
 from core.stream import Stream, get_playback_metrics
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
-from core.utils.discord_ import Discord
-from core.utils.progress import Progress
-from .upload_state import get_upload_job_metadata
+from core.discord_storage import Discord
+from core.transfers.progress import Progress
+from backend.server.services.upload_state import get_upload_job_metadata
 
 router: APIRouter = APIRouter()
 

@@ -9,10 +9,10 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from core.config import TRANSFER_PATH
-from core.utils_ import CACHE_IO_LOCK, clear_cache_directory, part_path, restore_cache_index, update_cache_entry
+from core.cache import CACHE_IO_LOCK, clear_cache_directory, part_path, restore_cache_index, update_cache_entry
 
 if TYPE_CHECKING:
-    from core.utils.progress import Progress
+    from core.transfers.progress import Progress
 
 
 class Storage:

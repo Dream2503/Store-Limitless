@@ -16,7 +16,7 @@ from typing import Any
 from backend.database.models.file import File
 from core.storage import Storage, Database
 from core.utils import sanitize_sensitive_urls, write_log
-from core.utils_ import part_path
+from core.cache import part_path
 
 
 _PLAYBACK_SESSION_TTL_SECONDS = 30 * 60
@@ -160,7 +160,7 @@ class Stream:
         progressive: bool = False,
     ) -> None:
         self.file = file
-        from core.utils.discord_ import Discord
+        from core.discord_storage import Discord
         self.storage = Discord
         self.chunk_size = int(self.storage.MAX_SIZE)
         self.is_media3 = bool(is_media3)
@@ -454,7 +454,7 @@ class Stream:
         cached_bytes = bytearray() if cache_complete_part else None
         received = 0
         request_started, bytes_received = self._callbacks(index)
-        from core.utils.download_manager import (
+        from core.transfers.download_manager import (
             PRIORITY_PLAYBACK_REQUEST,
             iter_with_download_slot,
         )
@@ -492,7 +492,7 @@ class Stream:
     async def _stream_legacy_range(self) -> AsyncGenerator[bytes]:
         """Retain the original whole-part ordered path for non-Media3 clients."""
 
-        from core.utils.download_manager import (
+        from core.transfers.download_manager import (
             PRIORITY_PLAYBACK_REQUEST,
             ordered_parallel_downloads,
         )
@@ -562,7 +562,7 @@ class Stream:
                 yield part
             return
 
-        from core.utils.download_manager import (
+        from core.transfers.download_manager import (
             PRIORITY_NEXT_CHUNK,
             ordered_parallel_downloads,
         )

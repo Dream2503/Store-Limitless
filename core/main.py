@@ -30,9 +30,9 @@ from core.config import HOST, TRANSFER_PATH
 from core.storage import Storage, Database
 from core.webdav_endpoint import select_cloud_webdav
 from core.utils import sanitize_sensitive_urls, write_log
-from core.utils.binaries import start_cloudflare_tunnel, start_redis_server
-from core.utils.discord_ import Discord
-from core.utils_ import get_local_ip, stop_process, ensure_frontend_dependencies, register_cloudflare_backend_tunnel
+from core.runtime.binaries import start_cloudflare_tunnel, start_redis_server
+from core.discord_storage import Discord
+from core.runtime import get_local_ip, stop_process, ensure_frontend_dependencies, register_cloudflare_backend_tunnel
 
 
 def _release_port(port: int) -> None:
@@ -190,7 +190,7 @@ async def main() -> None:
     # This feature is optional, so an offline browser download must not prevent
     # the ordinary storage API from starting.
     try:
-        from core.utils.playwright_runtime import ensure_playwright_chromium
+        from core.ingestion.browser import ensure_playwright_chromium
 
         chromium_path = await to_thread(ensure_playwright_chromium)
         write_log(

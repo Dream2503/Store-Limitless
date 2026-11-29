@@ -17,7 +17,7 @@ from discord.ext.commands import Bot
 from core.storage import ConfigMeta, Storage
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.env import DISCORD_FILE_DUMP_ID, DISCORD_TOKEN
-from core.utils.progress import Progress
+from core.transfers.progress import Progress
 
 
 class Discord(Storage, metaclass=ConfigMeta):

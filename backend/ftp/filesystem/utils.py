@@ -16,7 +16,7 @@ from backend.database.models import Directory, File
 from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
 from core.config import TRANSFER_PATH
 from core.transfer import file_upload
-from core.utils.upload_manager import enqueue_ingestion_upload, ingestion_upload_slot, cancel_ingestion_upload
+from core.ingestion.queue import enqueue_ingestion_upload, ingestion_upload_slot, cancel_ingestion_upload
 
 if TYPE_CHECKING:
     from backend.ftp.filesystem.download import FTPDownloadFile

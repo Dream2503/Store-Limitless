@@ -19,11 +19,11 @@ from typing import Any
 from requests import Response, get
 
 from backend.database.models import Directory, File
-from core.utils.discord_ import Discord
+from core.discord_storage import Discord
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
-from core.utils.download_utils import ensure_torrent_directory, safe_torrent_component, torrent_relative_parts
-from core.utils.progress import Progress
-from core.utils.upload_manager import UPLOAD_CONCURRENCY
+from core.ingestion.sources import ensure_torrent_directory, safe_torrent_component, torrent_relative_parts
+from core.transfers.progress import Progress
+from core.ingestion.queue import UPLOAD_CONCURRENCY
 
 
 MAX_DIRECTORY_PAGES = 200
@@ -462,7 +462,7 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
         PlaywrightTimeoutError = TimeoutError
         playwright_context: Any = nullcontext(None)
     else:
-        from core.utils.playwright_runtime import ensure_playwright_chromium
+        from core.ingestion.browser import ensure_playwright_chromium
 
         try:
             ensure_playwright_chromium()
@@ -1115,7 +1115,7 @@ async def download_http_directory(
     async def download_worker() -> None:
         """Run independent HTTP downloads while the shared upload manager controls storage writes."""
 
-        from core.utils.download_ import download_unprocessed_link
+        from core.ingestion.download import download_unprocessed_link
 
         while True:
             work = await work_queue.get()

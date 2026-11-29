@@ -279,7 +279,7 @@ class File(StoreLimitlessModel):
             staged.username, staged.directory_id, staged.name
         ):
             raise ValueError("Replacement destination mismatch")
-        from core.utils.discord_ import Discord
+        from core.discord_storage import Discord
         expected_parts = (staged.size + Discord.MAX_SIZE - 1) // Discord.MAX_SIZE
         if staged.size < 0 or len(staged.links) != expected_parts:
             raise OSError("Replacement upload has incomplete storage parts")
@@ -331,7 +331,7 @@ class File(StoreLimitlessModel):
         if part_index < 0 or part_index >= len(self.links):
             raise IndexError(f"Chunk index {part_index} is outside file {self.id}'s link list")
 
-        from core.utils.discord_ import Discord
+        from core.discord_storage import Discord
 
         message_reference, cdn_url = self.links[part_index]
         data, refreshed_cdn_url = await Discord.download_with_cdn(
@@ -367,7 +367,7 @@ class File(StoreLimitlessModel):
         if expected_size <= 0:
             raise ValueError("Expected storage-part size must be positive")
 
-        from core.utils.discord_ import Discord
+        from core.discord_storage import Discord
 
         message_reference, cdn_url = self.links[part_index]
         refreshed_urls: list[str] = []

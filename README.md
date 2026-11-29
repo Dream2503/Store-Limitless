@@ -734,6 +734,69 @@ restart; a failed transfer must be retried. Storage publication may take time
 after the file manager finishes sending bytes. Quick Tunnels still have their
 own service limits and are not an unlimited production service.
 
+### Rclone large-file mount (Nextcloud protocol)
+
+On the client Linux machine, install current Rclone and FUSE (for example,
+`sudo apt install rclone fuse3` on Debian/Ubuntu; update Rclone if the distro
+version lacks the Nextcloud chunk flags). Run `rclone config` once and create
+a remote named `StoreLimitless`, type `webdav`, vendor `nextcloud`, with the
+StoreLimitless username and password. Set the URL to
+`http://127.0.0.1:8765/remote.php/dav/files/YOUR_USERNAME/`.
+The mount helper overrides the URL and username explicitly, so data never
+travels through the account's Worker. Passwords stay in Rclone's configuration;
+protect it or use Rclone config encryption.
+
+From the repository on the client:
+
+```bash
+python3 -m core.webdav_endpoint --rclone StoreLimitless --username YOUR_USERNAME
+```
+
+Open `~/StoreLimitless` in your file manager. Rclone uses 8 MiB Nextcloud
+chunks, with a 16 MiB per-request cap on the compatibility route.
+The relay uses the existing registry for initial and cached on-demand
+discovery only; every DAV request, including metadata and upload parts,
+goes directly to the validated current Quick Tunnel. The public Worker
+hostname remains unchanged for ordinary DAV; it is not the large-file
+data endpoint. Automatic discovery still consumes a small number of registry
+requests; fixed-origin `--tunnel` is the only mode with no discovery requests.
+
+The server implements the Rclone range-named upload subset of Nextcloud DAV:
+account-scoped files, upload-directory MKCOL/DELETE, sequential range PUT
+with retry deduplication, and final MOVE of .file. The server checks contiguous
+ranges and supplied total length/SHA-1, stages data, and returns 423 while
+publishing to storage; final MOVE succeeds only after publication.
+This is not a full Nextcloud server: numeric v2 part names, arbitrary
+properties, checksum retrieval and client-controlled modification times are
+not implemented. Rclone's write cache requires client disk space, and the
+server requires sufficient staging space. A backend restart can interrupt
+an upload; retry it, without manually entering another tunnel URL.
+
+To start on Linux login, after testing the foreground command, create
+`~/.config/systemd/user/storelimitless-dav.service`:
+
+```ini
+[Unit]
+Description=StoreLimitless Rclone WebDAV mount
+
+[Service]
+Type=simple
+WorkingDirectory=%h/github/drive-bot
+ExecStart=/usr/bin/python3 -m core.webdav_endpoint --rclone StoreLimitless --username YOUR_USERNAME
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target
+```
+
+Adjust WorkingDirectory, Python path, and username for the client. Do not run
+the foreground mount and the service simultaneously on the same port.
+Enable it with `systemctl --user daemon-reload` and
+`systemctl --user enable --now storelimitless-dav.service`. Encrypted Rclone
+config must be unlocked through a secure noninteractive method for the
+service; do not put passwords in the service file.
+
 Supported: PROPFIND depth 0/1, GET/HEAD including byte ranges, PUT, MKCOL,
 DELETE, file MOVE/COPY and folder MOVE. LOCK, recursive collection COPY and
 collection overwrite are unsupported. LOCAL WebDAV at /webdav/ on port 8000

@@ -152,7 +152,7 @@ trap restore_vercelignore EXIT
 
 
 [[ -f "$FRONTEND_DIR/package.json" && -f "$FRONTEND_DIR/package-lock.json" && -f "$FRONTEND_DIR/vercel.json" ]] || fail "Incomplete Vite frontend source."
-for tool in git node npm curl python3; do
+for tool in git node npm python3; do
     command -v "$tool" >/dev/null 2>&1 || fail "Missing $tool; invoke this worker through ./build.sh."
 done
 

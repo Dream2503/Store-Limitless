@@ -765,12 +765,19 @@ The server implements the Rclone range-named upload subset of Nextcloud DAV:
 account-scoped files, upload-directory MKCOL/DELETE, sequential range PUT
 with retry deduplication, and final MOVE of .file. The server checks contiguous
 ranges and supplied total length/SHA-1, stages data, and returns 423 while
-publishing to storage; final MOVE succeeds only after publication.
+publishing to storage; final MOVE succeeds only after publication. Recent
+upload checksums are cached by file identity/version and exposed in DAV
+properties for Rclone. A checksum request for a file with no cached hash
+returns 501 rather than fabricating a result. Completed upload receipts do not
+consume active upload slots. The relay pins every upload directory to its
+original tunnel across all chunks and finalization retries.
 This is not a full Nextcloud server: numeric v2 part names, arbitrary
-properties, checksum retrieval and client-controlled modification times are
-not implemented. Rclone's write cache requires client disk space, and the
-server requires sufficient staging space. A backend restart can interrupt
-an upload; retry it, without manually entering another tunnel URL.
+properties, permanent checksum storage/recalculation of existing content and
+client-controlled modification times are not implemented. Some Rclone
+timestamp-preserving copy/overwrite operations may therefore be unsupported.
+Rclone's write cache requires client disk space, and the server requires
+sufficient staging space. A backend restart can interrupt an upload; retry
+it, without manually entering another tunnel URL.
 
 To start on Linux login, after testing the foreground command, create
 `~/.config/systemd/user/storelimitless-dav.service`:

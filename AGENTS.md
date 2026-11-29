@@ -361,3 +361,5 @@ Required maintenance procedure:
 - **2026-11-29:** Align startup endpoint colons and keep the CLOUD banner limited to stable addresses and the current Quick Tunnel. Preserve the WebDAV probe; report verification status and direct fallback in application logs rather than the startup banner. Retain configured public FTPS and LOCAL endpoint rows.
 
 - **2026-11-29:** Consolidate Android state, release artifacts, build logs and Vercel temporary context backups under build/. Move Worker source to backend/cloudflare/. Keep runtime data, credentials, SDK checkout and tracked Android license assets intact. Use the local organizer for legacy generated paths; do not blindly delete backups or overwrite artifacts.
+
+- **2026-11-29:** All tracked application README documentation lives in the repository-root README.md, including Android architecture, native playback, prerequisites, APK build and diagnostics. Do not add component README files; use sections in the root README. The independent SDK repository retains its own README.

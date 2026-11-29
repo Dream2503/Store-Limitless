@@ -751,6 +751,7 @@ async def nextcloud_upload(request: Request, username: str, upload_id: str, part
                 directory.cleanup()
             raise HTTPException(507, "Insufficient staging storage")
         session = {"directory": directory, "payload": payload, "size": 0, "parts": {},
+                   "sha1": hashlib.sha1(usedforsecurity=False),
                    "status": "receiving", "updated": monotonic(), "lock": asyncio.Lock()}
         NC_SESSIONS[key] = session
         session["expiry_task"] = asyncio.create_task(nc_expire(key, session))
@@ -789,6 +790,7 @@ async def nextcloud_upload(request: Request, username: str, upload_id: str, part
                 nc_cleanup(key, session)
                 return response(507)
             session["parts"][start] = (end, digest)
+            session["sha1"].update(block)
             session["size"] = end
             return response(201)
         if request.method == "MOVE" and part == ".file":
@@ -807,6 +809,11 @@ async def nextcloud_upload(request: Request, username: str, upload_id: str, part
                     return response(400)
             if not session["parts"]:
                 return response(400)
+            checksum = request.headers.get("OC-Checksum")
+            if checksum is not None:
+                match = re.fullmatch(r"SHA1:([0-9a-fA-F]{40})", checksum, re.IGNORECASE)
+                if not match or match.group(1).lower() != session["sha1"].hexdigest():
+                    return response(400)
             existing = await lookup(user, dest)
             check_preconditions(request, existing)
             parent = await lookup(user, dest.parent)

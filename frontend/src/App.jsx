@@ -55,6 +55,7 @@ function PersistentRoutePages() {
         || new URLSearchParams(location.search).has("public_token")
         || !/^\d+$/.test(decodeURIComponent(viewRouteMatch[1]))
     );
+    const [videoFullscreen, setVideoFullscreen] = useState(false);
     const [hasSession, setHasSession] = useState(() => Boolean(getToken()));
     const [keepDashboardMounted, setKeepDashboardMounted] = useState(() => Boolean(getToken()) && isDashboardRoute);
     // Read the token directly during render so route guards never see stale React session state.
@@ -116,8 +117,8 @@ function PersistentRoutePages() {
     }, []);
 
     return (<>
-        {shouldMountDashboard && <DashboardPage active={isDashboardRoute}/>}
-        {shouldMountView && <ViewFile key={`${location.pathname}${location.search}`} active={isViewRoute}/>}
+        {shouldMountDashboard && <DashboardPage active={isDashboardRoute} hideUploadTray={isViewRoute && videoFullscreen}/>}
+        {shouldMountView && <ViewFile key={`${location.pathname}${location.search}`} active={isViewRoute} onVideoFullscreenChange={setVideoFullscreen}/>}
         <Routes>
             <Route path="/" element={hasStoredSession ? <Navigate to="/home" replace/> : <Landing/>}/>
             <Route path="/guide" element={<Guide/>}/>

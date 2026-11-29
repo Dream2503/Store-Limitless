@@ -127,7 +127,7 @@ class Handler(BaseHTTPRequestHandler):
         destination = self.headers.get("Destination")
         if destination:
             parsed = urlsplit(destination)
-            if (parsed.scheme or parsed.netloc) and (parsed.scheme != "http" or
+            if (parsed.scheme or parsed.netloc) and (parsed.scheme not in {"http", "dav"} or
                     parsed.netloc != f"127.0.0.1:{self.server.server_port}"):
                 raise BridgeError(502, "Destination must be on this mount")
             if parsed.query or parsed.fragment or not parsed.path.startswith("/webdav/"):
@@ -148,6 +148,7 @@ class Handler(BaseHTTPRequestHandler):
             raise
 
     def _reply(self, reply):
+        self.response_started = True
         self.send_response(reply.status)
         for k, v in reply.getheaders():
             if k.lower() not in HOP_HEADERS:
@@ -160,6 +161,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
 
     def _empty(self, status):
+        self.response_started = True
         self.send_response(status)
         self.send_header("Content-Length", "0")
         self.send_header("Connection", "close")
@@ -187,6 +189,38 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
+    def _send_chunk(self, endpoint, auth, session, data, offset):
+        end = offset + len(data)
+        for attempt in range(3):
+            try:
+                status, _, result = self._chunk_action(endpoint, "chunk", auth, session, data, Offset=offset)
+                if status == 200 and isinstance(result, dict) and result.get("offset") == end:
+                    return end
+                if status not in {409, 429, 500, 502, 503, 504, 520, 522, 524}:
+                    raise BridgeError(status if status >= 400 else 502, "DAV chunk rejected")
+            except (OSError, http.client.HTTPException, ValueError):
+                # A failed HTTP response may have arrived after the write.
+                pass
+            # Reconcile the server offset before retrying. Never append the
+            # same bytes twice after a lost acknowledgement.
+            try:
+                status, _, result = self._chunk_action(endpoint, "status", auth, session)
+                if status == 200 and isinstance(result, dict):
+                    if result.get("status") != "receiving":
+                        raise BridgeError(409, "DAV upload no longer receiving")
+                    current = result.get("offset")
+                    if current == end:
+                        return end
+                    if current != offset:
+                        raise BridgeError(409, "Unexpected DAV upload offset")
+                elif status not in {429, 500, 502, 503, 504, 520, 522, 524}:
+                    raise BridgeError(status if status >= 400 else 502, "DAV upload status unavailable")
+            except (OSError, http.client.HTTPException, ValueError):
+                pass
+            if attempt < 2:
+                time.sleep(attempt + 1)
+        raise BridgeError(502, "DAV chunk upload failed after retries")
+
     def _put(self, path, headers, length):
         if not self.server.slots.acquire(blocking=False):
             raise BridgeError(503, "Too many concurrent bridge uploads")
@@ -200,6 +234,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             status, challenge, result = self._chunk_action(endpoint, "start", control, Total=length)
             if status == 401:
+                self.response_started = True
                 self.send_response(401)
                 self.send_header("WWW-Authenticate", challenge or 'Basic realm="StoreLimitless WebDAV"')
                 self.send_header("Content-Length", "0")
@@ -214,10 +249,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise BridgeError(502, "Invalid upload session")
             offset = 0
             for data in self._body(length):
-                status, _, result = self._chunk_action(endpoint, "chunk", auth, session, data, Offset=offset)
-                offset += len(data)
-                if status != 200 or not isinstance(result, dict) or result.get("offset") != offset:
-                    raise BridgeError(status if status >= 400 else 502, "DAV chunk rejected")
+                offset = self._send_chunk(endpoint, auth, session, data, offset)
             status, _, _ = self._chunk_action(endpoint, "finish", auth, session, Total=offset)
             if status != 202:
                 raise BridgeError(status if status >= 400 else 502, "Could not finalize DAV upload")
@@ -242,6 +274,7 @@ class Handler(BaseHTTPRequestHandler):
             self.server.slots.release()
 
     def _handle(self):
+        self.response_started = False
         self.close_connection = True
         try:
             path = self._validate()
@@ -265,9 +298,11 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         except BridgeError as error:
-            self.send_error(error.status, str(error))
+            if not self.response_started:
+                self.send_error(error.status, str(error))
         except (OSError, ValueError, http.client.HTTPException):
-            self.send_error(502, "Direct tunnel connection failed")
+            if not self.response_started:
+                self.send_error(502, "Direct tunnel connection failed")
 
 
 for _method in DAV_METHODS:

@@ -1,5 +1,5 @@
 import {useEffect, useState} from "react";
-import {BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams} from "react-router-dom";
+import {BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams} from "react-router-dom";
 import Auth from "./pages/Auth.jsx";
 import Landing from "./pages/Landing.jsx";
 import Guide from "./pages/Guide.jsx";
@@ -46,6 +46,21 @@ function LegacyDashboardRedirect() {
  */
 function PersistentRoutePages() {
     const location = useLocation();
+    const navigate = useNavigate();
+    useEffect(() => {
+        if (!window.AndroidTransfers) return undefined;
+        const openPendingLink = () => {
+            const route = window.__storeLimitlessPendingLink;
+            delete window.__storeLimitlessPendingLink;
+            if (typeof route === "string" && route.startsWith("/") && !route.startsWith("//")) {
+                navigate(route);
+            }
+        };
+        window.addEventListener("storelimitless:app-link", openPendingLink);
+        // Native delivery may precede React bootstrap (e.g. tunnel discovery).
+        openPendingLink();
+        return () => window.removeEventListener("storelimitless:app-link", openPendingLink);
+    }, [navigate]);
     const isDashboardRoute = location.pathname === "/home" || location.pathname.startsWith("/home/");
     const viewRouteMatch = location.pathname.match(/^\/(?:view|s)\/([^/]+)\/?$/);
     const isViewRoute = Boolean(viewRouteMatch);

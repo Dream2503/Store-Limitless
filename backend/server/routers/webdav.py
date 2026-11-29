@@ -11,6 +11,7 @@ import binascii
 import hashlib
 import os
 import re
+import shutil
 import tempfile
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
@@ -48,7 +49,7 @@ BASE_HEADERS = {
 MAX_XML = 64 * 1024
 # Stay below the usual 100 MB HTTP tunnel request ceiling.
 CLOUD_PUT_LIMIT = 95 * 1024 * 1024
-LOCAL_PUT_LIMIT = 1024 * 1024 * 1024
+LOCAL_PUT_LIMIT = None  # Direct LAN uploads are limited by available staging storage.
 AUTH_TTL = 60
 AUTH_CACHE: OrderedDict[str, tuple[str, float]] = OrderedDict()
 AUTH_GATE = asyncio.Semaphore(4)
@@ -356,18 +357,20 @@ async def put(request, user, path, item):
             raise ValueError()
     except ValueError:
         raise HTTPException(400, "Invalid Content-Length")
-    if expected is not None and expected > limit:
+    if limit is not None and expected is not None and expected > limit:
         raise HTTPException(413, "WebDAV upload exceeds request limit")
     async with WRITE_GATE:
         staging = TRANSFER_PATH / "webdav"
         staging.mkdir(parents=True, exist_ok=True)
+        if expected is not None and expected > shutil.disk_usage(staging).free:
+            raise HTTPException(507, "Insufficient staging storage")
         with tempfile.TemporaryDirectory(prefix="put-", dir=staging) as folder:
             payload = Path(folder) / "payload"
             size = 0
             async with aiofiles.open(payload, "wb") as output:
                 async for block in request.stream():
                     size += len(block)
-                    if size > limit:
+                    if limit is not None and size > limit:
                         raise HTTPException(413, "WebDAV upload exceeds request limit")
                     await output.write(block)
             if expected is not None and size != expected:
@@ -570,13 +573,17 @@ async def webdav_chunks(request: Request, path: str):
         if len(CHUNK_SESSIONS) >= CHUNK_MAX_SESSIONS:
             raise HTTPException(503, "Too many staged DAV uploads")
         staging = TRANSFER_PATH / "webdav"
-        staging.mkdir(parents=True, exist_ok=True)
-        directory = tempfile.TemporaryDirectory(prefix="chunks-", dir=staging)
-        payload = Path(directory.name) / "payload"
+        directory = None
         try:
+            staging.mkdir(parents=True, exist_ok=True)
+            if total is not None and total > shutil.disk_usage(staging).free:
+                raise HTTPException(507, "Insufficient staging storage")
+            directory = tempfile.TemporaryDirectory(prefix="chunks-", dir=staging)
+            payload = Path(directory.name) / "payload"
             payload.touch()
         except OSError:
-            directory.cleanup()
+            if directory is not None:
+                directory.cleanup()
             raise HTTPException(507, "Insufficient staging storage")
         session_id = uuid4().hex
         session = {"owner": user.username, "target": target, "directory": directory,

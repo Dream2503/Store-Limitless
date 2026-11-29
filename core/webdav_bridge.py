@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from pathlib import Path
 
 CHUNK_SIZE = 8 * 1024 * 1024
@@ -368,15 +368,17 @@ def mount_bridge(upstream, port=8765, resolver=None):
     return 0
 
 
-def mount_rclone(upstream, remote, mountpoint, port=8765, resolver=None):
+def mount_rclone(upstream, remote, username, mountpoint, port=8765, resolver=None):
     """Run an existing Nextcloud-configured rclone remote over the local relay."""
     if not re.fullmatch(r"[A-Za-z0-9 _.-]+:?", remote):
         raise ValueError("Provide a configured rclone remote name")
     remote = remote.rstrip(":") + ":"
+    if not username or any(c in username for c in "/\\") or any(ord(c) < 32 for c in username):
+        raise ValueError("Invalid StoreLimitless username")
     mountpoint = Path(mountpoint).expanduser().absolute()
     mountpoint.mkdir(parents=True, exist_ok=True)
-    # The remote's URL is set once in rclone config to the loopback DAV files
-    # endpoint. Only the relay resolves the public tunnel. VFS writes cache
+    # Force the remote URL onto the loopback relay, regardless of stored config.
+    # Only the relay resolves the public tunnel. VFS writes cache
     # permits normal file-manager copy/write operations, including unknown sizes.
     with DAVBridge("127.0.0.1", port, upstream, resolver=resolver) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -384,10 +386,13 @@ def mount_rclone(upstream, remote, mountpoint, port=8765, resolver=None):
         child = None
         try:
             print(f"StoreLimitless rclone mount: {mountpoint}", flush=True)
-            print(f"Remote URL must be http://127.0.0.1:{server.server_port}/remote.php/dav/files/USERNAME/", flush=True)
+            local_url = f"http://127.0.0.1:{server.server_port}/remote.php/dav/files/{quote(username, safe='')}/"
             child = subprocess.Popen([
                 "rclone", "mount", remote, str(mountpoint),
+                "--webdav-url", local_url,
+                "--webdav-user", username,
                 "--webdav-vendor", "nextcloud",
+                "--webdav-auth-redirect=false",
                 "--webdav-nextcloud-chunk-size", "8Mi",
                 "--vfs-cache-mode", "writes",
                 "--dir-cache-time", "30s",

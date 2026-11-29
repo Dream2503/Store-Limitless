@@ -1292,6 +1292,7 @@ export default function UploadJobsTray({
     dismissUploadJob,
     clearAllUploadJobs,
     fullscreen = false,
+    hidden = false,
     onMinimize,
 }) {
     const navigate = useNavigate();
@@ -1481,7 +1482,7 @@ export default function UploadJobsTray({
     }, [floatingPosition, trayDragging]);
 
     useEffect(() => {
-        if (fullscreen || maximized) return;
+        if (hidden || fullscreen || maximized) return;
 
         const clampSavedPosition = () => {
             if (trayDragRef.current?.active) return;
@@ -1505,7 +1506,7 @@ export default function UploadJobsTray({
         window.addEventListener("resize", clampSavedPosition);
         clampSavedPosition();
         return () => window.removeEventListener("resize", clampSavedPosition);
-    }, [fullscreen, maximized, uploadJobs.length, selectionJob]);
+    }, [hidden, fullscreen, maximized, uploadJobs.length, selectionJob]);
 
     function openSelection(job) {
         if (!job || !Array.isArray(job.torrentFiles) || job.torrentFiles.length !== 1) return;
@@ -1586,7 +1587,8 @@ export default function UploadJobsTray({
         }
     }
 
-    if (!uploadJobs.length && !selectionJob && !fullscreen) return null;
+    // Hide the portal, backdrop and picker without resetting tray or upload state.
+    if (hidden || (!uploadJobs.length && !selectionJob && !fullscreen)) return null;
 
     const displayJobs = uploadJobs.slice().reverse().flatMap((job) => expandBrowserFileQueue(job));
     const activeCount = displayJobs.filter((job) => ["queued", "uploading", "paused"].includes(job.status)).length;

@@ -54,6 +54,7 @@ class DAVBridge(ThreadingHTTPServer):
         self.next_refresh = time.monotonic() + refresh_seconds
         self.discovery_failed = False
         self.upstream_lock = threading.Lock()
+        self.nc_pins = {}
         self.slots = threading.BoundedSemaphore(4)
         super().__init__((host, port), Handler)
 
@@ -78,6 +79,36 @@ class DAVBridge(ThreadingHTTPServer):
         with self.upstream_lock:
             if self.resolver is not None and self.upstream == origin:
                 self.next_refresh = 0
+
+    def select_operation_upstream(self, method, path):
+        # Rclone's separate PUT and MOVE requests belong to the same upload
+        # directory. A registry change must not redirect them mid-session.
+        match = re.fullmatch(r"(/remote\.php/dav/uploads/[^/]+/[^/]+)(?:/(.*))?", path)
+        if match is not None and method in {"PUT", "MOVE"}:
+            key = match.group(1)
+            with self.upstream_lock:
+                pin = self.nc_pins.get(key)
+                if pin is None or pin[1] <= time.monotonic():
+                    self.nc_pins.pop(key, None)
+                    raise BridgeError(409, "Upload session expired; retry the file")
+                self.nc_pins[key] = (pin[0], time.monotonic() + 3600)
+                return pin[0]
+        return self.resolve_upstream()
+
+    def record_nc_result(self, method, path, upstream, status):
+        match = re.fullmatch(r"(/remote\.php/dav/uploads/[^/]+/[^/]+)/?", path)
+        if match is None:
+            return
+        key = match.group(1)
+        with self.upstream_lock:
+            if method == "MKCOL" and 200 <= status < 300:
+                now = time.monotonic()
+                self.nc_pins = {k: v for k, v in self.nc_pins.items() if v[1] > now}
+                if len(self.nc_pins) >= 4096:
+                    self.nc_pins.pop(min(self.nc_pins, key=lambda k: self.nc_pins[k][1]), None)
+                self.nc_pins[key] = (upstream, now + 3600)
+            elif method == "DELETE" and (200 <= status < 300 or status == 404):
+                self.nc_pins.pop(key, None)
 
     @property
     def address(self):
@@ -318,7 +349,7 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         try:
             path = self._validate()
-            self.operation_upstream = self.server.resolve_upstream()
+            self.operation_upstream = self.server.select_operation_upstream(self.command, path)
             headers = self._headers()
             length = self._length()
             if self.command == "PUT" and path.startswith("/webdav/"):
@@ -334,6 +365,7 @@ class Handler(BaseHTTPRequestHandler):
                 body.extend(block)
             conn, reply = self._upstream(self.command, path, headers, bytes(body))
             try:
+                self.server.record_nc_result(self.command, path, self.operation_upstream, reply.status)
                 self._reply(reply)
             finally:
                 conn.close()

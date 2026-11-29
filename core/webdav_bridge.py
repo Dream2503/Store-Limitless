@@ -18,10 +18,10 @@ from pathlib import Path
 CHUNK_SIZE = 8 * 1024 * 1024
 NC_REQUEST_LIMIT = 16 * 1024 * 1024
 NC_PREFIX = "/remote.php/dav/"
-DAV_METHODS = ("OPTIONS", "PROPFIND", "GET", "HEAD", "PUT", "MKCOL", "DELETE", "MOVE", "COPY", "PROPPATCH")
+DAV_METHODS = ("OPTIONS", "PROPFIND", "GET", "HEAD", "PUT", "MKCOL", "DELETE", "MOVE", "COPY", "PROPPATCH", "PATCH")
 REQUEST_HEADERS = {"authorization", "depth", "destination", "overwrite", "if-match", "if-none-match",
                    "if-modified-since", "if-unmodified-since", "if-range", "range", "content-type",
-                   "content-range", "if", "lock-token", "user-agent", "accept", "oc-total-length", "x-oc-mtime", "oc-checksum"}
+                   "content-range", "if", "lock-token", "user-agent", "accept", "oc-total-length", "x-oc-mtime", "oc-checksum", "x-recalculate-hash"}
 HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
                "te", "trailer", "transfer-encoding", "upgrade", "server", "date"}
 
@@ -104,6 +104,8 @@ class Handler(BaseHTTPRequestHandler):
         allowed_path = parsed.path.startswith("/webdav/") or re.fullmatch(r"/remote\.php/dav/(?:files|uploads)/[^/]+(?:/.*)?", parsed.path)
         if parsed.scheme or parsed.netloc or parsed.fragment or parsed.query or not allowed_path:
             raise BridgeError(404, "Use the configured DAV endpoint")
+        if self.command == "PATCH" and not parsed.path.startswith(NC_PREFIX + "files/"):
+            raise BridgeError(405, "PATCH is only supported for Rclone file checksums")
         return parsed.path
 
     def _length(self):

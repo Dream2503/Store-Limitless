@@ -11,13 +11,13 @@ ROOT = Path(__file__).resolve().parents[2]
 ACCOUNT = os.getenv("CLOUDFLARE_ACCOUNT_ID", "2df465f0d79bee90d527cb3c0aeeb30a")
 NAMESPACE = os.getenv("CLOUDFLARE_KV_NAMESPACE_ID", "fdfbdc22712b4cc8bf89f014126f0321")
 API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
-REGISTER_TOKEN = os.getenv("STORELIMITLESS_PROXY_TOKEN")
-if not REGISTER_TOKEN:
-    local = ROOT / "core" / "utils" / "env.py"
-    if local.is_file():
-        REGISTER_TOKEN = runpy.run_path(str(local)).get("STORELIMITLESS_PROXY_TOKEN")
-if not API_TOKEN or not REGISTER_TOKEN:
-    raise SystemExit("Set CLOUDFLARE_API_TOKEN and configure STORELIMITLESS_PROXY_TOKEN in the environment or local core/utils/env.py.")
+local = ROOT / "core" / "utils" / "env.py"
+secret_key = runpy.run_path(str(local)).get("SECRET_KEY") if local.is_file() else None
+if not API_TOKEN or not isinstance(secret_key, str) or not secret_key:
+    raise SystemExit("CLOUDFLARE_API_TOKEN and SECRET_KEY in core/utils/env.py are required.")
+derive_registration_key = runpy.run_path(str(ROOT / "core" / "registration_auth.py"))["derive_registration_key"]
+REGISTER_TOKEN = derive_registration_key(secret_key)
+del secret_key
 BASE = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}"
 SOURCE = (ROOT / "cloudflare" / "worker.mjs").read_bytes()
 
@@ -41,8 +41,8 @@ for role in ("cdn", "webdav"):
         {"type":"plain_text", "name":"ROLE", "text":role},
     ]
     if role == "cdn":
-        bindings.append({"type":"secret_text","name":"STORELIMITLESS_PROXY_TOKEN","text":REGISTER_TOKEN})
-    metadata = {"main_module":"worker.mjs","compatibility_date":"2026-11-28","bindings":bindings}
+        bindings.append({"type":"secret_text","name":"TUNNEL_REGISTRATION_KEY","text":REGISTER_TOKEN})
+    metadata = {"main_module":"worker.mjs","compatibility_date":"2026-11-29","bindings":bindings}
     boundary = secrets.token_hex(24)
     body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"metadata\"\r\nContent-Type: application/json\r\n\r\n".encode()
         + json.dumps(metadata).encode() + f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"worker.mjs\"; filename=\"worker.mjs\"\r\nContent-Type: application/javascript+module\r\n\r\n".encode()

@@ -24,9 +24,14 @@ const FALLBACK_API_URL = String(
 export let API_URL = FALLBACK_API_URL;
 
 // Cloud shares are permanent; LOCAL and custom origins retain local links.
+function usesCloudShareOrigin() {
+    return usesDynamicTunnel || /^https:\/\/[^.]+\.trycloudflare\.com$/i.test(API_URL);
+}
 export function publicShareUrl(path) {
-    const cloud = usesDynamicTunnel || /^https:\/\/[^.]+\.trycloudflare\.com$/i.test(API_URL);
-    return new URL(path, cloud ? STABLE_API_PROXY_ORIGIN : window.location.origin).toString();
+    return new URL(path, usesCloudShareOrigin() ? STABLE_API_PROXY_ORIGIN : window.location.origin).toString();
+}
+export function publicMediaUrl(path) {
+    return new URL(path, usesCloudShareOrigin() ? STABLE_API_PROXY_ORIGIN : API_URL).toString();
 }
 
 const TUNNEL_DISCOVERY_TIMEOUT_MS = 5000;
@@ -65,7 +70,7 @@ function validateTunnelUrl(value) {
 
     if (
         tunnel.protocol !== "https:"
-        || !tunnel.hostname.toLowerCase().endsWith(".trycloudflare.com")
+        || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com$/i.test(tunnel.hostname)
         || tunnel.username
         || tunnel.password
         || tunnel.port
@@ -120,6 +125,7 @@ export async function initializeApiUrl({force = false} = {}) {
                 headers: {Accept: "application/json"},
                 cache: "no-store",
                 credentials: "omit",
+                redirect: "error",
                 signal: controller.signal,
             });
             const payload = await response.json().catch(() => null);

@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Build and deploy both StoreLimitless Vercel applications:
-#   store-limitless-frontend -> React/Vite frontend
-#   store-limitless          -> Next.js API proxy
+# Deploy only the StoreLimitless Vite frontend.
 
 set -Eeuo pipefail
 
@@ -23,7 +21,7 @@ VERSION="${VERSION:-0.1.0}"
 [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || fail "Invalid VERSION '$VERSION'."
 GITHUB_RELEASE_TAG="${GITHUB_RELEASE_TAG:-v$VERSION}"
 
-DEPLOY_MODE="all"
+DEPLOY_MODE="frontend"
 REPO_PATH=""
 case "${1:-}" in
     frontend|backend|all)
@@ -57,12 +55,11 @@ MESSAGE
 fi
 
 FRONTEND_DIR="$REPO_ROOT/frontend"
-BACKEND_DIR="$REPO_ROOT/backend/storelimitlessbackend"
 
 # npm normalizes NPM_CONFIG_CACHE_DIR to the invalid config key "cache-dir".
 # Remove it from this shell and any local npmrc files before invoking npm.
 unset NPM_CONFIG_CACHE_DIR npm_config_cache_dir
-for npmrc in "$HOME/.npmrc" "$REPO_ROOT/.npmrc" "$FRONTEND_DIR/.npmrc" "$BACKEND_DIR/.npmrc"; do
+for npmrc in "$HOME/.npmrc" "$REPO_ROOT/.npmrc" "$FRONTEND_DIR/.npmrc"; do
     if [[ -f "$npmrc" ]]; then
         sed -i -E '/^[[:space:]]*cache-dir[[:space:]]*=/Id' "$npmrc"
     fi
@@ -73,16 +70,12 @@ if [[ "$DEPLOY_MODE" != "frontend" ]]; then
 fi
 
 FRONTEND_VERCEL_DIR="$FRONTEND_DIR/.vercel"
-BACKEND_VERCEL_DIR="$BACKEND_DIR/.vercel"
 FRONTEND_PROJECT_JSON="$FRONTEND_VERCEL_DIR/project.json"
-BACKEND_PROJECT_JSON="$BACKEND_VERCEL_DIR/project.json"
 FRONTEND_ENV_FILE="$REPO_ROOT/build/vercel-env/frontend.env"
-BACKEND_ENV_FILE="$REPO_ROOT/build/vercel-env/backend.env"
 FRONTEND_DOMAIN="${VERCEL_FRONTEND_DOMAIN:-storelimitless.vercel.app}"
 BACKEND_DOMAIN="cdn.storelimitless.workers.dev"
 BACKEND_API_URL="https://${BACKEND_DOMAIN}"
 FRONTEND_PROJECT="${VERCEL_FRONTEND_PROJECT:-store-limitless-frontend}"
-BACKEND_PROJECT="${VERCEL_BACKEND_PROJECT:-store-limitless}"
 VERCEL_SCOPE="${VERCEL_SCOPE:-store-limitless1}"
 EXPECTED_VERCEL_USER="${VERCEL_EXPECTED_USER:-}"
 GITHUB_RELEASE_TAG="${GITHUB_RELEASE_TAG:-v$VERSION}"
@@ -125,7 +118,7 @@ write_api_vercelignore() {
     save_original_vercelignore
     cat > "$VERCEL_IGNORE_FILE" <<'IGNORE'
 # Exclude local build output and dependency trees from the monorepo upload.
-# Keep backend/storelimitlessbackend intact so Vercel can resolve its Root Directory.
+# Keep frontend/ intact for Vercel's Root Directory.
 /.git/
 /build/
 # Local Gradle/Chaquopy caches contain environment symlinks and are not
@@ -210,11 +203,6 @@ if [[ "$DEPLOY_MODE" != "backend" ]]; then
     [[ -f "$FRONTEND_DIR/package.json" ]] || fail "frontend/package.json was not found under $REPO_ROOT"
     [[ -f "$FRONTEND_DIR/package-lock.json" ]] || fail "frontend/package-lock.json is required for a reproducible frontend install"
     [[ -f "$FRONTEND_DIR/vercel.json" ]] || fail "frontend/vercel.json was not found; expected the StoreLimitless Vite frontend"
-fi
-if [[ "$DEPLOY_MODE" != "frontend" ]]; then
-    [[ -f "$BACKEND_DIR/package.json" ]] || fail "backend/storelimitlessbackend/package.json was not found"
-    [[ -f "$BACKEND_DIR/package-lock.json" ]] || fail "backend/storelimitlessbackend/package-lock.json is required for a reproducible API proxy install"
-    [[ -f "$BACKEND_DIR/vercel.json" ]] || fail "backend/storelimitlessbackend/vercel.json was not found"
 fi
 if [[ "$DEPLOY_MODE" == "all" ]]; then
     validate_release_assets
@@ -547,32 +535,15 @@ if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     touch "$GIT_EXCLUDE"
     for exclude_pattern in \
         '/frontend/.vercel/' \
-        '/backend/storelimitlessbackend/.vercel/' \
-        '/frontend/.env.production.local' \
-        '/backend/storelimitlessbackend/.env.production.local'; do
+        '/frontend/.env.production.local'; do
         if ! grep -Fqx "$exclude_pattern" "$GIT_EXCLUDE"; then
             printf '%s\n' "$exclude_pattern" >> "$GIT_EXCLUDE"
         fi
     done
 fi
 
-# Link only the projects selected for this deployment. Each app keeps its own
-# Vercel context so the CLI cannot accidentally deploy using the other app's ID.
-if [[ "$DEPLOY_MODE" != "frontend" ]]; then
-    ensure_project_link "$BACKEND_DIR" "$BACKEND_PROJECT_JSON" "$BACKEND_PROJECT" "API proxy"
-fi
-if [[ "$DEPLOY_MODE" != "backend" ]]; then
-    ensure_project_link "$FRONTEND_DIR" "$FRONTEND_PROJECT_JSON" "$FRONTEND_PROJECT" "frontend"
-fi
-
-
-# Remove the invalid npm setting from linked Vercel environments as well as
-# the local shell; otherwise remote builds can keep printing the same warning.
-if [[ "$DEPLOY_MODE" != "frontend" ]]; then
-    remove_invalid_npm_cache_env "$BACKEND_DIR" "API proxy"
-fi
-if [[ "$DEPLOY_MODE" != "backend" ]]; then
-    remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
+ensure_project_link "$FRONTEND_DIR" "$FRONTEND_PROJECT_JSON" "$FRONTEND_PROJECT" "frontend"
+remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
     if [[ "${STORELIMITLESS_FRONTEND_DEPS_READY:-0}" != "1" ]]; then
         log "Updating frontend dependencies in place; preserving node_modules"
         (cd "$FRONTEND_DIR" && npm install --prefer-offline --no-audit --no-fund)
@@ -604,95 +575,7 @@ if [[ "$DEPLOY_MODE" != "backend" ]]; then
         [[ -s "$VERCEL_FRONTEND_DIST/index.html" ]] || fail "The Vercel frontend build did not produce index.html."
         printf '%s\n' "$VERCEL_FRONTEND_FINGERPRINT" > "$VERCEL_FRONTEND_MARKER"
     fi
-fi
-if [[ "$DEPLOY_MODE" != "frontend" ]]; then
-    pull_production_environment "$BACKEND_DIR" "$BACKEND_ENV_FILE" "API proxy"
-    require_backend_env_value() {
-        local variable_name="$1"
-        if ! grep -Eq "^${variable_name}=.+$" "$BACKEND_ENV_FILE"; then
-            fail "The API proxy production environment is missing $variable_name. Add it to the '$BACKEND_PROJECT' Vercel project's Production environment, then rerun this script."
-        fi
-    }
-    require_backend_env_value "UPSTASH_REDIS_REST_URL"
-    require_backend_env_value "UPSTASH_REDIS_REST_TOKEN"
-    require_backend_env_value "STORELIMITLESS_PROXY_TOKEN"
-fi
-
-
-# Deploy only the Vercel project selected by the caller.
-if [[ "$DEPLOY_MODE" != "frontend" ]]; then
-    write_api_vercelignore
-    log "API upload excludes local data, releases, dependency trees, and build caches"
-    deploy_project "$BACKEND_DIR" "$BACKEND_PROJECT" "API proxy" "source"
-    BACKEND_DEPLOYMENT_URL="$DEPLOYMENT_URL_RESULT"
-    # Confirm the public production alias serves this routing generation,
-    # not an older deployment. This works even if Colab is stopped.
-    log "Verifying WebDAV-capable API proxy at $BACKEND_API_URL"
-    python3 - "$BACKEND_API_URL" <<'PY'
-import json
-import sys
-import time
-from urllib.request import Request, urlopen
-from urllib.error import URLError
-
-url = sys.argv[1].rstrip("/") + "/health"
-for attempt in range(6):
-    try:
-        with urlopen(Request(url, headers={"Cache-Control": "no-cache"}), timeout=5) as reply:
-            if json.load(reply).get("webdavProxy") == 1:
-                print("Production proxy routing generation verified.")
-                break
-    except (URLError, OSError, ValueError):
-        pass
-    if attempt < 5:
-        time.sleep(2)
-else:
-    raise SystemExit("Production alias does not report the WebDAV proxy generation. Check Vercel project/domain assignment.")
-PY
-fi
-if [[ "$DEPLOY_MODE" != "backend" ]]; then
-    write_frontend_vercelignore
-    log "Frontend source upload excludes local data, releases, dependency trees, and build caches"
-    deploy_project "$FRONTEND_DIR" "$FRONTEND_PROJECT" "frontend" "source"
-    FRONTEND_DEPLOYMENT_URL="$DEPLOYMENT_URL_RESULT"
-fi
-
-# Restore the user/repository .vercelignore before leaving the deployment flow.
+write_frontend_vercelignore
+deploy_project "$FRONTEND_DIR" "$FRONTEND_PROJECT" "frontend" "source"
 restore_vercelignore
-
-# Standalone all mode retains its legacy release behavior. The public unified
-# ./build.sh invokes this worker only in frontend/backend modes and publishes
-# the release assets after the Android build succeeds.
-if [[ "$DEPLOY_MODE" == "frontend" ]]; then
-    cat <<MESSAGE
-
-StoreLimitless frontend deployment completed:
-  Frontend: https://${FRONTEND_DOMAIN} ($FRONTEND_PROJECT)
-
-The API proxy was not deployed and no GitHub release assets were uploaded.
-No git commit or git push was performed.
-MESSAGE
-elif [[ "$DEPLOY_MODE" == "backend" ]]; then
-    cat <<MESSAGE
-
-StoreLimitless API proxy deployment completed:
-  API proxy: https://${BACKEND_DOMAIN} ($BACKEND_PROJECT)
-
-The frontend was not deployed and no GitHub release assets were uploaded.
-No git commit or git push was performed.
-MESSAGE
-else
-    upload_release_assets
-
-    cat <<MESSAGE
-
-Both StoreLimitless Vercel deployments completed:
-  Frontend:  https://${FRONTEND_DOMAIN}  ($FRONTEND_PROJECT)
-  API proxy: https://${BACKEND_DOMAIN}  ($BACKEND_PROJECT)
-
-The API proxy was deployed first, followed by the frontend.
-GitHub release: https://github.com/Dream2503/Store-Limitless/releases/tag/$GITHUB_RELEASE_TAG
-Uploaded: four Linux/Windows LOCAL/CLOUD executables.
-No git commit or git push was performed.
-MESSAGE
-fi
+printf '\nFrontend deployed: https://%s\n' "$FRONTEND_DOMAIN"

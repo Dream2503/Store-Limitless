@@ -54,7 +54,7 @@ The current published release is **StoreLimitless Server v0.1.0**. Download the 
 | Windows | CLOUD | [`StoreLimitlessServer.CLOUD._0.1.0.exe`](https://github.com/Dream2503/Store-Limitless/releases/download/v0.1.0/StoreLimitlessServer.CLOUD._0.1.0.exe) |
 
 - **LOCAL** bundles the built web frontend with the Python server. Use it when the same executable should serve the dashboard and API.
-- **CLOUD** omits the frontend bundle, uses the hosted [StoreLimitless website](https://storelimitless.vercel.app), and exposes the API through the configured Cloudflare tunnel/Upstash proxy flow. It still requires valid service credentials and configuration.
+- **CLOUD** omits the frontend bundle, uses the hosted [StoreLimitless website](https://storelimitless.vercel.app), and exposes the API through the configured Cloudflare Quick Tunnel and Workers KV registry. It still requires valid service credentials and configuration.
 - Both modes require the external services and Discord storage setup described below. A packaged executable does not automatically configure PostgreSQL, Redis, Discord credentials, firewall rules, or a secure public deployment.
 
 See the [v0.1.0 release page](https://github.com/Dream2503/Store-Limitless/releases/tag/v0.1.0) for all assets and the release summary.
@@ -440,7 +440,7 @@ transfer layer.
    `GET /api/current-upstream` endpoint on the stable API proxy. Local and custom API configurations keep using their configured API URL.
 5. The frontend divides each local file into **1 MiB browser-to-Colab chunks**, sends up to **8 chunks concurrently** (up to about 8 MiB in flight), and allows up to **3 total attempts** for each chunk before failing the item. Smaller browser chunks make the incoming transfer progress more granular; they do not change the separate **10 MiB Discord storage parts** used by the backend. The chunk `PUT /public/upload/{job_id}/chunk` requests go directly to the newly discovered random Quick Tunnel, with `offset` and `total` query parameters. The dashboard makes one `GET /auth/upload-batches` request every **100 ms while active** and every **5 seconds while idle**; that response includes every queue item, current child status, received bytes, storage bytes, speeds, and ETAs. The browser upload worker consumes
    the same in-page snapshot rather than issuing separate per-file status requests or frequent progress PATCHes. Batch creation, queue transitions,
-   pause/cancel controls, and account metadata also use the discovered direct Quick Tunnel; the stable Vercel API is reserved for tunnel discovery/registration. In `CLOUD` mode, `cloudflared` defaults to protocol `http2` because it delivered substantially better throughput in the Colab deployment test. Set
+   pause/cancel controls, and account metadata also use the discovered direct Quick Tunnel; the stable Cloudflare CDN is reserved for tunnel discovery/registration. In `CLOUD` mode, `cloudflared` defaults to protocol `http2` because it delivered substantially better throughput in the Colab deployment test. Set
    `STORELIMITLESS_CLOUDFLARE_PROTOCOL=auto` or `quic` to override it for a different network; the startup log reports the selected protocol.
 6. The backend writes each chunk at its declared byte offset and records received ranges in Redis. The range helper merges overlapping/adjacent ranges
    and tracks the contiguous byte count from offset zero.
@@ -726,17 +726,7 @@ larger files. Public FTP is separate; LOCAL FTP is unchanged.
 - Workers share their free daily request allowance; DAV uses one Worker request
   per operation. Quick Tunnels have concurrency and acceptable-use limits.
 
-Deploy the two Workers from this checkout with `./build.sh proxy` after setting
-`CLOUDFLARE_API_TOKEN` to an account-scoped token with Workers Scripts Write
-permission. The script reads the existing STORELIMITLESS_PROXY_TOKEN from the
-environment or local core/utils/env.py and stores it as a Cloudflare secret
-without printing it. The existing Cloudflare namespace is used; override
-CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_KV_NAMESPACE_ID for another account.
-Alternatively configure the cdn Worker secret STORELIMITLESS_PROXY_TOKEN in the
-Cloudflare dashboard to match the backend. Never commit or paste this secret.
-Deploy the frontend using the existing Vercel frontend build after the registry
-is working. Keep the legacy Vercel API deployment until updated clients are
-verified. No Vercel backend deployments are scheduled by build.sh anymore.
+The CDN Worker secret TUNNEL_REGISTRATION_KEY is derived from the local SECRET_KEY using HMAC-SHA256. Never upload the raw SECRET_KEY. The local environment requires DATABASE_URL, SECRET_KEY, GOOGLE_API_KEY, DISCORD_TOKEN and DISCORD_FILE_DUMP_ID. For future Worker deployments, run ./build.sh proxy with CLOUDFLARE_API_TOKEN in the shell; the script derives and deploys the registration key automatically. The Vercel frontend is the only retained Vercel build target. The legacy backend deployment can be retired after a live registration and transfer check.
 
 ## FTP interface
 
@@ -1246,7 +1236,7 @@ instance.
 
 See the Cloudflare gateway migration section above for domains, authenticated registration,
 the shared KV registry, direct tunnel discovery, and Worker deployment. The legacy
-Next.js source under backend/storelimitlessbackend is retained temporarily for rollback;
+Legacy Next.js proxy source has been removed;
 it is no longer selected by the build or CLOUD startup. The frontend remains on Vercel.
 Use GET /api/current-upstream to check the registry and GET /public/ready on its returned
 origin to verify actual backend readiness.
@@ -1277,7 +1267,7 @@ origin to verify actual backend readiness.
   API clients discover and connect directly to the registered tunnel.
 
 The current Cloud-mode code does not create a public FTP tunnel. FTP still listens locally on port `2121`, and Redis is intended to remain private.
-The CDN Worker requires the `STORELIMITLESS_PROXY_TOKEN` secret to match the StoreLimitless runtime.
+The CDN Worker requires TUNNEL_REGISTRATION_KEY derived from SECRET_KEY.
 
 ### Runtime paths
 
@@ -1429,7 +1419,7 @@ whether those connections are reachable from other machines.
 
 ## Build and packaged distributions
 
-Run **only `./build.sh`** for release builds. It coordinates the desktop PyInstaller workers, the two Vercel projects, Android/Chaquopy, and GitHub release publishing. Implementation scripts live under `scripts/internal/`; they are not separate public entry points.
+Run **only `./build.sh`** for release builds. It coordinates the desktop PyInstaller workers, the Vercel frontend, Android/Chaquopy, and GitHub release publishing. Implementation scripts live under `scripts/internal/`; they are not separate public entry points.
 
 ### Build modes
 
@@ -1445,9 +1435,9 @@ The no-argument mode starts all four desktop PyInstaller variants, the Vercel fr
 
 The `frontend` mode is intentionally narrow. It deploys the frontend and builds Android concurrently, then uses GitHub CLI's clobber behavior for the exact `StoreLimitless.apk` filename. It does not run the desktop builder, remove desktop output files, or upload the four desktop assets. It first verifies that the existing GitHub release already has all four Linux/Windows assets, so a partial release cannot be mistaken for a complete one.
 
-The `backend` mode builds all four desktop executables concurrently with the Android APK, leaves both Vercel projects unchanged, and replaces the five named release assets.
+The `backend` mode builds all four desktop executables concurrently with the Android APK, leaves the Vercel frontend unchanged, and replaces the five named release assets.
 
-The `android` mode runs only the Android builder. It skips desktop builds and both Vercel deployments, then replaces only `StoreLimitless.apk` on the GitHub release. It does not prune, delete, or re-upload any other release asset.
+The `android` mode runs only the Android builder. It skips desktop builds and the Vercel frontend deployment, then replaces only `StoreLimitless.apk` on the GitHub release. It does not prune, delete, or re-upload any other release asset.
 
 ### Configuration and requirements
 
@@ -1457,7 +1447,7 @@ The release version defaults to `0.1.0`; the GitHub tag defaults to `v$VERSION`.
 VERSION=0.2.0 GITHUB_RELEASE_TAG=v0.2.0 BUILD_JOBS=4 ./build.sh
 ```
 
-The desktop worker limit defaults to `BUILD_JOBS=4`, launching all four Linux/Windows LOCAL/CLOUD PyInstaller variants simultaneously. Set `BUILD_JOBS=1`, `2`, or `3` only when you deliberately want fewer desktop workers. The script requires GitHub CLI authentication with permission to update `Dream2503/Store-Limitless` releases (`gh auth login`). Modes that deploy the Vercel frontend also require Vercel CLI authentication; the worker starts the login flow when needed. The Vercel projects remain independently linked: `store-limitless-frontend` for the frontend and `store-limitless` for the API proxy. Backend mode does not deploy either Vercel project.
+The desktop worker limit defaults to `BUILD_JOBS=4`, launching all four Linux/Windows LOCAL/CLOUD PyInstaller variants simultaneously. Set `BUILD_JOBS=1`, `2`, or `3` only when you deliberately want fewer desktop workers. The script requires GitHub CLI authentication with permission to update `Dream2503/Store-Limitless` releases (`gh auth login`). Modes that deploy the Vercel frontend also require Vercel CLI authentication; the worker starts the login flow when needed. Only store-limitless-frontend is deployed; backend mode does not deploy Vercel.
 
 The Android APK and PyInstaller desktop executables are published as GitHub release assets by the unified build script.
 
@@ -1556,8 +1546,7 @@ generated and validated; the Android builder replaces the APK only after Gradle 
   multiple network interfaces, set `STORELIMITLESS_LOCAL_IP=192.168.10.6` before launching to override the advertised LAN address.
 - **LOCAL source mode:** FastAPI runs alongside the Vite development server on port `5173`. Missing frontend dependencies are installed on startup.
 - **CLOUD executable:** frontend assets are excluded by setting `INCLUDE_FRONTEND=0`. The application points users to the Vercel-hosted website and
-  starts a Cloudflare tunnel only for the API. It must not attempt to serve a missing local `frontend/dist`. The separate Next.js proxy in
-  `backend/storelimitlessbackend/` uses Upstash Redis to route requests to the latest registered tunnel.
+  starts a Cloudflare tunnel only for the API. It must not attempt to serve a missing local `frontend/dist`. The CDN Worker uses Workers KV for discovery; clients connect directly to the tunnel.
 
 Do not hand-edit generated JavaScript/CSS in `frontend/dist`; make changes under `frontend/src/` and rebuild. Packaging is platform-specific, so build
 and smoke-test each target on its intended operating system where possible. A successful PyInstaller build alone does not prove that credentials,

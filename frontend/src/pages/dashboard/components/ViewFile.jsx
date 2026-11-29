@@ -2,7 +2,7 @@ import {useCallback, useEffect, useEffectEvent, useMemo, useRef, useState} from 
 import {useLocation, useNavigate} from "react-router-dom";
 import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
 import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
-import {API_URL, STABLE_API_PROXY_ORIGIN, publicShareUrl} from "../../../api.js";
+import {API_URL, publicMediaUrl, publicShareUrl} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {fullscreenSwipe, inlineVideoRect, interpolateVideoRect, videoSwipeProgress} from "../mobileGestures.js";
@@ -2691,9 +2691,9 @@ export default function ViewFile({active = true} = {}) {
             if (fileId && !publicToken) {
                 // Never copy a private/session-bound URL. Use the permanent short public ID.
                 const shareId = await createPublicShareId();
-                streamUrl = `${STABLE_API_PROXY_ORIGIN}/public/stream/${encodeURIComponent(shareId)}`;
+                streamUrl = publicMediaUrl(`/public/stream/${encodeURIComponent(shareId)}`);
             } else if (publicToken && location.pathname.startsWith("/s/")) {
-                streamUrl = `${STABLE_API_PROXY_ORIGIN}/public/stream/${encodeURIComponent(routeId)}`;
+                streamUrl = publicMediaUrl(`/public/stream/${encodeURIComponent(routeId)}`);
             }
 
             const copied = await copyTextToClipboard(streamUrl);

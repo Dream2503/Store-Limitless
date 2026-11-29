@@ -40,7 +40,6 @@ The local build script reads these values from `core/utils/env.py`:
 - `SECRET_KEY`
 - `GOOGLE_API_KEY`
 - `DISCORD_TOKEN` and `DISCORD_FILE_DUMP_ID`
-- `STORELIMITLESS_PROXY_TOKEN`
 
 Values must be literal Python assignments, for example
 `DATABASE_URL: str = "postgresql://..."` or
@@ -288,9 +287,4 @@ The APK first checks the hosted registry and backend health. An active local tra
 
 The notebook can be shared as Viewer. Public Editor access is unsafe. The APK does not execute notebook code, store Google credentials, inject browser JavaScript, or bypass Google authorization. Official Colab CLI currently supports Linux/macOS, not Android; unattended execution requires a separately authorized, supported launcher. Colab usage remains subject to Google's runtime terms.
 
-Standalone JVM check (from the repository root, with Kotlin installed):
-
-```sh
-kotlinc android/app/src/main/java/com/storelimitless/mobile/ColabStartupWait.kt android/tests/ColabStartupWaitTest.kt -include-runtime -d /tmp/colab-startup-test.jar
-java -jar /tmp/colab-startup-test.jar
-```
+Validate Android startup manually or with disposable local checks; test files are not tracked.

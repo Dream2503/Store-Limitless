@@ -21,14 +21,20 @@ function json(data, status=200, request) {
   if (request?.headers.get("Origin") === FRONTEND) headers.set("Access-Control-Allow-Origin", FRONTEND);
   return new Response(JSON.stringify(data), {status,headers});
 }
-function redirect(url) { return new Response(null,{status:307,headers:{...noStore,Location:url.href}}); }
+function redirect(url, request) {
+  const headers = new Headers({...noStore,Location:url.href});
+  const requestOrigin = request?.headers.get("Origin");
+  if (requestOrigin === FRONTEND || requestOrigin === "null") headers.set("Access-Control-Allow-Origin", requestOrigin);
+  headers.set("Vary","Origin");
+  return new Response(null,{status:307,headers});
+}
 async function authorized(request, env) {
-  if (!env.STORELIMITLESS_PROXY_TOKEN) return false;
+  if (!/^[a-f0-9]{64}$/.test(env.TUNNEL_REGISTRATION_KEY || "")) return false;
   const candidate = /^Bearer (.+)$/i.exec(request.headers.get("Authorization") || "")?.[1];
-  if (!candidate || candidate.length > 4096) return false;
+  if (!/^[a-f0-9]{64}$/.test(candidate || "")) return false;
   const encode = new TextEncoder();
   const a = await crypto.subtle.digest("SHA-256",encode.encode(candidate));
-  const b = await crypto.subtle.digest("SHA-256",encode.encode(env.STORELIMITLESS_PROXY_TOKEN));
+  const b = await crypto.subtle.digest("SHA-256",encode.encode(env.TUNNEL_REGISTRATION_KEY));
   return crypto.subtle.timingSafeEqual(a,b);
 }
 async function readSmallJSON(request) {
@@ -83,7 +89,7 @@ export default {
     const url=new URL(request.url);
     const isDAV=env.ROLE==="webdav";
     try {
-      if (!isDAV && url.pathname==="/health") return json({ok:true,worker:"cdn",registryConfigured:!!env.STORELIMITLESS_PROXY_TOKEN});
+      if (!isDAV && url.pathname==="/health") return json({ok:true,worker:"cdn",registryConfigured:/^[a-f0-9]{64}$/.test(env.TUNNEL_REGISTRATION_KEY || "")});
       if (!isDAV && url.pathname==="/api/register") {
         if (request.method!=="POST") return json({error:"Method not allowed"},405,request);
         if (!(await authorized(request,env))) return json({error:"Unauthorized"},401,request);
@@ -98,7 +104,7 @@ export default {
       // Share routes are React routes, not FastAPI routes. The permanent URL
       // opens the existing frontend, which discovers the tunnel for data.
       if (!isDAV && ["GET","HEAD"].includes(request.method) && /^\/(s|f|view)\/[^/]+(?:\/.*)?$/.test(url.pathname)) {
-        const target=new URL(FRONTEND); target.pathname=url.pathname; target.search=url.search; return redirect(target);
+        const target=new URL(FRONTEND); target.pathname=url.pathname; target.search=url.search; return redirect(target, request);
       }
       const record=await env.REGISTRY.get(KEY,{type:"json"});
       const origin=tunnelOrigin(record?.api_url);
@@ -109,7 +115,7 @@ export default {
       // Only anonymous public reads redirect. Authenticated clients must
       // discover and connect directly; redirects can discard credentials.
       if (["GET","HEAD"].includes(request.method) && url.pathname.startsWith("/public/") && !request.headers.has("Authorization")) {
-        const target=new URL(origin);target.pathname=url.pathname;target.search=url.search;return redirect(target);
+        const target=new URL(origin);target.pathname=url.pathname;target.search=url.search;return redirect(target, request);
       }
       return json({error:"Discover the direct API origin at /api/current-upstream"},409,request);
     } catch {

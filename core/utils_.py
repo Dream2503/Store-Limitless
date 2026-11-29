@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from asyncio import Lock, to_thread
 from collections import OrderedDict
-from os import getenv
 from pathlib import Path
 from shutil import rmtree, which
 from socket import AF_INET, SOCK_DGRAM, socket
@@ -13,10 +12,11 @@ from subprocess import Popen, TimeoutExpired, run as subprocess_run
 from time import monotonic
 from typing import cast
 from urllib.error import HTTPError, URLError
-from urllib.request import Request as URLRequest, urlopen
+from urllib.request import HTTPRedirectHandler, Request as URLRequest, build_opener
+from core.registration_auth import derive_registration_key
 
 from core.utils import write_log
-from core.utils.env import STORELIMITLESS_PROXY_TOKEN
+from core.utils.env import SECRET_KEY
 
 CACHE: OrderedDict[str, tuple[int, float]] = OrderedDict()
 CACHE_SIZE: int = 0
@@ -217,60 +217,36 @@ def ensure_frontend_dependencies(frontend_dir: Path) -> None:
     print("Frontend dependencies are ready.")
 
 
+class _NoRegistrationRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def register_cloudflare_backend_tunnel(api_url: str) -> None:
-    """Register the current Cloudflare API tunnel with the stable Cloudflare registry.
-
-    Registration failures are logged instead of aborting startup, allowing the local API, FTP server, and storage clients to remain available when the
-    proxy or its registry is offline.
-    """
-
+    """Register the current Quick Tunnel using the derived signing credential."""
     from core.storage import BackEnd
 
-    payload: bytes = json.dumps({"url": api_url.rstrip("/")}).encode("utf-8")
-    request: URLRequest = URLRequest(
-        "https://cdn.storelimitless.workers.dev/api/register",
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {getenv('STORELIMITLESS_PROXY_TOKEN') or STORELIMITLESS_PROXY_TOKEN}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-        method="POST",
-    )
-
     try:
-        with urlopen(request, timeout=15) as response:
-            response_body: str = response.read().decode("utf-8", errors="replace")
-            response_status: int | None = response.status
-
-            if response_status is None or not 200 <= response_status < 300:
-                raise RuntimeError(f"Registration returned HTTP {response_status}: {response_body[:300]}")
-
-        write_log(
-            "INFO",
-            BackEnd,
-            "REGISTER CLOUDFLARE BACKEND TUNNEL",
-            "",
-            "Cloudflare backend proxy registered the current Cloudflare API tunnel. Stable API URL: https://cdn.storelimitless.workers.dev",
+        request = URLRequest(
+            "https://cdn.storelimitless.workers.dev/api/register",
+            data=json.dumps({"url": api_url.rstrip("/")}).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {derive_registration_key(SECRET_KEY)}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            method="POST",
         )
-
+        with build_opener(_NoRegistrationRedirect()).open(request, timeout=15) as response:
+            payload = json.loads(response.read(4096))
+            if response.status != 200 or not isinstance(payload, dict) or payload.get("registered") is not True:
+                raise ValueError("Registry did not confirm registration")
+        write_log("INFO", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
+                  "Current Quick Tunnel registered at https://cdn.storelimitless.workers.dev.")
     except HTTPError as exc:
-        try:
-            detail: str = exc.read().decode("utf-8", errors="replace")[:300]
-
-        except Exception:
-            detail = ""
-
-        write_log("WARNING", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "", f"Cloudflare backend tunnel registration failed (HTTP {exc.code}). {detail}")
-
+        exc.close()
+        write_log("WARNING", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
+                  f"Cloudflare tunnel registration failed (HTTP {exc.code}). Check the derived key and Worker.")
     except (URLError, TimeoutError, OSError, ValueError, RuntimeError) as exc:
-        write_log("WARNING", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "", f"Could not register the Cloudflare backend tunnel: {exc}")
-
-    except Exception as exc:
-        write_log(
-            "ERROR",
-            BackEnd,
-            "REGISTER CLOUDFLARE BACKEND TUNNEL",
-            "",
-            f"Unexpected error while registering the Cloudflare backend tunnel: {type(exc).__name__}: {exc}",
-        )
+        write_log("WARNING", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
+                  f"Cloudflare tunnel registration failed ({type(exc).__name__}).")

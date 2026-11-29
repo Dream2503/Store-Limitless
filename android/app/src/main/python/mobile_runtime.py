@@ -107,7 +107,6 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
         "GOOGLE_API_KEY": str(config.get("GOOGLE_API_KEY", "")).strip(),
         "DISCORD_TOKEN": discord_token,
         "DISCORD_FILE_DUMP_ID": discord_dump_id if has_discord else "0",
-        "STORELIMITLESS_PROXY_TOKEN": str(config.get("STORELIMITLESS_PROXY_TOKEN", "")).strip(),
         "HOME": str(python_home),
         "XDG_CACHE_HOME": str(cache_dir),
         "TMPDIR": str(temp_dir),

@@ -39,7 +39,7 @@ For every non-trivial task, use this workflow:
 3. Preserve asynchronous behavior correctly. Do not block the event loop with long synchronous I/O or CPU work; use the project's existing offloading/concurrency patterns where appropriate.
 4. Treat upload/download progress, queue ordering, cancellation, partial files, retries, and final database commits as correctness requirements, not cosmetic details.
 5. Avoid unnecessary dependencies and do not silently replace an existing subsystem with a different service or provider.
-6. Add or update tests for the changed behavior when the project has an appropriate test location or harness.
+6. Validate changes using disposable checks outside the repository. Do not commit test folders or test files, per the user's request.
 
 ### Before finishing
 
@@ -61,7 +61,7 @@ StoreLimitless is a self-hosted, metadata-driven personal cloud-storage applicat
 - **Remote file bytes:** Discord attachments. **Discord is the sole remote storage backend.**
 - **FTP:** A virtual filesystem in `backend/ftp/` that uses the same application metadata and transfer model.
 - **Android:** A native Android shell/WebView plus Chaquopy Python runtime and the React frontend, under `android/`.
-- **Stable deployment proxy:** A separate Next.js service under `backend/storelimitlessbackend/`, used by the cloud deployment flow.
+- **Stable deployment proxy:** Cloudflare CDN and WebDAV Workers under `cloudflare/`.
 - **Release/build orchestration:** Root `build.sh`, with implementation scripts under `scripts/internal/`.
 
 The separate Python SDK repository is not part of this tracked application tree. Do not assume SDK source lives in this repository.
@@ -75,7 +75,7 @@ The separate Python SDK repository is not part of this tracked application tree.
 - `backend/ftp/` provides a protocol adapter over the same virtual files/directories and transfer behavior. It is not a separate storage system.
 - PostgreSQL stores metadata and ordered chunk references; Discord stores the file bytes.
 - Redis supports coordination and cached/job state. It is not the durable file-byte store.
-- `backend/storelimitlessbackend/` is a separate Next.js deployment service. Do not confuse it with the FastAPI application or the React/Vite frontend.
+- `cloudflare/worker.mjs` implements discovery, public redirects and DAV forwarding.
 
 ### Important product invariants
 
@@ -107,7 +107,7 @@ Use this map to find likely entry points. Confirm current paths and responsibili
 | `backend/database/redis_server.py` | Redis client, cache, and serialized job/session data |
 | `backend/ftp/` | FTP server, authentication, handlers, and virtual filesystem |
 | `frontend/src/` | React application, routes, views, upload workflows, and player UI |
-| `backend/storelimitlessbackend/` | Separate Next.js proxy service |
+| `cloudflare/` | CDN registry and DAV Workers |
 | `android/app/` | Android app, WebView/native integration, Gradle and Chaquopy configuration |
 | `android/app/src/main/java/com/storelimitless/mobile/NativeMedia3Controller.kt` | Embedded Media3 playback engine behind the existing React video UI |
 | `android/app/src/main/java/com/storelimitless/mobile/YouTubeMediaMuxer.kt` | Native Android muxer for compatible separate YouTube AVC/AAC streams |
@@ -169,7 +169,7 @@ When investigating a feature, use repository-wide search to find all references 
 - Preserve account scoping, loading/empty/error states, keyboard/touch behavior, and responsive layouts when modifying dashboard or upload UI.
 - In `DashboardWorkspace.jsx`, the desktop file-table header and file rows must use the same CSS grid column template in the same order. When adding, removing, or resizing a column, update both templates together; otherwise headings drift away from their row values.
 - Avoid duplicating backend business rules in the browser. The server remains responsible for authorization, validation, and durable mutations.
-- If a change affects the public/stable proxy path, inspect both `backend/storelimitlessbackend/` and the FastAPI/tunnel registration and discovery flow.
+- If a change affects the public/stable proxy path, inspect `cloudflare/worker.mjs` and the FastAPI/tunnel registration and discovery flow.
 - Avoid exposing internal service credentials or private upstream URLs in browser bundles or client-visible logs.
 
 ## 7. Android-specific rules
@@ -218,15 +218,9 @@ npm run lint
 npm run build
 ```
 
-### Separate Next.js proxy service
+### Cloudflare Worker
 
-From `backend/storelimitlessbackend/`:
-
-```bash
-npm install --prefer-offline --no-audit --no-fund
-npm run lint
-npm run build
-```
+Run `node --check cloudflare/worker.mjs` and disposable routing checks before deployment. Do not commit test files.
 
 ### Python and shell checks
 
@@ -359,3 +353,5 @@ Required maintenance procedure:
 - **2026-11-28 FTP audit:** Fix FTP metadata rename/move to use update (never insert), reject self-descendant moves, isolate physical staging, publish only completed receives before FTP 226, retain original on filename collision by rejecting overwrite, reject append/resumed STOR/STOU/host chmod/utime/readlink, direct range streaming with exact lengths, independent threaded clients, cancellation-aware loop bridge and stop FTP before CDN/Redis shutdown. FTP stays desktop/server-only, plain FTP on 2121, full-file staging and shared FIFO. No new protocol or frontend transfer workflow; guide clarifies limitations. Live integration pending.
 
 - FTP finalization rechecks the target after FIFO admission, rejects active folder conflicts, and reports concurrent suffix allocation as a failure rather than claiming the requested filename was saved. Range cache replaces its offset only after a complete successful read. FTP protocol clean EOF still signals receive completion (no client-supplied expected size/hash); a TCP FIN cannot always be distinguished from an interrupted client. FTP does not expose a live browser upload job.
+
+- 2026-11-29: Complete the five-variable migration using HMAC-derived TUNNEL_REGISTRATION_KEY, remove tracked test suites and legacy Next.js proxy source, retain Vercel frontend and direct Quick Tunnels. Never upload raw SECRET_KEY. Keep legacy hosted proxy only until live cutover is verified.

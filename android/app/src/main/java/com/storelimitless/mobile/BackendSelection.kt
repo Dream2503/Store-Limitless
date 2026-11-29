@@ -39,7 +39,7 @@ internal object BackendSelection {
     private fun validatedTunnel(value: String): String? {
         val uri = runCatching { URI(value.trim()) }.getOrNull() ?: return null
         val host = uri.host?.lowercase() ?: return null
-        if (uri.scheme != "https" || !host.endsWith(".trycloudflare.com") ||
+        if (uri.scheme != "https" || !Regex("[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.trycloudflare\\.com").matches(host) ||
             uri.userInfo != null || uri.port != -1 || uri.rawQuery != null ||
             uri.rawFragment != null || uri.rawPath !in listOf("", "/")) return null
         return "https://$host"

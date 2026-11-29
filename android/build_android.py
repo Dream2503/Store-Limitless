@@ -44,7 +44,6 @@ STRING_KEYS = (
     "SECRET_KEY",
     "GOOGLE_API_KEY",
     "DISCORD_TOKEN",
-    "STORELIMITLESS_PROXY_TOKEN",
 )
 INTEGER_KEYS = (
     "DISCORD_FILE_DUMP_ID",
@@ -97,7 +96,6 @@ def load_environment() -> dict[str, str | int]:
         "GOOGLE_API_KEY": "",
         "DISCORD_TOKEN": "",
         "DISCORD_FILE_DUMP_ID": 0,
-        "STORELIMITLESS_PROXY_TOKEN": "",
     }
 
     missing = [key for key in ("DATABASE_URL", "SECRET_KEY") if key not in found]

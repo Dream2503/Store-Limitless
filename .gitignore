@@ -37,3 +37,9 @@ frontend/src-tauri/resources/backend/
 .vercel
 .env*
 
+
+# Local-only verification files
+/tests/
+/frontend/tests/
+/android/tests/
+/cloudflare/*.test.mjs

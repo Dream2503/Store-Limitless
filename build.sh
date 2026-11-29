@@ -392,7 +392,7 @@ else
     if [[ "$MODE" == "frontend" ]]; then
         log "Frontend-only mode: leaving Linux and Windows artifacts untouched"
     elif [[ "$MODE" == "android" ]]; then
-        log "Android-only mode: skipping desktop builds and both Vercel projects"
+        log "Android-only mode: skipping desktop builds and the Vercel frontend"
     fi
 fi
 
@@ -400,7 +400,7 @@ if [[ -n "$VERCEL_MODE" ]]; then
     log "Scheduling Vercel frontend deployment"
     start_worker "Vercel frontend deployment" bash "$VERCEL_BUILDER" "$VERCEL_MODE" "$ROOT"
 else
-    log "Backend/Android mode: leaving both Vercel projects unchanged"
+    log "Backend/Android mode: leaving the Vercel frontend unchanged"
 fi
 
 log "Scheduling Android release APK build"

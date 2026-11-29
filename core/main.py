@@ -413,14 +413,14 @@ async def main() -> None:
 
             endpoints.append(("Website", website_url))
             if HOST == "CLOUD":
-                dav_origin = dav_origin.rstrip("/")
                 endpoints.extend([
                     ("WebDAV", dav_origin),
                     ("GNOME DAV", dav_origin.replace("https://", "davs://", 1)),
+                    ("Large DAV", "Client: python -m core.webdav_endpoint --mount --tunnel " + api_url.rstrip("/")),
                 ])
                 write_log(
                     "INFO" if dav_verified else "WARNING", Database, "WEBDAV", "server",
-                    f"Stable WebDAV verification: {dav_status}; direct fallback: {api_url.rstrip('/')}/webdav/",
+                    f"Direct WebDAV verification: {dav_status}",
                 )
                 if public_ftp is not None:
                     endpoints.extend([

@@ -41,6 +41,28 @@ router = APIRouter()
 METHODS = ["OPTIONS", "PROPFIND", "GET", "HEAD", "PUT", "MKCOL", "DELETE", "MOVE", "COPY", "PROPPATCH"]
 DAV = "{DAV:}"
 ET.register_namespace("D", "DAV:")
+OC = "{http://owncloud.org/ns}"
+ET.register_namespace("oc", "http://owncloud.org/ns")
+NC_HASHES: OrderedDict[tuple, str] = OrderedDict()
+
+
+def nc_hash_key(item):
+    return (item.username, item.id, item.modified_at, item.size)
+
+
+def nc_remember_hash(item, digest):
+    key = nc_hash_key(item)
+    NC_HASHES[key] = digest
+    NC_HASHES.move_to_end(key)
+    while len(NC_HASHES) > 4096:
+        NC_HASHES.popitem(last=False)
+
+
+def nc_checksum_valid(value, digest):
+    if value is None:
+        return True
+    match = re.fullmatch(r"SHA1:([0-9a-fA-F]{40})", value, re.IGNORECASE)
+    return bool(match and match.group(1).lower() == digest)
 BASE_HEADERS = {
     "DAV": "1", "Allow": ", ".join(METHODS),
     "Cache-Control": "private, no-store", "CDN-Cache-Control": "no-store",
@@ -258,6 +280,8 @@ def append_properties(root, path, item, names, names_only, prefix="/webdav/"):
     if not is_dir:
         props[DAV + "getcontentlength"] = str(item.size)
         props[DAV + "getcontenttype"] = item.type or "application/octet-stream"
+        if prefix.startswith("/remote.php/dav/") and nc_hash_key(item) in NC_HASHES:
+            props[OC + "checksums"] = NC_HASHES[nc_hash_key(item)]
     selected = list(props) if names is None else names
     for available, status in [(True, "HTTP/1.1 200 OK"), (False, "HTTP/1.1 404 Not Found")]:
         group = [tag for tag in selected if (tag in props) == available]
@@ -268,7 +292,10 @@ def append_properties(root, path, item, names, names_only, prefix="/webdav/"):
         for tag in group:
             element = ET.SubElement(container, tag)
             if available and not names_only:
-                element.text = props[tag]
+                if tag == OC + "checksums":
+                    ET.SubElement(element, OC + "checksum").text = "SHA1:" + props[tag]
+                else:
+                    element.text = props[tag]
                 if tag == DAV + "resourcetype" and is_dir:
                     ET.SubElement(element, DAV + "collection")
         ET.SubElement(stat, DAV + "status").text = status
@@ -346,7 +373,7 @@ async def read_file(request, item):
                              headers={**BASE_HEADERS, **headers}, media_type=mime)
 
 
-async def put(request, user, path, item):
+async def put(request, user, path, item, nextcloud=False):
     if isinstance(item, Directory) or request.headers.get("content-range"):
         raise HTTPException(409, "Cannot write a collection or a partial PUT")
     parent = await lookup(user, path.parent)
@@ -370,18 +397,25 @@ async def put(request, user, path, item):
         with tempfile.TemporaryDirectory(prefix="put-", dir=staging) as folder:
             payload = Path(folder) / "payload"
             size = 0
+            sha1 = hashlib.sha1(usedforsecurity=False) if nextcloud else None
             async with aiofiles.open(payload, "wb") as output:
                 async for block in request.stream():
                     size += len(block)
                     if limit is not None and size > limit:
                         raise HTTPException(413, "WebDAV upload exceeds request limit")
                     await output.write(block)
+                    if sha1 is not None:
+                        sha1.update(block)
             if expected is not None and size != expected:
                 raise HTTPException(400, "Incomplete upload")
+            if sha1 is not None and not nc_checksum_valid(request.headers.get("OC-Checksum"), sha1.hexdigest()):
+                raise HTTPException(400, "Upload checksum mismatch")
             staged = File(directory_id=parent.id, name=path.name, type=get_file_mime_type(path.name),
                           size=size, links=[], username=user.username, modified_at=datetime.now(timezone.utc))
             # Same acknowledged upload and compare-and-swap replacement as FTP.
             await FilesystemUtils.upload_file(staged, payload, replacement=item)
+            if sha1 is not None:
+                nc_remember_hash(item if item is not None else staged, sha1.hexdigest())
     return response(204 if item is not None else 201)
 
 
@@ -435,8 +469,8 @@ async def webdav(request: Request, path: str = ""):
     return await _webdav(request, path)
 
 
-@router.api_route("/remote.php/dav/files/{username}", methods=METHODS, include_in_schema=False)
-@router.api_route("/remote.php/dav/files/{username}/{path:path}", methods=METHODS, include_in_schema=False)
+@router.api_route("/remote.php/dav/files/{username}", methods=METHODS + ["PATCH"], include_in_schema=False)
+@router.api_route("/remote.php/dav/files/{username}/{path:path}", methods=METHODS + ["PATCH"], include_in_schema=False)
 async def nextcloud_files(request: Request, username: str, path: str = ""):
     return await _webdav(request, path, username)
 
@@ -472,7 +506,7 @@ async def _webdav(request, path, username=None):
         return condition
     try:
         if request.method == "PUT":
-            return await put(request, user, target, item)
+            return await put(request, user, target, item, nextcloud=username is not None)
         if request.method == "MKCOL":
             if item is not None:
                 return response(405)
@@ -493,6 +527,13 @@ async def _webdav(request, path, username=None):
             return await propfind(request, user, target, item, prefix)
         if request.method in {"GET", "HEAD"}:
             return await read_file(request, item)
+        if request.method == "PATCH" and username is not None:
+            if not isinstance(item, File) or request.headers.get("X-Recalculate-Hash", "").lower() != "sha1":
+                return response(400)
+            digest = NC_HASHES.get(nc_hash_key(item))
+            if digest is None:
+                return response(501)
+            return response(204, headers={"OC-Checksum": "SHA1:" + digest})
         if request.method == "PROPPATCH":
             # No dead properties are persisted. Reject rather than fake success.
             return response(403)
@@ -703,6 +744,8 @@ async def nc_publish(session):
     try:
         async with WRITE_GATE:
             await FilesystemUtils.upload_file(session["file"], session["payload"], replacement=session["replacement"])
+        nc_remember_hash(session["replacement"] if session["replacement"] is not None else session["file"],
+                         session["sha1"].hexdigest())
         session["status"] = "completed"
     except asyncio.CancelledError:
         session["status"] = "error"
@@ -809,11 +852,8 @@ async def nextcloud_upload(request: Request, username: str, upload_id: str, part
                     return response(400)
             if not session["parts"]:
                 return response(400)
-            checksum = request.headers.get("OC-Checksum")
-            if checksum is not None:
-                match = re.fullmatch(r"SHA1:([0-9a-fA-F]{40})", checksum, re.IGNORECASE)
-                if not match or match.group(1).lower() != session["sha1"].hexdigest():
-                    return response(400)
+            if not nc_checksum_valid(request.headers.get("OC-Checksum"), session["sha1"].hexdigest()):
+                return response(400)
             existing = await lookup(user, dest)
             check_preconditions(request, existing)
             parent = await lookup(user, dest.parent)

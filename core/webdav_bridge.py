@@ -49,6 +49,7 @@ class DAVBridge(ThreadingHTTPServer):
         self.resolver = resolver
         self.refresh_seconds = refresh_seconds
         self.next_refresh = time.monotonic() + refresh_seconds
+        self.discovery_failed = False
         self.upstream_lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(4)
         super().__init__((host, port), Handler)
@@ -61,9 +62,13 @@ class DAVBridge(ThreadingHTTPServer):
                 try:
                     self.upstream = validated_upstream(self.resolver())
                 except (OSError, ValueError):
+                    self.discovery_failed = True
                     self.next_refresh = time.monotonic() + 5
                     raise BridgeError(503, "StoreLimitless backend discovery unavailable")
+                self.discovery_failed = False
                 self.next_refresh = time.monotonic() + self.refresh_seconds
+            if self.discovery_failed:
+                raise BridgeError(503, "StoreLimitless backend discovery unavailable")
             return self.upstream
 
     def invalidate_upstream(self, origin):

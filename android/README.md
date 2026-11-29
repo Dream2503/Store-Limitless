@@ -219,7 +219,7 @@ private build-only `mobile-env.json` asset, invokes Gradle's
 `assembleRelease` task, verifies the resulting APK, and writes:
 
 ```text
-releases/android/StoreLimitless.apk
+build/releases/android/StoreLimitless.apk
 ```
 
 The toolchains and downloads are cached between runs, so subsequent builds
@@ -230,7 +230,7 @@ Install the APK on a connected Android device with:
 
 ```bash
 adb devices
-adb install -r releases/android/StoreLimitless.apk
+adb install -r build/releases/android/StoreLimitless.apk
 ```
 
 After changing any literal values in `core/utils/env.py`, run
@@ -288,3 +288,5 @@ The APK first checks the hosted registry and backend health. An active local tra
 The notebook can be shared as Viewer. Public Editor access is unsafe. The APK does not execute notebook code, store Google credentials, inject browser JavaScript, or bypass Google authorization. Official Colab CLI currently supports Linux/macOS, not Android; unattended execution requires a separately authorized, supported launcher. Colab usage remains subject to Google's runtime terms.
 
 Validate Android startup manually or with disposable local checks; test files are not tracked.
+
+Generated Android assets, Gradle output and project cache are under `build/android/`. The tracked `app/src/main/assets/licenses/` directory must not be used as a Sync destination.

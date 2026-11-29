@@ -198,6 +198,7 @@ generated caches, virtual environments, and dependency folders are deliberately 
 ```text
 .
 ├── backend/
+│   ├── cloudflare/                 # CDN and WebDAV Worker source
 │   ├── database/
 │   │   ├── backup/
 │   │   │   ├── directories.csv      # Directory export
@@ -308,10 +309,11 @@ generated caches, virtual environments, and dependency folders are deliberately 
 │   ├── postcss.config.js
 │   ├── tailwind.config.js
 │   └── vite.config.js
-├── releases/
-│   ├── linux/                        # Generated Linux LOCAL/CLOUD executables
-│   ├── windows/                      # Generated Windows LOCAL/CLOUD executables
-│   └── android/                      # Generated StoreLimitless.apk
+├── build/                           # Generated, ignored build output
+│   ├── android/                     # Gradle, generated assets and frontend workspace
+│   ├── logs/                        # Build transcripts
+│   ├── vercel/                      # Temporary Vercel context backups
+│   └── releases/                    # Linux, Windows and Android artifacts
 ├── scripts/
 │   └── internal/                     # Desktop, Vercel, and Android build workers
 ├── build.sh                          # Unified desktop, Vercel, Android, and GitHub release builder
@@ -322,8 +324,8 @@ generated caches, virtual environments, and dependency folders are deliberately 
 ```
 
 `data/` is runtime storage in source/development mode. In frozen mode, runtime data is instead placed in the operating system's StoreLimitless
-application-data directory. Treat logs, CSV exports, and configuration files as potentially sensitive. The `releases/linux` and
-`releases/windows` directories contain generated release variants after a build. The build can also create the separately maintained SDK's
+application-data directory. Treat logs, CSV exports, and configuration files as potentially sensitive. The `build/releases/linux` and
+`build/releases/windows` directories contain generated release variants after a build. The build can also create the separately maintained SDK's
 `Store-Limitless-api` binary directory, with the standard-named `LOCAL` executable copied
 for each selected platform. Temporary paths such as
 `build/`, `frontend/node_modules/`, `frontend/dist/`, `__pycache__/`, and `.pyc`/`.pyo` files can be recreated by the build or runtime workflow and
@@ -1470,7 +1472,7 @@ StoreLimitless.apk
 
 The Windows LOCAL filename intentionally uses an underscore before the version. Release upload uses `--clobber` only for the asset names selected by the mode. Frontend-only builds replace the APK and leave the other four GitHub release assets unchanged.
 
-The desktop builder writes its executables under `releases/linux/` and `releases/windows/`; Android writes `releases/android/StoreLimitless.apk`. Reusable toolchains, virtual environments, Wine state, Gradle/Android SDK state, and PyInstaller caches remain under their configured cache/build locations. The unified transcript is retained in `build.log`.
+The desktop builder writes its executables under `build/releases/linux/` and `build/releases/windows/`; Android writes `build/releases/android/StoreLimitless.apk`. Reusable toolchains, virtual environments, Wine state, Gradle/Android SDK state, and PyInstaller caches remain under their configured cache/build locations. The unified transcript is retained in `build/logs/build.log`.
 
 ### Android automatic updates
 
@@ -1525,12 +1527,14 @@ not rebuilt.
 
 ### Build caches and release outputs
 
+For older checkouts, stop running builds and run `python3 scripts/internal/organize-local.py` once to relocate legacy generated directories, release assets and build logs. The organizer never overwrites artifacts; it archives nonempty stale Vercel backups and conflicting outputs. Actual Vercel project links, local credentials, runtime data, the SDK checkout and source directories are retained. Android's generated web assets live in `build/android/generated/frontend-assets/`, separate from tracked licensing assets.
+
 The unified builder preserves reusable toolchains and build outputs between runs. The desktop worker retains its Linux virtual environment and pip
 cache, Wine prefix, Windows Python installation and pip cache, per-OS/per-HOST PyInstaller work/dist directories, fingerprinted HOST overlays,
 and generated release/SDK binaries. A desktop executable is reused when its source, frontend (for LOCAL), toolchain, and installed Python package fingerprints match. The desktop frontend dependencies and `frontend/dist/` are reused when source fingerprints match. Vercel
 retains its Node.js runtime and local Vite output under `build/vercel-frontend-dist/`, keyed by frontend sources and the pulled production
-environment. Android uses a separate source/dependency workspace under `.android-build/frontend/`; its `node_modules` and `dist` are retained,
-and Gradle outputs/cache remain under `.android-build/gradle/`. The Android worker also reuses Gradle, Android SDK, Chaquopy's build interpreter,
+environment. Android uses a separate source/dependency workspace under `build/android/frontend/`; its `node_modules` and `dist` are retained,
+and Gradle outputs/cache remain under `build/android/gradle/`. The Android worker also reuses Gradle, Android SDK, Chaquopy's build interpreter,
 and package/download caches. Vercel's pulled environment files stay under `build/vercel-env/`; Android source and the local-only
 `core/utils/env.py` are excluded from Vercel source archives.
 
@@ -1538,8 +1542,8 @@ Normal builds do not run `gradle clean`, remove release directories, clear PyIns
 unrelated GitHub release assets. Tool archives are downloaded only when the cached archive is absent, and extracted toolchains are layered over
 existing directories. Python/npm dependencies are updated in place when their requirements or lockfile fingerprints change. Frontend and Android
 outputs are rebuilt only when their tracked inputs change. The desktop builder replaces only the selected versioned executable after it has been
-generated and validated; the Android builder replaces the APK only after Gradle output validation. The unified builder retains `build.log` and
-`build-desktop.log` for diagnostics.
+generated and validated; the Android builder replaces the APK only after Gradle output validation. The unified builder retains `build/logs/build.log` and
+`build/logs/build-desktop.log` for diagnostics.
 
 ### Frontend runtime by build mode
 
@@ -1781,7 +1785,7 @@ public-token expiry, and FTP seek behavior.
 ## Known boundaries and verification notes
 
 - The separate SDK source package is not part of the tracked application tree documented here. `build.sh` generates versioned `LOCAL` and `CLOUD`
-  executables under the repository-root `releases/linux` and `releases/windows` directories, and copies only the selected platform's `LOCAL`
+  executables under the repository-root `build/releases/linux` and `build/releases/windows` directories, and copies only the selected platform's `LOCAL`
   executable to the SDK's
   generated `Store-Limitless-api` directory using the standard `StoreLimitlessServer_<VERSION>` name.
 - URL imports support YouTube processing, Google Drive links, and direct HTTP (S) download URLs. A syntactically valid HTTP (S) URL is not guaranteed

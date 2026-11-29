@@ -61,7 +61,7 @@ StoreLimitless is a self-hosted, metadata-driven personal cloud-storage applicat
 - **Remote file bytes:** Discord attachments. **Discord is the sole remote storage backend.**
 - **FTP:** A virtual filesystem in `backend/ftp/` that uses the same application metadata and transfer model.
 - **Android:** A native Android shell/WebView plus Chaquopy Python runtime and the React frontend, under `android/`.
-- **Stable deployment proxy:** Cloudflare CDN and WebDAV Workers under `cloudflare/`.
+- **Stable deployment proxy:** Cloudflare CDN and WebDAV Workers under `backend/cloudflare/`.
 - **Release/build orchestration:** Root `build.sh`, with implementation scripts under `scripts/internal/`.
 
 The separate Python SDK repository is not part of this tracked application tree. Do not assume SDK source lives in this repository.
@@ -75,7 +75,7 @@ The separate Python SDK repository is not part of this tracked application tree.
 - `backend/ftp/` provides a protocol adapter over the same virtual files/directories and transfer behavior. It is not a separate storage system.
 - PostgreSQL stores metadata and ordered chunk references; Discord stores the file bytes.
 - Redis supports coordination and cached/job state. It is not the durable file-byte store.
-- `cloudflare/worker.mjs` implements discovery, public redirects and DAV forwarding.
+- `backend/cloudflare/worker.mjs` implements discovery, public redirects and DAV forwarding.
 
 ### Important product invariants
 
@@ -107,7 +107,7 @@ Use this map to find likely entry points. Confirm current paths and responsibili
 | `backend/database/redis_server.py` | Redis client, cache, and serialized job/session data |
 | `backend/ftp/` | FTP server, authentication, handlers, and virtual filesystem |
 | `frontend/src/` | React application, routes, views, upload workflows, and player UI |
-| `cloudflare/` | CDN registry and DAV Workers |
+| `backend/cloudflare/` | CDN registry and DAV Workers |
 | `android/app/` | Android app, WebView/native integration, Gradle and Chaquopy configuration |
 | `android/app/src/main/java/com/storelimitless/mobile/NativeMedia3Controller.kt` | Embedded Media3 playback engine behind the existing React video UI |
 | `android/app/src/main/java/com/storelimitless/mobile/YouTubeMediaMuxer.kt` | Native Android muxer for compatible separate YouTube AVC/AAC streams |
@@ -169,7 +169,7 @@ When investigating a feature, use repository-wide search to find all references 
 - Preserve account scoping, loading/empty/error states, keyboard/touch behavior, and responsive layouts when modifying dashboard or upload UI.
 - In `DashboardWorkspace.jsx`, the desktop file-table header and file rows must use the same CSS grid column template in the same order. When adding, removing, or resizing a column, update both templates together; otherwise headings drift away from their row values.
 - Avoid duplicating backend business rules in the browser. The server remains responsible for authorization, validation, and durable mutations.
-- If a change affects the public/stable proxy path, inspect `cloudflare/worker.mjs` and the FastAPI/tunnel registration and discovery flow.
+- If a change affects the public/stable proxy path, inspect `backend/cloudflare/worker.mjs` and the FastAPI/tunnel registration and discovery flow.
 - Avoid exposing internal service credentials or private upstream URLs in browser bundles or client-visible logs.
 
 ## 7. Android-specific rules
@@ -220,7 +220,7 @@ npm run build
 
 ### Cloudflare Worker
 
-Run `node --check cloudflare/worker.mjs` and disposable routing checks before deployment. Do not commit test files.
+Run `node --check backend/cloudflare/worker.mjs` and disposable routing checks before deployment. Do not commit test files.
 
 ### Python and shell checks
 
@@ -359,3 +359,5 @@ Required maintenance procedure:
 - **2026-11-29:** Browser share links (file and folder) use the Vercel frontend origin in CLOUD mode. Raw public stream/download links remain on the CDN; existing CDN viewer redirects are retained. LOCAL links preserve their respective local frontend/API origins.
 
 - **2026-11-29:** Align startup endpoint colons and keep the CLOUD banner limited to stable addresses and the current Quick Tunnel. Preserve the WebDAV probe; report verification status and direct fallback in application logs rather than the startup banner. Retain configured public FTPS and LOCAL endpoint rows.
+
+- **2026-11-29:** Consolidate Android state, release artifacts, build logs and Vercel temporary context backups under build/. Move Worker source to backend/cloudflare/. Keep runtime data, credentials, SDK checkout and tracked Android license assets intact. Use the local organizer for legacy generated paths; do not blindly delete backups or overwrite artifacts.

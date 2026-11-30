@@ -555,7 +555,7 @@ class Stream:
     async def stream(self) -> AsyncGenerator[bytes]:
         """Yield the first requested range immediately, then prefetch in a bounded window."""
 
-        # FTP explicitly opts into partial storage ranges as well as Media3.
+        # Media3 explicitly opts into partial storage ranges.
         # Browser, SDK and ordinary HTTP downloads retain the legacy path.
         if not self.progressive:
             async for part in self._stream_legacy_range():

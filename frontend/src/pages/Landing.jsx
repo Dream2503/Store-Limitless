@@ -43,11 +43,6 @@ const features = [{
     description: "Move items to Trash, restore them when needed, or permanently remove trashed records.",
     guide: "/guide/workspace",
 }, {
-    icon: "lan",
-    title: "FTP access to the same file tree",
-    description: "Connect an FTP client using your account and work with the same virtual home directory.",
-    guide: "/guide/access",
-}, {
     icon: "database",
     title: "Managed cloud storage",
     description: "StoreLimitless handles file storage automatically while tracking the file tree and storage references.",

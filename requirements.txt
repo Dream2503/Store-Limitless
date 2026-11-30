@@ -12,8 +12,6 @@ passlib[bcrypt]==1.7.4
 psycopg-pool
 psycopg[binary]
 pydantic
-pyftpdlib
-pyOpenSSL
 python-jose
 redis>=8.1
 requests

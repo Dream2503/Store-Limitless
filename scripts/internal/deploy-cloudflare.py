@@ -1,4 +1,4 @@
-"""Deploy the CDN and DAV Workers via Cloudflare's documented multipart API."""
+"""Deploy the CDN Worker via Cloudflare's documented multipart API."""
 import json
 import os
 import secrets
@@ -35,7 +35,7 @@ def api(method, path, body=None, content_type="application/json"):
 
 if api("GET", "/workers/subdomain").get("subdomain") != "storelimitless":
     raise SystemExit("Expected the account's Workers subdomain to be storelimitless.")
-for role in ("cdn", "webdav"):
+for role in ("cdn",):
     bindings = [
         {"type":"kv_namespace", "name":"REGISTRY", "namespace_id":NAMESPACE},
         {"type":"plain_text", "name":"ROLE", "text":role},

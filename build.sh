@@ -6,7 +6,7 @@
 #   ./build.sh frontend  Vercel frontend + Android only; preserve desktop assets
 #   ./build.sh backend   All desktop variants + Android; leave Vercel unchanged
 #   ./build.sh android    Android APK only; preserve all other release assets
-#   ./build.sh proxy      Deploy only the Cloudflare CDN and WebDAV Workers
+#   ./build.sh proxy      Deploy only the Cloudflare CDN Worker
 #
 # All builders are kept under scripts/internal. Release publishing is performed
 # here so the selected mode controls exactly which GitHub assets are replaced.
@@ -162,7 +162,7 @@ Usage:
       build Android, and validate all five local artifacts.
 
   ./build.sh proxy
-      Deploy only the Cloudflare CDN and WebDAV Workers. No desktop/Android builds, frontend
+      Deploy only the Cloudflare CDN Worker. No desktop/Android builds, frontend
       deployment or GitHub release publishing.
 
   ./build.sh organize
@@ -212,7 +212,7 @@ case "$MODE" in
         ;;
     proxy)
         # Dispatch before desktop/Android prerequisites or GitHub release checks.
-        log "Deploying Cloudflare CDN and WebDAV Workers"
+        log "Deploying Cloudflare CDN Worker"
         DEPLOY_PYTHON="${STORELIMITLESS_DEPLOY_PYTHON:-python3}"
         if [[ -z "${STORELIMITLESS_DEPLOY_PYTHON:-}" && -x "$ROOT/.venv/bin/python" ]]; then
             DEPLOY_PYTHON="$ROOT/.venv/bin/python"

@@ -59,9 +59,8 @@ StoreLimitless is a self-hosted, metadata-driven personal cloud-storage applicat
 - **Database:** PostgreSQL for users, directory/file metadata, and ordered references to stored file chunks.
 - **Coordination/cache:** Redis for cached models and upload-job/session state.
 - **Remote file bytes:** Discord attachments. **Discord is the sole remote storage backend.**
-- **FTP:** A virtual filesystem in `backend/ftp/` that uses the same application metadata and transfer model.
 - **Android:** A native Android shell/WebView plus Chaquopy Python runtime and the React frontend, under `android/`.
-- **Stable deployment proxy:** Cloudflare CDN and WebDAV Workers under `backend/cloudflare/`.
+- **Stable deployment proxy:** Cloudflare CDN Worker under `backend/cloudflare/`.
 - **Release/build orchestration:** Root `build.sh`, with implementation scripts under `scripts/internal/`.
 
 The separate Python SDK repository is not part of this tracked application tree. Do not assume SDK source lives in this repository.
@@ -72,7 +71,6 @@ The separate Python SDK repository is not part of this tracked application tree.
 - `backend/server/` owns HTTP routes, authentication, validation, and API-facing operations.
 - `backend/database/` owns database models, PostgreSQL connectivity/schema setup, Redis integration, and database export utilities.
 - `core/` owns application lifecycle, shared storage/transfer operations, Discord integration, streaming/byte-range reads, caching, progress, and supporting utilities.
-- `backend/ftp/` provides a protocol adapter over the same virtual files/directories and transfer behavior. It is not a separate storage system.
 - PostgreSQL stores metadata and ordered chunk references; Discord stores the file bytes.
 - Redis supports coordination and cached/job state. It is not the durable file-byte store.
 - `backend/cloudflare/worker.mjs` implements discovery, public redirects and DAV forwarding.
@@ -84,7 +82,6 @@ The separate Python SDK repository is not part of this tracked application tree.
 - Keep user/account scoping and ownership checks intact for database queries, public links, file operations, and upload jobs.
 - HTTP login sessions are positive Redis/SQLite state, keyed by bearer-token SHA-256 and a new backend-startup epoch, with a 24-hour TTL. Logout deletes the key; private stream/download/ZIP links require a live session. Do not recreate PostgreSQL auth_sessions or use absence of a revocation marker as authorization.
 - Preserve the distinction between durable database state and transient Redis/cache/job state.
-- Keep FTP operations consistent with the same virtual filesystem and file lifecycle used by the HTTP interface.
 - Video/file streaming is based on reading stored source bytes with HTTP range/seek support. Android Media3 requests progressively stream the first required Discord range; complete-part cache and the legacy ordered path remain in place for non-Media3 clients. Do not introduce transcoding, remuxing, or a different media pipeline unless the task explicitly requires it. Inspect the current player and Android media implementation before changing media behavior.
 - Browser-file batches and remote-import tasks have different flows. Inspect the current queue/session implementation rather than assuming they share the same lifecycle.
 
@@ -94,20 +91,19 @@ Use this map to find likely entry points. Confirm current paths and responsibili
 
 | Path | Responsibility |
 |---|---|
-| `core/main.py` | Application startup/shutdown and coordination of API, frontend, FTP, Redis, and storage services |
+| `core/main.py` | Application startup/shutdown and coordination of API, frontend, Redis, and storage services |
 | `core/config.py` | Runtime paths and configuration constants |
 | `core/storage.py` | Shared storage/database abstractions and access points |
 | `core/utils/`, `core/runtime/`, `core/cache.py` | Shared utilities, process lifecycle and synchronized cache |
 | `core/discord_storage.py` | Discord-backed file-part storage integration |
 | `backend/server/app.py` | FastAPI application construction and middleware |
-| `backend/server/routers/` | HTTP endpoints for accounts, files, uploads, public routes and WebDAV |
+| `backend/server/routers/` | HTTP endpoints for accounts, files, uploads, public routes |
 | `backend/server/services/` | API service and upload-job state |
 | `core/ingestion/`, `core/torrent/`, `core/transfers/` | Remote import, torrent primitives, and transfer coordination |
 | `backend/server/security.py`, `jwt_handler.py` | Password/public-token security and authentication token handling |
 | `backend/database/connection.py` | PostgreSQL pool, schema initialization, and migrations |
 | `backend/database/models/` | User, directory, and file persistence operations |
 | `backend/database/redis_server.py` | Redis client, cache, and serialized job/session data |
-| `backend/ftp/` | FTP server, authentication, handlers, and virtual filesystem |
 | `frontend/src/` | React application, routes, views, upload workflows, and player UI |
 | `backend/cloudflare/` | CDN registry and DAV Workers |
 | `android/app/` | Android app, WebView/native integration, Gradle and Chaquopy configuration |
@@ -146,7 +142,7 @@ When investigating a feature, use repository-wide search to find all references 
 - Inspect the Redis client, serialization/deserialization code, key naming, expiration behavior, and every producer/consumer before changing cached or job data.
 - Redis state may be transient. Do not make it the only copy of information required to recover durable files.
 - **File chunk references:** Login and explicit refresh query lightweight metadata and JSONB array counts only. Listing models are unloaded and carry a part count; never overwrite links from an unloaded model. Individual content operations hydrate the selected file, with owner/version-scoped Redis keys and expiry. ZIP folder selections hydrate selected entries; SQLite listing projections accept the new count field and legacy links. Normal startup skips schema DDL when direct pg_catalog row checks confirm the current schema. Do not use information_schema.columns or deparse defaults for the readiness probe; these may acquire application relation locks. Actual migrations retain bounded lock/statement waits. Desktop shutdown closes the PostgreSQL pool.
-- **Directory/file metadata cache policy:** `User.get()` and ordinary authenticated tree/directory reads are cache-only. Do not add a PostgreSQL fallback on a cache miss. Rebuild the signed-in user's User/Directory/File cache only after a successful web/FTP login or the explicit `GET /auth/tree?refresh=true` action. The dashboard's refresh icon lives beside Clipboard and Theme controls; browser reload, Android pull-to-refresh, route reactivation, retry, folder navigation, and upload completion must not trigger a full metadata rebuild. The ordinary `GET /auth/tree` and `GET /auth/directory` paths read Redis, or SQLiteRedisClient on Android. The explicit refresh route authenticates the session separately so it can recover even when the User cache is missing.
+- **Directory/file metadata cache policy:** `User.get()` and ordinary authenticated tree/directory reads are cache-only. Do not add a PostgreSQL fallback on a cache miss. Rebuild the signed-in user's User/Directory/File cache only after a successful web login or the explicit `GET /auth/tree?refresh=true` action. The dashboard's refresh icon lives beside Clipboard and Theme controls; browser reload, Android pull-to-refresh, route reactivation, retry, folder navigation, and upload completion must not trigger a full metadata rebuild. The ordinary `GET /auth/tree` and `GET /auth/directory` paths read Redis, or SQLiteRedisClient on Android. The explicit refresh route authenticates the session separately so it can recover even when the User cache is missing.
 - Keep upload job/session state consistent across creation, progress updates, completion, failure, cancellation, and cleanup.
 - Android's sidebar cache-clear action may remove only reusable downloaded chunks under `Storage.CACHE_DIR` (`transfer/cached/`). Never clear `redis.sqlite3`, its WAL/SHM files, backups, active per-job transfer staging, or upload/download session state as part of that action.
 - The clipboard backend document remains authoritative. Website and Android WebView clients maintain an account-scoped persistent IndexedDB snapshot, sync it after login and after the explicit PostgreSQL force-refresh action, and update it after clipboard mutations.
@@ -389,3 +385,6 @@ Required maintenance procedure:
 - **2026-11-29:** Restore the permanent WebDAV Worker address in the CLOUD startup banner for standard mounts, while retaining direct tunnel health probes. Large-file bridge discovery is automatic by default: refresh on demand every 60 seconds or after an upstream failure, lock concurrent refreshes, fail closed during discovery errors, and pin each HTTP operation (including all upload chunks/finalization) to one validated origin. The loopback mount address never changes. Explicit `--tunnel` remains fixed-origin mode. Ordinary GNOME mounts directly at the Worker still have the single-PUT limit; no claim that Cloudflare's incoming body limit can be removed. No Worker deployment needed; server staging and active-session restart limitations remain.
 
 - **2026-11-29:** Add Rclone-compatible Nextcloud range-named DAV upload protocol at /remote.php/dav/files/{username} and /remote.php/dav/uploads/{username}/{id}. Authenticate and verify account paths, accept sequential 8 MiB client chunks (16 MiB cap), deduplicate byte-identical retries, verify optional length/SHA-1, stage on server, and finalize via existing FTP/DAV storage publication with 423 while pending and real 201/204 only after success. Retain bounded terminal receipts independently of the active session limit. Cache recent SHA-1 by file identity/version; expose checksums in properties and fail uncached recalculation explicitly. Extend loopback relay for Nextcloud routes and pin upload directories to one direct Quick Tunnel. Rclone mount forces local URL, vendor and chunk size; automatic discovery uses the existing CDN registry only, no DAV Worker traffic. Optional systemd user service documented. Not full Nextcloud; timestamps and numeric v2 parts unsupported; both Rclone write cache and server staging require disk. Disposable tests ran exact source excerpts verified by FNV fingerprints: 86 mocked ASGI HTTP status assertions, 104 MiB staged and SHA-1 checked, plus 100 pinned relay selections, 7 rejected origins and refresh/backoff checks. Full repository build, real Rclone/FUSE mount, Quick Tunnel and Discord upload remain unverified.
+
+
+- **2026-11-30:** User retired FTP, FTPS, WebDAV and Rclone/Nextcloud integration. Removed protocol files, FastAPI routes, launcher lifecycle hooks, startup endpoints, frontend feature/guide entries and FTP-only dependencies. Historical protocol notes above are superseded; do not recreate these services unless explicitly requested. Keep existing file metadata, Discord attachments, HTTP transfer/streaming, public links, Redis and CDN tunnel registration/discovery. Proxy build deploys CDN only; existing WebDAV Worker endpoint must be disabled separately. Full build and live deployment not performed.

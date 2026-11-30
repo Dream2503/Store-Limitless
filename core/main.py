@@ -1,11 +1,11 @@
-"""Application entry point coordinating API, frontend, FTP, Redis, and storage bots."""
+"""Application entry point coordinating API, frontend, Redis, and storage bots."""
 
 from __future__ import annotations
 
 import subprocess
 import sys
 from ipaddress import IPv4Address
-from asyncio import CancelledError, Task, create_task, gather, get_running_loop, run, sleep, to_thread, wait_for
+from asyncio import CancelledError, Task, create_task, gather, run, sleep, to_thread, wait_for
 from os import environ, execv, kill, replace
 from pathlib import Path
 from shutil import which
@@ -22,13 +22,10 @@ from uvicorn import Config, Server
 
 from backend.database.connection import POOL
 from backend.database.redis_server import Redis
-from backend.ftp.server import StoreLimitlessFTPServer
-from backend.ftp.public_config import PublicFTPConfig
 from backend.server.app import app
 from backend.server.frontend import frontend_app
 from core.config import HOST, TRANSFER_PATH
 from core.storage import Storage, Database
-from core.webdav_endpoint import select_cloud_webdav
 from core.utils import sanitize_sensitive_urls, write_log
 from core.runtime.binaries import start_cloudflare_tunnel, start_redis_server
 from core.discord_storage import Discord
@@ -217,10 +214,6 @@ async def main() -> None:
     server: Server | None = None
     server_task: Task[None] | None = None
     cloudflare_processes: list[Popen[str]] = []
-    ftp_server: StoreLimitlessFTPServer | None = None
-    ftp_started: bool = False
-    public_ftp: PublicFTPConfig | None = None
-    ftp_setup_error: str | None = None
     discord_thread: Thread | None = None
     discord_started: bool = False
     restart_requested: bool = False
@@ -234,26 +227,6 @@ async def main() -> None:
         # Keep it alive for all streamed downloads and close it after the API stops.
         await Discord.initialize_download_session()
         discord_thread = Thread(target=Discord.main, daemon=True, name="storelimitless-discord")
-        if HOST == "CLOUD":
-            # HTTP Quick Tunnels cannot carry public FTP control and passive
-            # data connections. A public FTPS endpoint requires actual TCP ingress.
-            try:
-                public_ftp = await to_thread(PublicFTPConfig.from_environment, environ)
-                if public_ftp is not None:
-                    ftp_server = StoreLimitlessFTPServer(
-                        get_running_loop(), host=public_ftp.bind_host,
-                        port=public_ftp.port, public_config=public_ftp,
-                    )
-            except Exception as error:
-                public_ftp = None
-                ftp_setup_error = sanitize_sensitive_urls(str(error))
-                write_log("WARNING", Database, "FTP PUBLIC", "server",
-                          f"Public FTPS disabled: {type(error).__name__}: {ftp_setup_error}")
-            if ftp_server is None:
-                # Never inadvertently publish unencrypted credentials on a cloud VM.
-                ftp_server = StoreLimitlessFTPServer(get_running_loop(), host="127.0.0.1")
-        else:
-            ftp_server = StoreLimitlessFTPServer(get_running_loop())
         configured_local_ip = environ.get("STORELIMITLESS_LOCAL_IP", "").strip()
         try:
             ip: str = str(IPv4Address(configured_local_ip)) if configured_local_ip else get_local_ip()
@@ -384,8 +357,6 @@ async def main() -> None:
 
         discord_thread.start()
         discord_started = True
-        ftp_server.start()
-        ftp_started = True
 
         try:
             while not Discord.ready:
@@ -400,11 +371,7 @@ async def main() -> None:
 
                 await sleep(0.1)
 
-            if HOST == "CLOUD":
-                dav_origin, dav_status, dav_verified = await to_thread(
-                    select_cloud_webdav, api_url
-                )
-            write_log("INFO", Database, "LIFECYCLE", "server", "API, frontend, FTP, and Discord startup completed")
+            write_log("INFO", Database, "LIFECYCLE", "server", "API, frontend, and Discord startup completed")
             endpoints: list[tuple[str, str]] = [("FastAPI", api_url)]
             if HOST == "LOCAL":
                 endpoints.append(("Local API", "follows the browser hostname on port 8000"))
@@ -412,28 +379,6 @@ async def main() -> None:
                 endpoints.append(("API discovery", "https://cdn.storelimitless.workers.dev/api/current-upstream"))
 
             endpoints.append(("Website", website_url))
-            if HOST == "CLOUD":
-                endpoints.extend([
-                    ("WebDAV", dav_origin),
-                    ("GNOME DAV", dav_origin.replace("https://", "davs://", 1) + " (small PUTs)"),
-                    ("Large DAV", "Client: python3 -m core.webdav_endpoint --mount"),
-                    ("Large mount", "dav://127.0.0.1:8765/webdav/ (client bridge)"),
-                    ("Rclone DAV", "Client: python3 -m core.webdav_endpoint --rclone StoreLimitless --username YOUR_USERNAME"),
-                ])
-                write_log(
-                    "INFO" if dav_verified else "WARNING", Database, "WEBDAV", "server",
-                    f"Direct WebDAV verification: {dav_status}",
-                )
-                if public_ftp is not None:
-                    endpoints.extend([
-                        ("FTP public", f"{public_ftp.url} (explicit TLS; configured, not externally verified)"),
-                        ("FTP ports", f"TCP {public_ftp.port}, {public_ftp.passive_start}-{public_ftp.passive_end} (passive)"),
-                    ])
-            else:
-                endpoints.extend([
-                    ("FTP", f"ftp://{ip}:2121"),
-                    ("WebDAV", f"{api_url.rstrip('/')}/webdav/"),
-                ])
             endpoints.append(("Redis", "redis://127.0.0.1:6379"))
 
             label_width = max(len(label) for label, _ in endpoints)
@@ -490,13 +435,6 @@ async def main() -> None:
         if background_tasks:
             await gather(*background_tasks, return_exceptions=True)
 
-        if ftp_server is not None:
-            ftp_server.stop()
-            if ftp_started:
-                await to_thread(ftp_server.join, 10)
-                if ftp_server.is_alive():
-                    write_log("WARNING", Database, "LIFECYCLE", "server", "FTP workers did not stop within the shutdown grace period")
-
         try:
             await wait_for(Discord.close_download_session(), timeout=5)
         except Exception as error:
@@ -541,7 +479,7 @@ async def main() -> None:
         if frontend_process is not None:
             stop_process(frontend_process, timeout=2)
 
-        # Large torrent/YouTube/FTP staging folders can contain gigabytes. Move
+        # Large torrent/YouTube staging folders can contain gigabytes. Move
         # them out atomically and let a detached process delete them after exit.
         _schedule_transfer_cleanup()
         write_log("INFO", Database, "LIFECYCLE", "server", "Service shutdown and transfer cleanup scheduling completed")

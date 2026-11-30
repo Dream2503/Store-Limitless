@@ -2,16 +2,15 @@
 
 StoreLimitless is a self-hosted personal cloud-storage application. It combines a React/Vite web interface, a Python/FastAPI service layer, PostgreSQL
 metadata, Redis-backed coordination, and Discord as the sole remote storage backend. It supports multi-file and nested-folder uploads, one-source-at-a-time remote imports, torrent file selection, resumable downloads, seekable HTTP
-streaming, on-the-fly multi-file ZIP downloads, file previews, folder/trash management, keyboard and touch workflows, a Redis-backed **Upload tray**, native browser downloads, custom video controls, and an FTP-compatible virtual
-filesystem. Cloudflare Workers provide the stable registry, public sharing and WebDAV endpoints in `CLOUD` mode.
+streaming, on-the-fly multi-file ZIP downloads, file previews, folder/trash management, keyboard and touch workflows, a Redis-backed **Upload tray**, native browser downloads, and custom video controls. A Cloudflare Worker provides the stable registry and public sharing endpoints in `CLOUD` mode.
 
 The web UI is branded **DriveBot** in places, while the overall application and server are called **StoreLimitless**.
 
-> **Scope:** This document covers the StoreLimitless application, including its internal backend, frontend, storage/transfer code, FTP interface,
+> **Scope:** This document covers the StoreLimitless application, including its internal backend, frontend, storage/transfer code,
 > runtime data, and packaging workflow. The separate Python SDK source package is not part of the tracked application tree. The unified root `build.sh`
 > is the only public release-build entry point: no arguments build four desktop executables, deploy the Vercel frontend, build Android, and produce all
 > five local release artifacts; GitHub publication requires an authenticated writable repository, regardless of visibility; `frontend` updates only the Vercel frontend and APK; `backend` builds all desktop variants without deploying the Vercel frontend, and
-> produces all five local artifacts; `android` builds only the APK. The internal service under `backend/server/` is documented because the frontend, uploads, streaming, and FTP integration depend on it.
+> produces all five local artifacts; `android` builds only the APK. The internal service under `backend/server/` is documented because the frontend, uploads, and streaming depend on it.
 
 
 ---
@@ -26,9 +25,7 @@ The web UI is branded **DriveBot** in places, while the overall application and 
 - [Application lifecycle](#application-lifecycle)
 - [Upload and storage flow](#upload-and-storage-flow)
 - [Streaming and caching](#streaming-and-caching)
-- [WebDAV interface](#webdav-interface)
 - [Cloudflare gateway migration](#cloudflare-gateway-migration)
-- [FTP interface](#ftp-interface)
 - [Database model](#database-model)
 - [Frontend guide](#frontend-guide)
 - [Internal HTTP interface](#internal-http-interface)
@@ -114,7 +111,6 @@ The application provides these user-facing capabilities:
 - Create signed links for streaming or downloading a file.
 - Open video files through the original byte-range stream, with a copy-stream-URL action for VLC. Browser playback is limited by supported codecs. Audio uses the browser's audio player; PDFs use the built-in viewer; Markdown uses a safe rendered subset; and common source/config/text extensions display as plain text.
 - Stream media and other files over HTTP, including single byte-range requests for seeking.
-- Connect through FTP using the same account and virtual directory tree.
 - Cache recently used remote file parts locally to reduce repeat downloads.
 - Export database tables to CSV through the backup utility.
 
@@ -138,9 +134,6 @@ The application provides these user-facing capabilities:
 │ core/                                                             │
 │   startup/lifecycle, storage selection, chunk transfer,          │ 
 │   byte-range streaming, progress, downloads, external binaries    │
-│                                                                   │
-│ backend/ftp/                                                      │
-│   FTP authentication and a virtual filesystem backed by models    │
 └──────────────┬──────────────────────────────┬─────────────────────┘
                │                              │
                ▼                              ▼
@@ -156,7 +149,6 @@ The application provides these user-facing capabilities:
       │ ordered file parts + remote links    │
       └──────────────────────────────────────┘
 
-FTP client ── FTP port ──► FTP virtual filesystem ──► same models/transfer flow
 ```
 
 The Cloudflare CDN Worker stores the active Quick Tunnel and registration timestamp in Workers KV.
@@ -164,8 +156,7 @@ At startup, the Python process registers its current tunnel. Browser sessions re
 GET /api/current-upstream and send API, upload, download, and streaming requests directly to
 the tunnel. The permanent CDN redirects anonymous public media reads to the current tunnel
 and /s and /f share pages to the Vercel frontend. Vercel only hosts the static React application.
-The dedicated WebDAV Worker forwards DAV requests with streaming bodies to the current origin.
-No private API or DAV response is cached.
+No private API response is cached.
 
 The frontend keeps a five-minute discovery check as a safety net and forces discovery again
 when a hidden tab becomes visible or a page is restored. If a request to the active tunnel
@@ -185,7 +176,6 @@ existing bounded upload retry policy.
 - **`backend/database/`** owns the PostgreSQL connection, database models, Redis integration, and database export utility.
 - **`core/`** coordinates service startup, storage backend selection, transfer routines, supported link downloads, progress reporting, and byte-range
   reads.
-- **`backend/ftp/`** exposes the same metadata and transfer functionality through a virtual FTP filesystem instead of a real host directory.
 - **Discord** hold file bytes. PostgreSQL stores the metadata needed to find, order, and reconstruct those bytes.
 - **Redis** is used for cached models, upload progress/session state, and the account-scoped upload-job registry. The registry indexes jobs by the
   authenticated username so the tray can be reconstructed on another device connected to the same backend and Redis instance.
@@ -201,7 +191,7 @@ generated caches, virtual environments, and dependency folders are deliberately 
 ```text
 .
 ├── backend/
-│   ├── cloudflare/                 # CDN and WebDAV Worker source
+│   ├── cloudflare/                 # CDN Worker source
 │   ├── database/
 │   │   ├── backup/
 │   │   │   ├── directories.csv      # Directory export
@@ -215,16 +205,6 @@ generated caches, virtual environments, and dependency folders are deliberately 
 │   │       ├── directory.py          # Directory persistence, moves, and trash
 │   │       ├── file.py               # File metadata and lifecycle operations
 │   │       └── user.py               # User/account persistence
-│   ├── ftp/
-│   │   ├── auth.py                   # FTP authentication and permissions
-│   │   ├── handler.py                # FTP command-handler integration
-│   │   ├── server.py                 # FTP server thread and lifecycle
-│   │   └── filesystem/
-│   │       ├── __init__.py
-│   │       ├── download.py           # Seekable reader for remote files
-│   │       ├── filesystem.py         # Virtual filesystem operations
-│   │       ├── upload.py             # Staged FTP upload adapter
-│   │       └── utils.py              # FTP path/model helpers
 │   ├── server/
 │   │   ├── app.py                    # FastAPI application and CORS
 │   │   ├── frontend.py               # Packaged SPA and runtime config
@@ -236,8 +216,7 @@ generated caches, virtual environments, and dependency folders are deliberately 
 │   │   │   ├── accounts.py
 │   │   │   ├── directories.py
 │   │   │   ├── public_routes.py
-│   │   │   ├── uploads.py
-│   │   │   └── webdav.py
+│   │   │   └── uploads.py
 │   │   └── services/
 │   │       └── upload_state.py      # Shared upload job/session state
 ├── core/
@@ -249,7 +228,6 @@ generated caches, virtual environments, and dependency folders are deliberately 
 │   ├── stream.py                   # Byte-range streaming
 │   ├── transfer.py                 # Transfer orchestration
 │   ├── registration_auth.py        # Tunnel registration key derivation
-│   ├── webdav_endpoint.py          # DAV discovery and mount CLI
 │   ├── runtime/                    # Process, networking and binary helpers
 │   ├── ingestion/                  # Remote sources, queues and HTTP directory imports
 │   ├── torrent/                    # Metadata, performance, piece windows and buffers
@@ -351,11 +329,7 @@ database record also deletes the Discord-side bytes. If Discord attachment clean
 
 ### 2. A user's home directory
 
-Registration creates a default logical directory at `/home`. The dashboard uses `/home` as its internal root, while the FTP filesystem presents that
-directory as `/`.
-
-The home directory is not a physical host directory. It is a row in the `directories` table. The FTP filesystem resolves paths back to the
-authenticated user's `Directory` and `File` records.
+Registration creates a default logical directory at `/home`. The dashboard uses it as its internal root. It is a row in the `directories` table, not a physical host directory.
 
 ### 3. Discord storage and part size
 
@@ -392,8 +366,7 @@ At a high level, startup then does the following:
 4. Creates the FastAPI server on port `8000`.
 5. Starts the website on port `5173`. In source/development mode it launches Vite; in a frozen/packaged build it uses the bundled frontend server.
 6. Starts the Discord client in a separate thread.
-7. Starts the FTP server on port `2121`.
-8. Waits until Discord is ready, then prints the service addresses and opens the interactive command prompt.
+7. Waits until Discord is ready, then prints the service addresses and opens the interactive command prompt.
 
 The app's current startup sequence relies on Discord becoming ready before it announces that the services are available. A bad Discord token,
 inaccessible dump channel, missing permissions, or gateway startup failure can therefore prevent the startup sequence from reaching its ready state.
@@ -407,11 +380,11 @@ The current `core/main.py` prompt implements these commands:
 | `server` | Toggle the interactive prompt display while leaving the services running. |
 | `exit`   | Shut down the managed services and exit.                                  |
 
-The current prompt is a service-control prompt, not a general file-management shell. File operations are exposed through the web UI and FTP interface.
+The current prompt is a service-control prompt, not a general file-management shell. File operations are exposed through the web UI.
 
 ### Shutdown
 
-The lifecycle code requests HTTP-server shutdown with a short graceful timeout, closes FTP, shuts down the Discord clients, closes Redis,
+The lifecycle code requests HTTP-server shutdown with a short graceful timeout, shuts down the Discord clients, closes Redis,
 and stops processes launched for Redis/Vite/Cloudflare. All contents under the transfer directory, including staging folders and cached chunks, are moved
 out of the active directory and deleted by a detached cleanup process so large temporary downloads do not hold up restart. The transfer directory itself is
 recreated as needed; do not rely on files or cached chunks under `TRANSFER_PATH` (normally `data/transfer/` in source mode) surviving a shutdown.
@@ -689,134 +662,12 @@ without an account.
 
 ---
 
-## WebDAV interface
-
-CLOUD mode advertises the permanent address
-`davs://webdav.storelimitless.workers.dev`. Ordinary direct mounts at this
-address still have a 95 MiB single-PUT application limit and Cloudflare's
-HTTP request-size ceiling. For large uploads, use the client bridge below:
-the file-manager address is constant and all DAV operations go directly to
-the automatically discovered Quick Tunnel, not through the account Worker.
-
-For multi-gigabyte uploads from GNOME Files, run on the client computer from
-the repository checkout:
-
-```bash
-python -m core.webdav_endpoint --mount
-```
-
-This performs an initial CDN registry lookup, starts a loopback-only adapter
-at `dav://127.0.0.1:8765/webdav/` and mounts it using gio. Keep the terminal
-open. The adapter refreshes discovery on demand after a 60-second cache
-interval or an upstream connection failure. New operations follow the latest
-registered tunnel without remounting; an in-flight operation remains pinned
-to its original tunnel. A failed in-flight upload must be retried.
-Only discovery requests use the registry Worker; file operations do not.
-For optional fixed-origin use without even a discovery request:
-
-```bash
-python -m core.webdav_endpoint --mount --tunnel https://CURRENT.trycloudflare.com
-```
-
-Replace CURRENT with the actual random tunnel hostname only in this optional
-fixed-origin mode. Unmount the old Worker/direct mount first. Automatic
-discovery mode does not need a new URL or a restart when the tunnel changes.
-Use `--port` to select another loopback port, or `--mount --direct` for the
-standard single-PUT mount. The bridge forwards ordinary DAV methods to the
-direct tunnel, splits PUT into authenticated requests of at most 8 MiB,
-reconciles offsets on retries, and reports success only after the existing
-storage publication completes. Basic credentials are forwarded only to the
-validated HTTPS tunnel, never written to disk. No file payload is staged by
-the client bridge; the server stages the full file and therefore needs
-sufficient free disk space. Sessions expire after inactivity, and completed
-sessions are released. Interrupted sessions do not resume after process
-restart; a failed transfer must be retried. Storage publication may take time
-after the file manager finishes sending bytes. Quick Tunnels still have their
-own service limits and are not an unlimited production service.
-
-### Rclone large-file mount (Nextcloud protocol)
-
-On the client Linux machine, install current Rclone and FUSE (for example,
-`sudo apt install rclone fuse3` on Debian/Ubuntu; update Rclone if the distro
-version lacks the Nextcloud chunk flags). Run `rclone config` once and create
-a remote named `StoreLimitless`, type `webdav`, vendor `nextcloud`, with the
-StoreLimitless username and password. Set the URL to
-`http://127.0.0.1:8765/remote.php/dav/files/YOUR_USERNAME/`.
-The mount helper overrides the URL and username explicitly, so data never
-travels through the account's Worker. Passwords stay in Rclone's configuration;
-protect it or use Rclone config encryption.
-
-From the repository on the client:
-
-```bash
-python3 -m core.webdav_endpoint --rclone StoreLimitless --username YOUR_USERNAME
-```
-
-Open `~/StoreLimitless` in your file manager. Rclone uses 8 MiB Nextcloud
-chunks, with a 16 MiB per-request cap on the compatibility route.
-The relay uses the existing registry for initial and cached on-demand
-discovery only; every DAV request, including metadata and upload parts,
-goes directly to the validated current Quick Tunnel. The public Worker
-hostname remains unchanged for ordinary DAV; it is not the large-file
-data endpoint. Automatic discovery still consumes a small number of registry
-requests; fixed-origin `--tunnel` is the only mode with no discovery requests.
-
-The server implements the Rclone range-named upload subset of Nextcloud DAV:
-account-scoped files, upload-directory MKCOL/DELETE, sequential range PUT
-with retry deduplication, and final MOVE of .file. The server checks contiguous
-ranges and supplied total length/SHA-1, stages data, and returns 423 while
-publishing to storage; final MOVE succeeds only after publication. Recent
-upload checksums are cached by file identity/version and exposed in DAV
-properties for Rclone. A checksum request for a file with no cached hash
-returns 501 rather than fabricating a result. Completed upload receipts do not
-consume active upload slots. The relay pins every upload directory to its
-original tunnel across all chunks and finalization retries.
-This is not a full Nextcloud server: numeric v2 part names, arbitrary
-properties, permanent checksum storage/recalculation of existing content and
-client-controlled modification times are not implemented. Some Rclone
-timestamp-preserving copy/overwrite operations may therefore be unsupported.
-Rclone's write cache requires client disk space, and the server requires
-sufficient staging space. A backend restart can interrupt an upload; retry
-it, without manually entering another tunnel URL.
-
-To start on Linux login, after testing the foreground command, create
-`~/.config/systemd/user/storelimitless-dav.service`:
-
-```ini
-[Unit]
-Description=StoreLimitless Rclone WebDAV mount
-
-[Service]
-Type=simple
-WorkingDirectory=%h/github/drive-bot
-ExecStart=/usr/bin/python3 -m core.webdav_endpoint --rclone StoreLimitless --username YOUR_USERNAME
-Restart=on-failure
-RestartSec=15
-
-[Install]
-WantedBy=default.target
-```
-
-Adjust WorkingDirectory, Python path, and username for the client. Do not run
-the foreground mount and the service simultaneously on the same port.
-Enable it with `systemctl --user daemon-reload` and
-`systemctl --user enable --now storelimitless-dav.service`. Encrypted Rclone
-config must be unlocked through a secure noninteractive method for the
-service; do not put passwords in the service file.
-
-Supported: PROPFIND depth 0/1, GET/HEAD including byte ranges, PUT, MKCOL,
-DELETE, file MOVE/COPY and folder MOVE. LOCK, recursive collection COPY and
-collection overwrite are unsupported. LOCAL WebDAV at /webdav/ on port 8000
-has no fixed application upload-size cap, subject to staging disk capacity.
-Public FTP is separate; LOCAL FTP is unchanged.
-
 ## Cloudflare gateway migration
 
 - Main frontend: https://storelimitless.vercel.app (Vercel static frontend).
 - Browser file and folder share links use https://storelimitless.vercel.app/s/{share_id} and https://storelimitless.vercel.app/f/{share_id}.
 - Registry and raw public stream/download links use https://cdn.storelimitless.workers.dev.
   Existing CDN /s/ and /f/ links continue redirecting to the frontend for compatibility.
-- WebDAV: permanent Worker root for ordinary mounts; the large-file client bridge automatically discovers and connects directly to the current Quick Tunnel.
 - Actual API calls, uploads, media and downloads use the random Quick Tunnel.
 - Registry: authenticated POST /api/register stores one validated HTTPS origin
   in Workers KV; GET /api/current-upstream returns api_url and updated_at.
@@ -824,78 +675,11 @@ Public FTP is separate; LOCAL FTP is unchanged.
   permanent public origin is guaranteed when the backend is offline.
 - Anonymous /public/ GET/HEAD requests redirect to the tunnel. Authenticated
   API clients must discover the origin before submitting credentials or writes.
-- Workers share their free daily request allowance; DAV uses one Worker request
-  per operation. Quick Tunnels have concurrency and acceptable-use limits.
+- The CDN Worker has a free daily request allowance. Quick Tunnels have concurrency and acceptable-use limits.
 
-Cloudflare workers.dev requires a descriptive application User-Agent for programmatic requests; the backend and DAV probe send one rather than the urllib default. HTTP 403 / error 1010 indicates a Cloudflare edge rejection, not a Worker authentication response.
+Cloudflare workers.dev requires a descriptive application User-Agent for programmatic requests; the backend sends one rather than the urllib default. HTTP 403 / error 1010 indicates a Cloudflare edge rejection, not a Worker authentication response.
 
 The CDN Worker secret TUNNEL_REGISTRATION_KEY is derived from the local SECRET_KEY using HMAC-SHA256. Never upload the raw SECRET_KEY. The local environment requires DATABASE_URL, SECRET_KEY, GOOGLE_API_KEY, DISCORD_TOKEN and DISCORD_FILE_DUMP_ID. For future Worker deployments, run ./build.sh proxy with CLOUDFLARE_API_TOKEN in the shell; the script derives and deploys the registration key automatically. The Vercel frontend is the only retained Vercel build target. The legacy backend deployment can be retired after a live registration and transfer check.
-
-## FTP interface
-
-The FTP service exposes the same StoreLimitless data through `pyftpdlib`; it does not expose the host's real root filesystem.
-
-### Main modules
-
-- `backend/ftp/server.py` runs the FTP listener in a daemon thread and provides a stop method.
-- `backend/ftp/auth.py` checks StoreLimitless usernames/passwords and assigns the authenticated user to the FTP handler.
-- `backend/ftp/handler.py` connects the protocol handler to the custom virtual filesystem and application event loop.
-- `backend/ftp/filesystem/filesystem.py` maps FTP paths to the user's database-backed directories/files.
-- `backend/ftp/filesystem/download.py` implements a seekable, read-only file object using the shared storage range engine directly.
-- `backend/ftp/filesystem/upload.py` wraps a unique local staging file. Only a successful data transfer triggers storage finalization; an aborted receive discards staging.
-
-### FTP path behavior
-
-- An FTP user's visible `/` maps to their StoreLimitless `/home` directory.
-- Directory listing, stat/size/time lookup, create-folder, rename/move, file read, and staged file write are implemented by the virtual filesystem.
-- Deleting a file or directory moves it to trash rather than immediately deleting its metadata.
-- Writing over an existing file moves the old record to trash and creates a new upload. Append mode is only supported where the virtual filesystem
-  allows it.
-- Symbolic links are not exposed, and `chmod` is explicitly unsupported.
-- FTP uploads are staged locally and passed into `core.transfer.file_upload()` after successful receive. The FTP success reply waits for Discord acknowledgements and metadata save. Existing filenames, append/resumed uploads and STOU are rejected; download resume is supported.
-- FTP reads use a 4 MiB range buffer and the same ordered storage stream as the web interface, without minting public tokens. Independent client workers avoid blocking other FTP sessions. FTP uploads share the existing ingestion FIFO.
-
-The LOCAL listener is `0.0.0.0:2121`. In CLOUD mode, native public FTP requires the explicit FTPS configuration below. Remote FTP access through NAT,
-a firewall, or a TCP tunnel may therefore require extra passive-port configuration and network rules even if the client can connect and authenticate
-to the command port.
-
-### Public FTPS in CLOUD mode
-
-Cloudflare Quick Tunnels and the Vercel HTTPS frontend do not provide native FTP ingress.
-CLOUD starts a loopback-only plain FTP listener unless a public FTPS endpoint is configured.
-For native VLC or FileZilla access from outside your network, use a public IPv4 address or
-DNS hostname with direct TCP ingress (or transparent forwarding that preserves source addresses).
-The host must have a valid certificate for that name and a private key.
-
-```bash
-export STORELIMITLESS_FTP_PUBLIC_HOST=ftp.example.com
-export STORELIMITLESS_FTP_TLS_CERT=/path/to/fullchain.pem
-export STORELIMITLESS_FTP_TLS_KEY=/path/to/privkey.pem
-# Optional defaults:
-export STORELIMITLESS_FTP_PORT=2121
-export STORELIMITLESS_FTP_PASSIVE_START=50000
-export STORELIMITLESS_FTP_PASSIVE_END=50031
-export STORELIMITLESS_FTP_BIND_HOST=0.0.0.0
-```
-
-Install the updated Python requirements (including pyOpenSSL), then start the CLOUD launcher.
-Allow inbound TCP 2121 and 50000-50031 (or the configured ports) in the hosting firewall;
-if behind NAT, forward those same ports to the application. Do not forward Redis or the
-local plaintext FTP service. The launcher prints the configured `ftpes://` URL, but does
-not certify internet reachability. Use explicit FTP over TLS and passive mode in FileZilla;
-VLC uses `ftpes://hostname:2121/path/to/video.mkv`. Authenticate with a StoreLimitless account.
-Public mode rejects plaintext login, unencrypted data and active FTP. Do not use a generic
-TCP relay that replaces all source addresses with the same IP, since passive FTP uses
-source-address checks to associate data connections with a control session.
-
-On Colab or another host without inbound TCP ingress, a public VM and a suitable transparent
-TCP forwarding network are prerequisites. No relay is automatically provisioned, and an HTTP
-Quick Tunnel URL is never printed as a working FTP endpoint.
-
-**Security:** LOCAL mode uses plain FTP; public CLOUD mode requires explicit TLS. Plain FTP does not encrypt usernames, passwords, or file
-contents. Do not expose it on an untrusted network without adding a secure transport and correct firewall/tunnel configuration.
-
----
 
 ## Database model
 
@@ -1068,8 +852,7 @@ to the current account token.
   existing Redis cache, or SQLite-backed Redis facade on Android. A browser reload, Android pull-to-refresh, dashboard reactivation, and ordinary retry
   do not rebuild the cache from PostgreSQL.
 - **Successful login:** `POST /auth/login` reads the account row to verify the password. Only after the password is accepted does
-  `Redis.set(User)` query PostgreSQL for that account's lightweight directory/file metadata and part counts, then atomically replace its cache hashes. Successful FTP authentication
-  follows the same rule.
+  `Redis.set(User)` query PostgreSQL for that account's lightweight directory/file metadata and part counts, then atomically replace its cache hashes. 
 - **Explicit refresh:** the refresh icon beside the clipboard and theme controls requests `GET /auth/tree?refresh=true`. This route validates the
   active session, reloads the account row from PostgreSQL, and rebuilds that account's directory/file metadata hashes before returning the tree.
 - **Website, cloud, and Android:** desktop/cloud use the Redis server; Android uses the same Redis facade backed by `SQLiteRedisClient`. Both full-cache
@@ -1363,13 +1146,13 @@ origin to verify actual backend readiness.
 `HOST` is declared in `core/config.py` as either `LOCAL` or `CLOUD`.
 
 - **`LOCAL`**: use the detected LAN address for the API and website URLs. The API listens on `0.0.0.0:8000`, Vite or the packaged frontend on
-  `0.0.0.0:5173`, and FTP on port `2121`. Source-mode startup installs frontend dependencies if Vite is missing, then launches the Vite dev server.
+  `0.0.0.0:5173`. Source-mode startup installs frontend dependencies if Vite is missing, then launches the Vite dev server.
 - **`CLOUD`**: start a Cloudflare Quick Tunnel for the local API on port `8000`. The public frontend is hosted separately at
   `https://storelimitless.vercel.app`; Cloud mode does not start Vite or bundle frontend assets into its executable. The current tunnel URL is
   registered with the CDN Worker at `https://cdn.storelimitless.workers.dev`, which stores the active upstream URL in Workers KV.
   API clients discover and connect directly to the registered tunnel.
 
-The current Cloud-mode code does not create a public FTP tunnel. FTP still listens locally on port `2121`, and Redis is intended to remain private.
+Redis is intended to remain private.
 The CDN Worker requires TUNNEL_REGISTRATION_KEY derived from SECRET_KEY.
 
 ### Runtime paths
@@ -1485,7 +1268,7 @@ The launcher starts Vite itself, so do **not** start a second Vite instance on p
 bundled
 frontend and does not run npm at startup.
 
-The startup summary prints the API, website, FTP, and Redis addresses. For another device on the same LAN, use the machine's reachable LAN address
+The startup summary prints the API, website, and Redis addresses. For another device on the same LAN, use the machine's reachable LAN address
 rather than `127.0.0.1`. Cloud mode sets the runtime API URL from the public API tunnel.
 
 ### Individual frontend commands
@@ -1610,7 +1393,7 @@ INCLUDE_FRONTEND=0 python -m PyInstaller storelimitless-backend.spec
 
 All four desktop variants are built concurrently by default (`BUILD_JOBS=4`). Set `BUILD_JOBS=1`, `2`, or `3` only to reduce the worker count. The Linux and Windows toolchains and dependencies are prepared once before the worker pool starts; each variant has its own PyInstaller work and distribution directories. In full mode, the four workers run alongside the Vercel deployment and Android APK build.
 
-`LOCAL` serves the bundled frontend in a frozen executable. `CLOUD` uses the Vercel-hosted website and only tunnels the API. Neither variant creates a public FTP tunnel.
+`LOCAL` serves the bundled frontend in a frozen executable. `CLOUD` uses the Vercel-hosted website and only tunnels the API. 
 
 ### SDK binary copies
 
@@ -1688,7 +1471,7 @@ The WebView opens the local frontend at port 5173. The frontend's runtime
 `HOST = "LOCAL"` behaviour.
 
 Android does not run the desktop process manager in `core/main.py`. That
-process manager starts desktop Vite, a Redis server, FTP, Cloudflare Tunnel,
+process manager starts desktop Vite, a Redis server, Cloudflare Tunnel,
 and other operating-system processes which are not part of the Android app.
 Instead, `mobile_runtime.py` starts the API and bundled static frontend
 directly on loopback, initializes the SQLite state adapter, and keeps their
@@ -1836,7 +1619,7 @@ service has an Android implementation yet:
   Chaquopy build. The API can start normally, but torrent preview/download
   endpoints report that the Android torrent engine is unavailable. An
   Android-ABI libtorrent build and bridge are still required.
-- The desktop FTP server, Playwright/browser automation, Cloudflare Tunnel
+- Playwright/browser automation, Cloudflare Tunnel
   manager, and desktop Redis server are not bundled. They are not required for
   local WebView access to the API and ordinary file uploads/downloads. Playwright's
   managed Chromium binaries target desktop operating systems; this APK uses
@@ -2034,15 +1817,13 @@ This project should be treated as a self-hosted application that requires securi
 2. **Keep login credentials out of URLs.** Login credentials are sent in a JSON request body, not query parameters, to avoid exposing them
    through browser history, proxy/server logs, and monitoring systems.
 3. **Keep Redis private.** Redis listens on the local host and is an internal coordination service. Do not expose it directly to the internet.
-4. **Do not use plain FTP over untrusted networks.** Add FTPS or another secure transport and configure passive data ports/firewall rules correctly
-   before public use.
 5. **Treat public links as secrets.** Public share IDs are durable and do not currently expire; anyone with the link can view the file until
    the file is deleted. Add an explicit revocation/expiry control if time-limited sharing is required.
 6. **Use HTTPS in public deployments.** The frontend, bearer tokens, account data, and file links should not cross untrusted networks over plain HTTP.
 7. **Review CORS and hosting mode.** `backend/server/app.py` has development-oriented local origins, and Cloud mode adds the selected website origin.
    Use an explicit allowlist appropriate for the deployment.
 8. **Apply authorization checks to every item operation.** IDs from a client request are not proof of ownership. Keep ownership checks in the backend
-   models/routes and FTP virtual filesystem.
+   models and routes.
 9. **Protect backups and logs.** Database exports, logs, session files, and local transfer data may contain sensitive information.
 10. **Validate the transfer lifecycle.** Monitor temporary disk usage and ensure failed/cancelled transfer jobs clean up their session keys and
     staging files.
@@ -2104,15 +1885,6 @@ This project should be treated as a self-hosted application that requires securi
 - A cache miss is normal; persistent download errors usually point to invalid metadata or Discord access.
 - Remember that the cache is cleared at startup, so the first read after a restart may need to fetch each required part again.
 
-### FTP login succeeds but directory listing or transfers fail
-
-- Confirm the FTP account exists in StoreLimitless and the password is correct.
-- Confirm the client's root is the StoreLimitless virtual `/`, not the host operating system's root.
-- For remote clients, configure passive FTP ports and their firewall/tunnel mappings. Reaching port `2121` alone does not guarantee that data
-  connections will work.
-- Check `TRANSFER_PATH` permissions and the configured storage backend.
-- Do not troubleshoot remote passive transfers by exposing Redis or the PostgreSQL port.
-
 ### The packaged application cannot find the frontend
 
 - Confirm the frontend build has been generated in `frontend/dist`.
@@ -2141,7 +1913,6 @@ This project should be treated as a self-hosted application that requires securi
   `storage_used_bytes`) aligned with the hook. Preserve `GET /auth/directory` for targeted updates after local mutations.
 - **Chunk layout or streaming behavior:** `core/storage.py`, `core/transfer.py`, `core/transfers/progress.py`, and `core/stream.py`. Keep upload chunk
   sizing and stream part calculations consistent.
-- **FTP semantics:** `backend/ftp/filesystem/filesystem.py` and its upload/download adapters.
 - **Runtime URLs or packaging:** `core/main.py`, `core/config.py`, `backend/server/frontend.py`, `frontend/src/App.jsx` and its API URL resolution,
   and `storelimitless-backend.spec`.
 - **Global scrollbar or motion styling:** `frontend/src/index.css`. Keep global CSS aligned with any new scrollable components and reduced-motion
@@ -2185,8 +1956,7 @@ At minimum, test the affected workflow through the same path a user uses:
 5. Upload a larger file and seek within streamed media to exercise multiple stored parts and range handling.
 6. Submit a test magnet link with reachable peers. Verify peer-search progress, download progress, sequential uploads, and the final file records.
 7. Test a multi-file torrent and confirm its root folder and nested paths are recreated under the selected destination.
-8. Try rename/move/trash/restore using the web UI and verify that the virtual FTP view sees the same state.
-9. Test FTP list/download/upload with a client, including passive mode where remote access is required.
+8. Try rename/move/trash/restore using the web UI and verify the resulting file tree.
 10. Restart the server and repeat a read to confirm that storage reconstruction does not depend on the disposable cache.
 11. Verify `/` opens the public landing page, `/login` and `/signup` open the corresponding auth modes, and nested `/home/...` routes still work.
 12. Navigate across several nested folders and confirm navigation uses the in-memory tree. Verify that successful login rebuilds the directory/file
@@ -2213,7 +1983,7 @@ At minimum, test the affected workflow through the same path a user uses:
 20. Test the packaged executable separately from development mode.
 
 Automated tests should be added for range parsing, chunk-count validation, upload-range merging, folder path rewriting, ownership/authorization,
-public-token expiry, and FTP seek behavior.
+public-token expiry.
 
 ---
 
@@ -2227,9 +1997,7 @@ public-token expiry, and FTP seek behavior.
   to
   be a downloadable file; ordinary HTML pages and sources requiring unavailable authentication can fail.
 - The Discord is the sole storage backend. Users do not select or configure a storage destination inside the application.
-- The FTP server is a virtual filesystem adapter, not a full local filesystem shell. Symbolic links and chmod are unsupported.
-- Cloud mode tunnels the API and uses the separately hosted Vercel frontend; it does not start a public FTP tunnel or configure FTP passive-port
-  ranges. Cross-device upload-tray synchronization also requires all clients to share the same API backend and Redis data store.
+- Cloud mode tunnels the API and uses the separately hosted Vercel frontend. Cross-device upload-tray synchronization requires all clients to share the same API backend and Redis data store.
 - The database backup helper exports data; a matching tested restore/migration process is not established by the supplied code.
 - The README describes the supplied source and repository tree, including the single-request full-tree endpoint (`GET /auth/tree`), targeted directory
   refreshes, current landing/authentication routes, dashboard cache/refresh behavior, move dialog, and mobile touch gestures. Gesture descriptions

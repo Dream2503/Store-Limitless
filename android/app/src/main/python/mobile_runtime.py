@@ -2,7 +2,7 @@
 
 The Android process runs both the existing FastAPI API (127.0.0.1:8000) and
 the packaged React frontend (127.0.0.1:5173). It deliberately does not invoke
-core.main: desktop-only Vite, Redis, FTP and Cloudflare process management are
+core.main: desktop-only Vite, Redis and Cloudflare process management are
 not part of the Android runtime.
 """
 

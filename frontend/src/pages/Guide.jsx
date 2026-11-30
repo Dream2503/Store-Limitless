@@ -190,12 +190,8 @@ const guideContent = {
                 text: "StoreLimitless does not promise unlimited capacity. Practical file size, availability, and retention depend on Discord's rules, the server operator's configuration, and the health of the metadata database and storage channel. A 10 MiB provider part size is a chunking setting, not a maximum whole-file size.",
             },
             {
-                title: "FTP access",
-                text: "The desktop FTP interface exposes the same account-owned virtual home directory and file records. The standalone Android APK does not bundle the desktop FTP server. FTP is a separate client workflow on the desktop/server host (port 2121 by default). Use only a trusted network or a protected tunnel: the built-in server uses plain FTP. New-file uploads and resumable downloads are supported; overwriting, appending and resuming uploads are not supported.",
-            },
-            {
                 title: "Platform differences",
-                text: "The browser and desktop builds provide the desktop-oriented workflows. The standalone Android app runs its own local API inside the app and displays the workspace in a native WebView; it adds native Downloads saving and notifications. Android does not bundle the desktop FTP server, Playwright, or libtorrent engine. Force-stopping the app or killing its process can interrupt an in-flight browser-file upload. Video preview remains dependent on the device's codecs and WebView implementation.",
+                text: "The browser and desktop builds provide the desktop-oriented workflows. The standalone Android app runs its own local API inside the app and displays the workspace in a native WebView; it adds native Downloads saving and notifications. Android does not bundle Playwright or the libtorrent engine. Force-stopping the app or killing its process can interrupt an in-flight browser-file upload. Video preview remains dependent on the device's codecs and WebView implementation.",
             },
         ],
         note: "Use HTTPS for public deployments. Treat public share links, copied stream URLs, account credentials, and exported backups as sensitive information.",

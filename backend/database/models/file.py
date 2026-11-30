@@ -302,7 +302,7 @@ class File(StoreLimitlessModel):
                              self.id, self.username, self.directory_id, self.name, previous_modified),
                         ).fetchone()
                         if row is None:
-                            raise OSError("FTP file changed before save; reopen and retry")
+                            raise OSError("File changed before save; reopen and retry")
                         connection.commit()
                         return str(row["public_slug"])
                     except Exception:

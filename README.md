@@ -102,7 +102,7 @@ The application provides these user-facing capabilities:
   server streams the ZIP while reading source files from remote storage instead of staging a complete archive on disk. The browser manages the transfer.
 - Use dashboard keyboard shortcuts for selection, opening, renaming, trashing, permanent deletion, details, and parent-folder navigation. Mouse and touch
   users can also use context menus, drag selection, long-press selection, and drag-and-drop moves.
-- Stream videos directly from their original storage chunks using HTTP byte ranges, with no server-side transcoding or track extraction. Android's native Media3 path streams the first requested Discord range progressively and prioritizes it ahead of bounded next-part prefetch; first-frame and remote-byte metrics help diagnose startup behaviour. Browser, FTP, SDK and ordinary download clients retain the original complete-part cache and ordered streaming path. The custom player includes playback-speed controls (0.25x–2x), seeking, volume, and fullscreen; on touch devices, double-tapping the left or right side seeks by 10 seconds. Copy the signed stream URL to open the raw video in VLC. Preview PDFs, audio, Markdown, and common text/source formats.
+- Stream videos directly from their original storage chunks using HTTP byte ranges, with no server-side transcoding or track extraction. Android's native Media3 path streams the first requested Discord range progressively and prioritizes it ahead of bounded next-part prefetch; first-frame and remote-byte metrics help diagnose startup behaviour. Browser, SDK and ordinary download clients retain the original complete-part cache and ordered streaming path. The custom player includes playback-speed controls (0.25x–2x), seeking, volume, and fullscreen; on touch devices, double-tapping the left or right side seeks by 10 seconds. Copy the signed stream URL to open the raw video in VLC. Preview PDFs, audio, Markdown, and common text/source formats.
 - Use keyboard shortcuts on the upload page to return to the dashboard or trigger the upload/import action.
 - Rename and move files and folders, including bulk move operations. The move dialog supports browsing destinations and toggling an already-selected
   destination off.
@@ -663,6 +663,8 @@ without an account.
 ---
 
 ## Cloudflare gateway migration
+
+FTP, FTPS, WebDAV and Rclone mounts have been retired. Use the website or Android application for file access. To retire the old WebDAV hostname in an existing deployment, disable the `webdav` Worker's workers.dev endpoint in the Cloudflare dashboard; retain the `cdn` Worker and shared registry KV namespace. `./build.sh proxy` now deploys only the CDN Worker.
 
 - Main frontend: https://storelimitless.vercel.app (Vercel static frontend).
 - Browser file and folder share links use https://storelimitless.vercel.app/s/{share_id} and https://storelimitless.vercel.app/f/{share_id}.
@@ -1294,7 +1296,6 @@ directory.
 |--------------------------|---------------------------------|-----------------------------------------------------------------------|
 | Internal FastAPI service | `0.0.0.0:8000`                  | Browser HTTP requests, account actions, upload routes, stream routes. |
 | Website                  | `0.0.0.0:5173`                  | Vite in source mode; bundled frontend server in frozen mode.          |
-| FTP                      | `0.0.0.0:2121`                  | Plain FTP in the current server setup.                                |
 | Redis                    | `127.0.0.1:6379`                | Internal cache/session/progress service; do not expose publicly.      |
 | PostgreSQL               | From database connection config | The app connects using `DATABASE_URL` from its configuration module.  |
 

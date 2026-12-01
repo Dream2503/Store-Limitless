@@ -5,6 +5,7 @@ directory.
 
 from __future__ import annotations
 
+from asyncio import to_thread
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import cast
@@ -95,21 +96,24 @@ class User(StoreLimitlessModel):
     async def get_from_database(cls, username: str) -> User | None:
         """Read the durable account row without changing cache state.
 
-        Callers must explicitly populate the cache only after a successful login
+        Callers populate the cache after login, authorized missing-cache recovery,
         or an authenticated, user-requested metadata refresh.
         """
 
-        with POOL.connection() as connection:
-            row: UserDict | None = connection.execute(
-                """
-                SELECT username, password, first_name, last_name, created_at
-                FROM users
-                WHERE username = %s;
-                """,
-                (username,),
-            ).fetchone()
+        def read() -> User | None:
+            with POOL.connection() as connection:
+                row: UserDict | None = connection.execute(
+                    """
+                    SELECT username, password, first_name, last_name, created_at
+                    FROM users
+                    WHERE username = %s;
+                    """,
+                    (username,),
+                ).fetchone()
 
-        return cls(**row) if row is not None else None
+            return cls(**row) if row is not None else None
+
+        return await to_thread(read)
 
     def update(self) -> None:
         """Persist the user’s password and profile-name fields to PostgreSQL. Roll back and log failures."""

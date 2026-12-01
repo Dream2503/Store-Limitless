@@ -38,7 +38,7 @@ def create_public_zip_token(
 ) -> str:
     """Create a short-lived signed token for downloading selected files and folders."""
 
-    # Login JWT lifetime is controlled by the live Redis session. Keep the ZIP
+    # Login JWT lifetime is controlled by its durable PostgreSQL device session. Keep the ZIP
     # token short-lived on its own and bind it to the login token hash.
     expires_at = int(time()) + max(60, int(expires_in))
 

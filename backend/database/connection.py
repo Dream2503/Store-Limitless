@@ -88,6 +88,68 @@ def _schema_ready(connection) -> bool:
     return bool(row and row["ready"])
 
 
+# Additive durable authentication migration, independent of file-schema DDL.
+def _session_schema_ready(connection) -> bool:
+    row = connection.execute(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+            JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+            WHERE n.nspname = 'public' AND c.relname = 'users'
+              AND a.attname = 'session_id' AND NOT a.attisdropped
+              AND t.typname = 'uuid'
+        ) AND EXISTS (
+            SELECT 1 FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relname = 'device_sessions'
+              AND c.relkind = 'r' AND c.relrowsecurity
+        ) AND 2 = (
+            SELECT count(*) FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid
+            WHERE n.nspname = 'public' AND i.indisvalid AND i.indisready
+              AND (c.relname = 'idx_device_sessions_username'
+                   OR (c.relname = 'uq_users_session_id' AND i.indisunique))
+        ) AS ready;
+        """
+    ).fetchone()
+    return bool(row and row["ready"])
+
+
+def _ensure_session_schema(connection) -> None:
+    if _session_schema_ready(connection):
+        return
+    connection.execute("SELECT pg_advisory_xact_lock(1968347103);")
+    if _session_schema_ready(connection):
+        return
+    connection.execute(
+        """
+        ALTER TABLE public.users
+            ADD COLUMN IF NOT EXISTS session_id UUID;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_users_session_id
+            ON public.users (session_id);
+
+        CREATE TABLE IF NOT EXISTS public.device_sessions (
+            token_hash TEXT PRIMARY KEY,
+            username TEXT NOT NULL
+                REFERENCES public.users(username) ON DELETE CASCADE,
+            session_id UUID NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CHECK (length(token_hash) = 64 AND token_hash ~ '^[0-9a-f]+$')
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_device_sessions_username
+            ON public.device_sessions (username);
+
+        ALTER TABLE public.device_sessions ENABLE ROW LEVEL SECURITY;
+        REVOKE ALL ON public.device_sessions FROM PUBLIC;
+        """
+    )
+
+
 try:
     with POOL.connection() as connection:
         connection.execute("SET LOCAL lock_timeout = '5s';")
@@ -257,6 +319,7 @@ try:
 
             """
                 )
+        _ensure_session_schema(connection)
         connection.commit()
 
 

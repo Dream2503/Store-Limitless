@@ -22,7 +22,7 @@ from backend.database.models import Directory, File, User
 from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
 from backend.database.models.user import UserAlreadyExistsError
 from backend.database.redis_server import Redis
-from backend.server.jwt_handler import OAuth2_scheme, create_access_token, get_current_user, register_session, revoke_session, verify_token
+from backend.server.jwt_handler import OAuth2_scheme, get_current_user, issue_session, revoke_session, verify_token
 from backend.server.security import hash_password, verify_password
 from core.config import TRANSFER_PATH
 from core.storage import Database, Storage
@@ -89,7 +89,7 @@ async def login(credentials: LoginRequest) -> tuple[dict[str, str], dict[str, st
 
     user: User | None = await User.get_from_database(username)
 
-    if not user or not verify_password(password, user.password):
+    if not user or not await to_thread(verify_password, password, user.password):
         write_log("WARNING", Database, "AUTH", username, "Login rejected: invalid username or password")
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
@@ -98,15 +98,15 @@ async def login(credentials: LoginRequest) -> tuple[dict[str, str], dict[str, st
     await Redis.set(f"user:{user.username}", user)
     await File.purge_expired(user.username)
 
-    access_token = create_access_token(data={"sub": user.username})
-    await register_session(access_token, user.username)
+    access_token, session_id = await issue_session(user.username)
 
-    write_log("INFO", Database, "AUTH", user.username, "Login successful; Redis session created")
+    write_log("INFO", Database, "AUTH", user.username, "Login successful; durable device session created")
     return (
         {
             "message": "Login successful",
             "access_token": access_token,
             "token_type": "bearer",
+            "session_id": session_id,
         }, {
             "username": user.username,
             "first_name": user.first_name,

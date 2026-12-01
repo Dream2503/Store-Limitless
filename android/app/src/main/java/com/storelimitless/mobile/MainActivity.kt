@@ -121,6 +121,7 @@ class MainActivity : Activity() {
     private var pendingAppLink: String? = null
     private var appPageReady = false
     private var appLaunched = false
+    private var backNavigationPending = false
 
     // Never load incoming external HTML into a WebView that has native bridges.
     // Convert trusted frontend links to paths on the selected APK-owned origin.
@@ -1361,14 +1362,45 @@ class MainActivity : Activity() {
             return
         }
 
+        if (backNavigationPending) return
+
+        if (appLaunched && ::webView.isInitialized &&
+            BackendSelection.isFrontendUrl(Uri.parse(webView.url.orEmpty()))) {
+            // React Router owns SPA history. Native WebView history can skip
+            // entries created after a session-restoration redirect.
+            backNavigationPending = true
+            webView.evaluateJavascript(
+                "(function(){return typeof window.__storeLimitlessHandleBack==='function'" +
+                    "?window.__storeLimitlessHandleBack():null;})()"
+            ) { result ->
+                backNavigationPending = false
+                if (!isFinishing && !isDestroyed) {
+                    when (result) {
+                        "true" -> Unit
+                        "false" -> leaveAppFromBack()
+                        else -> fallbackWebViewBack()
+                    }
+                }
+            }
+            return
+        }
+        fallbackWebViewBack()
+    }
+
+    // Compatibility with an older frontend or a document still bootstrapping.
+    private fun fallbackWebViewBack() {
+        if (::webView.isInitialized && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            leaveAppFromBack()
+        }
+    }
+
+    private fun leaveAppFromBack() {
+        // Minimize for active transfers only after in-app navigation is exhausted.
         if (MobileTransferScheduler.hasActiveTransfers(this)) {
             moveTaskToBack(true)
             showMessage("Transfers are running in the background. Reopen StoreLimitless to monitor them.")
-            return
-        }
-
-        if (::webView.isInitialized && webView.canGoBack()) {
-            webView.goBack()
         } else {
             super.onBackPressed()
         }

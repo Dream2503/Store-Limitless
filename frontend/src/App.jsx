@@ -1,4 +1,4 @@
-import {useEffect, useState} from "react";
+import {useEffect, useLayoutEffect, useRef, useState} from "react";
 import {BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams} from "react-router-dom";
 import Auth from "./pages/Auth.jsx";
 import Landing from "./pages/Landing.jsx";
@@ -13,6 +13,7 @@ import {AUTH_SESSION_END_EVENT, AUTH_SESSION_START_EVENT, getToken} from "./page
 import {ThemeProvider} from "./ThemeContext.jsx";
 import {installTopEdgeRefresh, finishReloadIndicator} from "./pullToRefresh.js";
 import {syncClipboardCache} from "./pages/dashboard/clipboardCache.js";
+import {androidBackAction, historyIndex} from "./androidBackNavigation.js";
 
 
 /**
@@ -75,6 +76,59 @@ function PersistentRoutePages() {
     const [keepDashboardMounted, setKeepDashboardMounted] = useState(() => Boolean(getToken()) && isDashboardRoute);
     // Read the token directly during render so route guards never see stale React session state.
     const hasStoredSession = Boolean(getToken());
+    // The current document is the history floor on a cold app launch, even
+    // when the stored session redirects / to /home without a user gesture.
+    const backSession = useRef({
+        authenticated: hasStoredSession,
+        floor: historyIndex(window.history.state),
+        pending: false,
+    });
+
+    useLayoutEffect(() => {
+        if (!window.AndroidTransfers) return undefined;
+        const session = backSession.current;
+        if (session.authenticated !== hasStoredSession) {
+            session.authenticated = hasStoredSession;
+            session.pending = true;
+        }
+        // A manual login/logout starts a new history boundary. Wait for its
+        // destination to commit, rather than making the login form reachable
+        // by Back or revisiting private routes after logout.
+        if (session.pending && (
+            hasStoredSession
+                ? location.pathname === "/home"
+                : ["/", "/login", "/signup"].includes(location.pathname)
+        )) {
+            session.floor = historyIndex(window.history.state);
+            session.pending = false;
+        }
+        const handleBack = () => {
+            const action = androidBackAction({
+                pathname: location.pathname,
+                search: location.search,
+                state: location.state,
+                index: historyIndex(window.history.state),
+                floor: session.pending ? null : session.floor,
+                authenticated: hasStoredSession,
+            });
+            if (action.type === "history") {
+                navigate(-1);
+                return true;
+            }
+            if (action.type === "route") {
+                navigate(action.to, {replace: true});
+                return true;
+            }
+            return false;
+        };
+        window.__storeLimitlessHandleBack = handleBack;
+        return () => {
+            if (window.__storeLimitlessHandleBack === handleBack) {
+                delete window.__storeLimitlessHandleBack;
+            }
+        };
+    }, [hasStoredSession, location, navigate]);
+
     const shouldMountDashboard = hasStoredSession && (keepDashboardMounted || isDashboardRoute);
     // The dashboard stays mounted to preserve its cached state and upload tray. A
     // file viewer is intentionally route-scoped: leaving it fully unmounts PDF.js,

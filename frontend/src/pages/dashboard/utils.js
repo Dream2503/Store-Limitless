@@ -78,14 +78,14 @@ export const AUTH_SESSION_START_EVENT = "storelimitless:session-started";
 export const AUTH_SESSION_END_EVENT = "storelimitless:session-ended";
 
 /** Revoke server-issued private links, clear the browser session, and cancel private work. */
-export function endAuthSession(expectedToken) {
+export function endAuthSession(expectedToken, {revoke = true} = {}) {
     const currentToken = getToken();
 
     // An old request can finish after a new login. It must never revoke or clear
     // the newer session just because the previous token received a 401 response.
     if (expectedToken && currentToken !== expectedToken) return false;
 
-    if (currentToken && typeof fetch === "function") {
+    if (revoke && currentToken && typeof fetch === "function") {
         // Start revocation before clearing the bearer token. keepalive lets the small
         // request finish even if the browser navigates immediately after sign-out.
         void fetch(`${API_URL}/auth/logout`, {
@@ -110,6 +110,25 @@ export function endAuthSession(expectedToken) {
         window.dispatchEvent(new Event(AUTH_SESSION_END_EVENT));
     }
     return true;
+}
+
+/** Explicit logout must confirm durable revocation before discarding the token. */
+export async function logoutAuthSession() {
+    const token = getToken();
+    if (!token) return endAuthSession(undefined, {revoke: false});
+
+    const response = await fetch(`${API_URL}/auth/logout`, {
+        method: "POST",
+        headers: {Authorization: `Bearer ${token}`},
+        cache: "no-store",
+        keepalive: true,
+    });
+    if (!response.ok && response.status !== 401) {
+        throw new Error("Could not revoke this device's session. Please retry logout.");
+    }
+
+    // If a different login completed during the request, leave it untouched.
+    return endAuthSession(token, {revoke: false});
 }
 
 /**

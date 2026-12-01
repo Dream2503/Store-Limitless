@@ -696,6 +696,7 @@ rows, and schema creation is performed with `CREATE TABLE IF NOT EXISTS`.
 | `password`                | Stored password hash, not intended to contain plaintext after registration. |
 | `first_name`, `last_name` | Profile fields.                                                             |
 | `created_at`              | Account creation timestamp.                                                 |
+| `session_id`              | Stable account UUID, initialized on first successful login.                  |
 
 Registration validates the profile fields, hashes the password, and creates the user and `/home` directory in one transaction.
 
@@ -852,22 +853,24 @@ to the current account token.
 
 - **Initial dashboard load and ordinary reads:** the hook requests `GET /auth/tree`. The backend reads directory/file metadata from the account's
   existing Redis cache, or SQLite-backed Redis facade on Android. A browser reload, Android pull-to-refresh, dashboard reactivation, and ordinary retry
-  do not rebuild the cache from PostgreSQL.
+  do not rebuild a warm cache from PostgreSQL.
 - **Successful login:** `POST /auth/login` reads the account row to verify the password. Only after the password is accepted does
   `Redis.set(User)` query PostgreSQL for that account's lightweight directory/file metadata and part counts, then atomically replace its cache hashes. 
 - **Explicit refresh:** the refresh icon beside the clipboard and theme controls requests `GET /auth/tree?refresh=true`. This route validates the
   active session, reloads the account row from PostgreSQL, and rebuilds that account's directory/file metadata hashes before returning the tree.
-- **Website, cloud, and Android:** desktop/cloud use the Redis server; Android uses the same Redis facade backed by `SQLiteRedisClient`. Both full-cache
-  rebuild paths are shared across platforms. The website reload and Android pull-to-refresh only read the existing cache.
+- **Website, cloud, and Android:** desktop/cloud use the Redis server; Android uses the same Redis facade backed by `SQLiteRedisClient`. Full-cache
+  rebuild paths are shared across platforms. The website reload and Android pull-to-refresh read the existing cache when available.
 - **Cache safety:** a rebuild is scoped to the authenticated username. It replaces that account's User/Directory/File metadata cache while preserving
-  upload batches, job progress, transfer sessions, login sessions, and unrelated Redis/SQLite keys. If the cache is missing, an ordinary tree read
-  returns an error rather than silently querying PostgreSQL; the explicit refresh button or a new login rebuilds it.
+  upload batches, job progress, transfer sessions, and unrelated Redis/SQLite keys. If the account cache is missing, a valid PostgreSQL-backed device
+  session authorizes a single-flight metadata recovery without asking for credentials again.
 - **Folder navigation:** changing the `/home/...` route switches the visible directory slice from the in-memory tree instead of issuing another full-tree
   request.
 - **Local changes and uploads:** operations that affect a single folder can still use `GET /auth/directory?directory=...` to refresh just that
   directory from Redis/SQLite after the durable mutation. Completed uploads are synchronized to their target directories by the upload-job hook.
 - **Recursive folder size:** the hook sums file sizes in a folder and all descendants, using the refreshed file/folder records. Missing or invalid size
   values contribute zero. The value is exposed as `total_size_bytes` for the details dialog.
+
+The device-session lookup is an indexed PostgreSQL query per authenticated request; warm metadata reads still use Redis/SQLite.
 
 The single-tree endpoint reduces request count during initial/full loading, but does not eliminate other application requests such as upload-job
 polling. PostgreSQL remains the source of truth for account and filesystem metadata; Redis/SQLite store rebuildable metadata caches and transient
@@ -900,15 +903,30 @@ transfer keeps its backend. The ordinary video player retains its control layout
 
 ### Authentication session storage
 
-HTTP bearer sessions are transient Redis keys (the SQLite Redis facade on Android),
-scoped to a randomly generated backend-startup epoch and expiring after 24 hours.
-The key uses a SHA-256 digest of the signed bearer token, not the raw credential.
-Logout deletes the active key; missing, expired, revoked or previous-epoch sessions
-require a new login. Private download/stream/ZIP links
-require the same live session. Intentional public shares are unaffected.
-PostgreSQL still owns users, directories and files. Existing installations can run
-`DROP TABLE IF EXISTS public.auth_sessions;` after all old backend instances have
-stopped and the updated backend has been deployed; no historical sessions are migrated.
+PostgreSQL stores one nullable UUID in `users.session_id`, allocated atomically on
+the first successful password login and reused on subsequent logins. Each login
+receives a separately signed HS256 bearer token containing that UUID and a random
+device credential ID. Only its SHA-256 digest is stored in `device_sessions`.
+Every authenticated request and session-bound private download/stream/ZIP link
+requires a matching durable device session. Login sessions have no fixed TTL;
+the server's signing key must remain unchanged. The private download/stream/ZIP
+links retain their independent expiration times. Intentional public shares are
+unaffected.
+
+Logout deletes only the presented device's token hash and never changes the
+account UUID or other devices' credentials. Explicit frontend logout confirms
+server-side revocation before clearing browser/native storage. PostgreSQL
+unavailability returns 503 rather than invalidating a login. Redis/SQLite is
+a metadata cache, not authentication authority: an authorized missing-cache
+request rebuilds the account cache once, while ordinary warm-cache reads
+remain unchanged. The schema migration is additive and runs at startup; old
+Redis-only tokens cannot be reconstructed, so existing clients must sign in
+once after upgrading. No device count is maintained.
+
+To upgrade all devices, build/restart all backends and update the web frontend
+and Android APK. Use the same database and signing key across hosts. Protect
+local bearer credentials and the database. A copied device credential remains
+usable until revoked; do not share bearer tokens between devices.
 
 ### Upload progress and job behavior
 
@@ -1054,7 +1072,7 @@ supplied frontend and server modules.
 | `GET /auth/tree`                             | Read the authenticated user's cached active/trashed directories and file metadata, plus storage usage, in one response. Remote `links` are omitted. |
 | `GET /auth/tree?refresh=true`                 | Explicitly reload the account and rebuild its directory/file metadata cache from PostgreSQL before returning the same tree payload. |
 
-Access tokens use HS256 and have a 24-hour lifetime in the current code. Login credentials are submitted in the JSON request body;
+Access tokens use HS256 and durable PostgreSQL device-session authorization, with no fixed login lifetime. Login credentials are submitted in the JSON request body;
 see [Security notes](#security-notes).
 
 ### Directory and file management

@@ -3,14 +3,89 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
 from shutil import which
-from threading import Lock
+from threading import Event, Lock
+from time import monotonic
 
 _INSTALL_LOCK = Lock()
+_STOP_SETUP = Event()
 _READY_EXECUTABLE: Path | None = None
+
+
+class ChromiumSetupCancelled(RuntimeError):
+    """The server is shutting down; do not start or retry browser provisioning."""
+
+
+def cancel_playwright_setup() -> None:
+    _STOP_SETUP.set()
+
+
+def _check_setup_running() -> None:
+    if _STOP_SETUP.is_set():
+        raise ChromiumSetupCancelled("Chromium setup cancelled during server shutdown.")
+
+
+def _stop_setup_process(process: subprocess.Popen) -> None:
+    """Stop the installer and its children without waiting for a download."""
+    if process.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=2, check=False)
+        else:
+            os.killpg(process.pid, signal.SIGTERM)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        process.terminate()
+    except OSError:
+        pass
+    try:
+        process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        try:
+            if os.name != "nt":
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _run_setup_command(command: list[str], *, timeout: float, env=None) -> subprocess.CompletedProcess:
+    """Capture installer output while periodically checking for server shutdown."""
+    _check_setup_running()
+    options = {"start_new_session": True} if os.name != "nt" else {}
+    process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, encoding="utf-8", errors="replace", **options)
+    deadline = monotonic() + timeout
+    try:
+        while True:
+            _check_setup_running()
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(command, timeout)
+            try:
+                output, _ = process.communicate(timeout=min(0.25, remaining))
+                return subprocess.CompletedProcess(command, process.returncode, output)
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        if process.poll() is None:
+            _stop_setup_process(process)
+        if process.stdout is not None:
+            process.stdout.close()
 
 
 def _is_android_runtime() -> bool:
@@ -86,16 +161,7 @@ def _linux_missing_shared_libraries(executable: Path, browser_cache: Path) -> li
     missing: set[str] = set()
     for target in _linux_browser_runtime_targets(executable, browser_cache):
         try:
-            result = subprocess.run(
-                [ldd, str(target)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=30,
-                check=False,
-            )
+            result = _run_setup_command([ldd, str(target)], timeout=30)
         except (OSError, subprocess.TimeoutExpired):
             continue
 
@@ -130,7 +196,9 @@ def _install_linux_chromium_dependencies(browser_cache: Path) -> None:
         command = [which("pkexec") or "pkexec", *installer]
     elif which("sudo"):
         sudo = which("sudo") or "sudo"
-        command = [sudo, *installer] if sys.stdin.isatty() else [sudo, "-n", *installer]
+        # The server prompt owns stdin; a background installer must never
+        # compete for keyboard input or wait for a terminal password.
+        command = [sudo, "-n", *installer]
     else:
         raise RuntimeError(
             "Chromium is missing Linux system libraries, but StoreLimitless cannot obtain administrator "
@@ -143,17 +211,7 @@ def _install_linux_chromium_dependencies(browser_cache: Path) -> None:
         flush=True,
     )
     try:
-        result = subprocess.run(
-            command,
-            env=environment,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=900,
-            check=False,
-        )
+        result = _run_setup_command(command, env=environment, timeout=900)
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(
             "Installing Chromium's Linux system dependencies timed out after 15 minutes. "
@@ -196,8 +254,9 @@ def _launch_check(executable: Path) -> None:
     if sys.platform.startswith("linux") and hasattr(os, "geteuid") and os.geteuid() == 0:
         browser_args.append("--no-sandbox")
 
+    _check_setup_running()
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True, args=browser_args)
+        browser = playwright.chromium.launch(headless=True, args=browser_args, timeout=15000)
         try:
             actual_executable = Path(playwright.chromium.executable_path)
             if not actual_executable.is_file():
@@ -226,17 +285,7 @@ def _install_chromium(browser_cache: Path) -> None:
 
     command = [node_executable, cli_path, "install", "chromium"]
     try:
-        result = subprocess.run(
-            command,
-            env=environment,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=1200,
-            check=False,
-        )
+        result = _run_setup_command(command, env=environment, timeout=1200)
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(
             "Automatic Chromium installation timed out after 20 minutes. "
@@ -272,7 +321,9 @@ def ensure_playwright_chromium() -> Path:
             "The Android APK uses its native WebView and does not contain a desktop Chromium binary."
         )
 
+    _check_setup_running()
     with _INSTALL_LOCK:
+        _check_setup_running()
         if _READY_EXECUTABLE is not None and _READY_EXECUTABLE.is_file():
             return _READY_EXECUTABLE
 
@@ -310,7 +361,10 @@ def ensure_playwright_chromium() -> Path:
 
         try:
             _launch_check(executable)
+        except ChromiumSetupCancelled:
+            raise
         except Exception as first_error:
+            _check_setup_running()
             if not sys.platform.startswith("linux"):
                 raise RuntimeError(
                     "Chromium was downloaded, but StoreLimitless could not start it. "
@@ -345,6 +399,8 @@ def ensure_playwright_chromium() -> Path:
                         "Chromium still has unresolved Linux shared libraries: " + ", ".join(remaining)
                     )
                 _launch_check(executable)
+            except ChromiumSetupCancelled:
+                raise
             except Exception as repair_error:
                 raise RuntimeError(
                     "Chromium was downloaded, but StoreLimitless could not start it even after "
@@ -354,5 +410,6 @@ def ensure_playwright_chromium() -> Path:
                     f"Browser/dependency repair retry error: {repair_error}"
                 ) from repair_error
 
+        _check_setup_running()
         _READY_EXECUTABLE = executable
         return executable

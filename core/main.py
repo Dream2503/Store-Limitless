@@ -170,6 +170,22 @@ shutil.rmtree(sys.argv[-1], ignore_errors=True)
         print(f"Temporary transfer data was isolated but could not be cleaned up automatically: {error}")
 
 
+def _prepare_optional_browser() -> None:
+    """Warm up the optional directory renderer without gating server readiness."""
+    from core.ingestion.browser import ChromiumSetupCancelled, ensure_playwright_chromium
+
+    try:
+        chromium_path = ensure_playwright_chromium()
+        write_log("INFO", Database, "PLAYWRIGHT", "server",
+                  f"Playwright Chromium is ready: {chromium_path}")
+    except ChromiumSetupCancelled:
+        return
+    except Exception as error:
+        write_log("WARNING", Database, "PLAYWRIGHT", "server",
+                  "Automatic Chromium setup failed; browser-dependent imports can retry: "
+                  f"{type(error).__name__}: {sanitize_sensitive_urls(str(error))[:500]}")
+
+
 async def main() -> None:
     """Start all StoreLimitless services and cleanly stop them on exit."""
 
@@ -182,30 +198,6 @@ async def main() -> None:
         frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
         await to_thread(ensure_frontend_dependencies, cast("Path", frontend_dir))
 
-    # Playwright's Python runtime is packaged into Linux/Windows server builds.
-    # Chromium is downloaded once into a persistent user cache on first launch.
-    # This feature is optional, so an offline browser download must not prevent
-    # the ordinary storage API from starting.
-    try:
-        from core.ingestion.browser import ensure_playwright_chromium
-
-        chromium_path = await to_thread(ensure_playwright_chromium)
-        write_log(
-            "INFO",
-            Database,
-            "PLAYWRIGHT",
-            "server",
-            f"Playwright Chromium is ready: {chromium_path}",
-        )
-    except Exception as error:
-        write_log(
-            "WARNING",
-            Database,
-            "PLAYWRIGHT",
-            "server",
-            f"Automatic Chromium setup is not ready yet; it will retry when needed: {type(error).__name__}: {error}",
-        )
-
     redis_process: Popen[bytes] | None = start_redis_server()
     frontend_process: Popen[bytes] | None = None
     frontend_log_path: Path = Path(gettempdir()) / "storelimitless-vite.log"
@@ -215,10 +207,20 @@ async def main() -> None:
     server_task: Task[None] | None = None
     cloudflare_processes: list[Popen[str]] = []
     discord_thread: Thread | None = None
+    browser_setup_thread: Thread | None = None
     discord_started: bool = False
     restart_requested: bool = False
 
     try:
+        # The managed Chromium cache and installer are shared with directory
+        # imports. A dedicated daemon thread avoids blocking the event loop or
+        # asyncio.run()'s default-executor shutdown on an optional download.
+        browser_setup_thread = Thread(target=_prepare_optional_browser,
+                                      daemon=True, name="storelimitless-chromium-setup")
+        browser_setup_thread.start()
+        write_log("INFO", Database, "PLAYWRIGHT", "server",
+                  "Chromium verification/installation running in background")
+
         await Redis.initialize()
         write_log("INFO", Database, "LIFECYCLE", "server", "Redis connection verified")
         await Storage.initialize_cache()
@@ -424,6 +426,9 @@ async def main() -> None:
 
     finally:
         write_log("INFO", Database, "LIFECYCLE", "server", "Shutdown requested; stopping services")
+        from core.ingestion.browser import cancel_playwright_setup
+        cancel_playwright_setup()
+
         if server is not None:
             server.should_exit = True
 
@@ -434,6 +439,12 @@ async def main() -> None:
 
         if background_tasks:
             await gather(*background_tasks, return_exceptions=True)
+
+        if browser_setup_thread is not None and browser_setup_thread.is_alive():
+            await to_thread(browser_setup_thread.join, 4)
+            if browser_setup_thread.is_alive():
+                write_log("WARNING", Database, "PLAYWRIGHT", "server",
+                          "Browser setup did not stop within the shutdown grace period")
 
         try:
             await wait_for(Discord.close_download_session(), timeout=5)

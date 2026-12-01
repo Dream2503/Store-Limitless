@@ -1769,6 +1769,17 @@ messengers' internal webviews may require opening links externally. Guests
 still use the existing public-share authorization rules and the selected
 backend must be able to resolve the share.
 
+### Android Back navigation
+
+The native Android Back button/gesture first exits video fullscreen, then
+asks the bundled React Router to move back one entry in the current session.
+This is independent of whether the user signed in manually or restored a
+saved token. Login/logout establish a new navigation boundary. If there is
+no previous entry, nested folder and private viewer routes fall back to
+their parent folder or dashboard; shared folder subpaths also move up.
+Only when in-app navigation is exhausted does the activity exit or minimize
+while native transfers continue. The desktop/browser navigation is unchanged.
+
 ### Automatic hosted/local startup
 
 The APK first checks the hosted registry and backend health. If the hosted backend is healthy, the app uses its bundled React assets and connects directly to that backend. If discovery or health verification fails, the app immediately starts the embedded local backend and frontend on loopback, with the existing 120-second readiness check. An active local transfer retains its local backend. No browser redirect, Google Colab prompt, or additional hosted polling is performed.

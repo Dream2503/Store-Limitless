@@ -423,10 +423,13 @@ def create_backup() -> Path:
                     FROM information_schema.tables
                     WHERE table_schema = 'public'
                       AND table_type = 'BASE TABLE'
+                      AND table_name NOT IN ('device_sessions', 'auth_sessions')
                     ORDER BY table_name
                     """
                 ).fetchall()
-                print(f"Found {len(tables)} public table(s) to export.")
+                # Session credential digests are authentication state, not file
+                # metadata. Never publish them into the repository CSV backups.
+                print(f"Found {len(tables)} non-session public table(s) to export.")
 
                 for index, row in enumerate(tables):
                     _export_table(

@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from backend.database.models import Directory, File, User
 from backend.database.redis_server import Redis
-from backend.server.jwt_handler import OAuth2_scheme, get_current_user, get_current_username
+from backend.server.jwt_handler import OAuth2_scheme, get_authenticated_cached_user, get_current_user, get_current_username
 from backend.server.security import create_public_directory_share_id, create_public_share_id, create_public_stream_token, create_public_zip_token, create_session_bound_stream_token
 from backend.server.utils import perform_validation
 from core.config import TRANSFER_PATH
@@ -189,9 +189,8 @@ async def get_file_tree(
 ) -> JSONResponse:
     """Return the authenticated user's complete file tree from Redis/SQLite.
 
-    Ordinary tree reads are cache-only. The explicit refresh query is the only
-    dashboard action that reloads the account and replaces its metadata hashes
-    from PostgreSQL. The same Redis facade uses SQLiteRedisClient on Android.
+    Ordinary tree reads use the cache. A valid durable session can recover a
+    missing cache after restart; explicit refresh rebuilds it on demand. The same Redis facade uses SQLiteRedisClient on Android.
     """
 
     if refresh:
@@ -203,12 +202,7 @@ async def get_file_tree(
         # Expired trash is removed only during an explicit metadata refresh or login.
         await File.purge_expired(username)
     else:
-        user = await User.get(username)
-        if user is None:
-            raise HTTPException(
-                status_code=503,
-                detail="Account metadata cache is unavailable. Use Refresh from PostgreSQL or sign in again.",
-            )
+        user = await get_authenticated_cached_user(username)
 
     directory_records, file_records = await Redis.get_tree_records(user.username)
     directory_path_by_id = {

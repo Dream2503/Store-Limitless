@@ -10,7 +10,6 @@ from json import dumps, loads
 from pathlib import Path
 from os import environ
 from sys import platform
-from secrets import token_urlsafe
 from typing import Any, Literal, cast, TYPE_CHECKING
 
 from backend.database.connection import POOL, DirectoryDict, FileDict
@@ -106,7 +105,6 @@ class Redis:
 
     ValueTypes = Literal["Progress", "Directory", "File", "User"]
     redis: Any
-    auth_epoch: str = token_urlsafe(16)
     _metadata_flights = SingleFlight[None]()
     _link_flights = SingleFlight[list[tuple[str, str | None]]]()
     FILE_LINK_TTL_SECONDS = 3600
@@ -116,10 +114,6 @@ class Redis:
         """Create the asynchronous Redis client and verify connectivity with PING. Existing Redis data is intentionally preserved."""
 
         from core.storage import Database
-
-        # Auth state belongs to this backend lifetime, not to the Redis process.
-        # Previous epoch keys expire naturally; never flush shared Redis state.
-        cls.auth_epoch = token_urlsafe(16)
 
         # Embedded startup explicitly selects the local adapter; also recognize
         # Chaquopy/Android when called by another entry point. Never require the

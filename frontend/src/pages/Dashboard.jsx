@@ -19,7 +19,7 @@ import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
 import {syncClipboardCache} from "./dashboard/clipboardCache.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
 import {drawerBackdropTap, drawerProgress, sidebarSwipe} from "./dashboard/mobileGestures.js";
-import {decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, makeSelectionViewKey} from "./dashboard/utils.js";
+import {decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, logoutAuthSession, makeSelectionViewKey} from "./dashboard/utils.js";
 
 /** @typedef {"files" | "trash"} DashboardTab */
 /** @typedef {{icon: string, color: string}} FileIconStyle */
@@ -806,11 +806,16 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
      * Clear the access token and navigate to the authentication page.
      * @returns {void}
      */
-    const handleLogout = () => {
-        clearDashboardTreeCache(getToken());
-        clearAllUploadJobs();
-        endAuthSession();
-        navigate("/");
+    const handleLogout = async () => {
+        const token = getToken();
+        try {
+            if (!await logoutAuthSession()) return;
+            clearDashboardTreeCache(token);
+            clearAllUploadJobs();
+            navigate("/");
+        } catch (error) {
+            setPageError(error.message || "Could not sign out. Please retry.");
+        }
     };
 
     /**

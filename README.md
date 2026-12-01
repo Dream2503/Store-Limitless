@@ -358,6 +358,17 @@ dependencies are missing, it runs `npm ci` when `package-lock.json` is present, 
 after
 installation. Frozen/packaged execution skips this Node.js setup because the frontend is bundled.
 
+For both LOCAL and CLOUD desktop servers, Playwright Chromium verification,
+download and Linux dependency repair run in a dedicated background worker while
+the normal services start. Chromium readiness is not a prerequisite for the
+API, frontend, Redis, Discord or tunnel. JavaScript-rendered HTTP directory
+imports share the same installation lock and wait for the existing setup;
+a failed setup is retried on demand. Existing browser installations are reused.
+Linux package installation uses root, graphical authorization, or non-interactive
+sudo; the installer never takes over the server command prompt. Shutdown
+signals cancellation of installer subprocesses, with a bounded worker join.
+Android continues to use its native directory renderer.
+
 At a high level, startup then does the following:
 
 1. Starts a local Redis process if a Redis server is not already responding on `127.0.0.1:6379`.

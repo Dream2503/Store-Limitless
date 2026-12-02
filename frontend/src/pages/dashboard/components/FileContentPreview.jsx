@@ -154,12 +154,12 @@ function SourceEditor({value, onChange, readOnly = false}) {
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[#111111]" style={SOURCE_TYPOGRAPHY}>
             <div aria-hidden="true"
                  className="relative shrink-0 select-none overflow-hidden border-r border-[#2e2e2e] bg-[#171717] text-[#b4b4b4]"
-                 style={{width: (digits + 3) + "ch"}}>
+                 style={{...SOURCE_TYPOGRAPHY, width: (digits + 3) + "ch"}}>
                 <div className="relative overflow-hidden" style={{height: viewport.height}}>
                     {Array.from({length: Math.max(0, last - first)}, (_, offset) => {
                         const index = first + offset;
                         return <div key={index} className={"absolute inset-x-0 pr-3 text-right " + (position.line === index + 1 ? "text-[#3ecf8e]" : "")}
-                                    style={{top: SOURCE_PADDING + index * SOURCE_LINE_HEIGHT - viewport.top, height: SOURCE_LINE_HEIGHT, lineHeight: SOURCE_LINE_HEIGHT + "px"}}>
+                                    style={{...SOURCE_TYPOGRAPHY, top: SOURCE_PADDING + index * SOURCE_LINE_HEIGHT - viewport.top, height: SOURCE_LINE_HEIGHT}}>
                             {index + 1}
                         </div>;
                     })}

@@ -60,6 +60,20 @@ function selectAllPreviewContent(event) {
 // Only render the visible numbers, even for a multi-megabyte source file.
 const SOURCE_LINE_HEIGHT = 24;
 const SOURCE_PADDING = 16;
+// Use identical glyph metrics on the native textarea and the number gutter.
+// A single font definition avoids browser form-control font differences.
+const SOURCE_TYPOGRAPHY = {
+    fontFamily: 'ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace',
+    fontSize: "14px",
+    fontWeight: 400,
+    fontStyle: "normal",
+    lineHeight: SOURCE_LINE_HEIGHT + "px",
+    letterSpacing: "normal",
+    fontVariantNumeric: "normal",
+    fontVariantLigatures: "none",
+    WebkitTextSizeAdjust: "100%",
+    textSizeAdjust: "100%",
+};
 
 function sourceLineStarts(text) {
     const starts = [0];
@@ -137,14 +151,14 @@ function SourceEditor({value, onChange, readOnly = false}) {
     const digits = Math.max(2, String(starts.length).length);
 
     return <>
-        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[#111111]">
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[#111111]" style={SOURCE_TYPOGRAPHY}>
             <div aria-hidden="true"
-                 className="relative shrink-0 select-none overflow-hidden border-r border-[#2e2e2e] bg-[#171717] font-mono text-sm tabular-nums text-[#898989]"
-                 style={{width: (digits + 2) + "ch"}}>
+                 className="relative shrink-0 select-none overflow-hidden border-r border-[#2e2e2e] bg-[#171717] text-[#b4b4b4]"
+                 style={{width: (digits + 3) + "ch"}}>
                 <div className="relative overflow-hidden" style={{height: viewport.height}}>
                     {Array.from({length: Math.max(0, last - first)}, (_, offset) => {
                         const index = first + offset;
-                        return <div key={index} className={"absolute inset-x-0 pr-2 text-right " + (position.line === index + 1 ? "font-medium text-[#3ecf8e]" : "")}
+                        return <div key={index} className={"absolute inset-x-0 pr-3 text-right " + (position.line === index + 1 ? "text-[#3ecf8e]" : "")}
                                     style={{top: SOURCE_PADDING + index * SOURCE_LINE_HEIGHT - viewport.top, height: SOURCE_LINE_HEIGHT, lineHeight: SOURCE_LINE_HEIGHT + "px"}}>
                             {index + 1}
                         </div>;
@@ -175,8 +189,8 @@ function SourceEditor({value, onChange, readOnly = false}) {
                 autoCapitalize="off"
                 autoComplete="off"
                 autoCorrect="off"
-                className="min-h-0 min-w-0 flex-1 resize-none overflow-auto border-0 bg-[#111111] font-mono text-sm text-[#d4d4d4] outline-none focus:ring-1 focus:ring-inset focus:ring-[#3ecf8e]/40"
-                style={{padding: SOURCE_PADDING, lineHeight: SOURCE_LINE_HEIGHT + "px", whiteSpace: "pre", overflowWrap: "normal", tabSize: 4}}
+                className="min-h-0 min-w-0 flex-1 resize-none overflow-auto border-0 bg-[#111111] text-[#d4d4d4] outline-none focus:ring-1 focus:ring-inset focus:ring-[#3ecf8e]/40"
+                style={{...SOURCE_TYPOGRAPHY, padding: SOURCE_PADDING, margin: 0, whiteSpace: "pre", overflowWrap: "normal", tabSize: 4}}
             />
         </div>
         <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-[#2e2e2e] bg-[#171717] px-3 py-1.5 text-xs tabular-nums text-[#898989]">

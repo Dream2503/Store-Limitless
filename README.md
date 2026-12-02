@@ -652,8 +652,7 @@ Downloads from remote storage use a separate bounded download manager. It fetche
 
 ### Streaming multi-file ZIP downloads
 
-Select at least two active files in the dashboard, open the context menu, choose **Download as ZIP**, and enter the archive filename in the app's
-filename dialog. The frontend requests a short-lived ZIP token from `POST /auth/files/zip-link`, then starts a browser download from
+Select one folder or multiple active files/folders in the dashboard, then choose **Download as ZIP**. The filename dialog defaults to the selected folder's name for a single folder, or the common parent folder name for multiple selections. The filename remains editable. The frontend requests a short-lived ZIP token from `POST /auth/files/zip-link`, then starts a browser download from
 `GET /public/download-zip/{token}?filename=...`.
 
 The ZIP is represented as a virtual byte sequence, not a temporary archive file. ZIP local headers, 64-bit data descriptors, central-directory
@@ -2075,3 +2074,9 @@ For licensing terms, see the repository's `LICENSE` file.
 - The Redis process started by StoreLimitless writes stdout/stderr to `logs.log`; discord.py's default console logging handler is disabled so client and
   gateway messages can flow through the application's file logger. Expected Cloudflare disconnect noise is filtered from application logs.
 - Running `./build.sh` without arguments builds all four desktop variants, deploys the Vercel frontend, builds Android and produces all five local artifacts. The internal desktop builder retains its platform flags.
+
+### Fullscreen and dashboard navigation
+
+- A short top-edge swipe reveals Android's transient system bars without resizing the fullscreen video. A deliberate longer downward drag exits fullscreen; an upward swipe still enters fullscreen.
+- The desktop ID column and mobile Sort files picker support numeric ID sorting in both directions. Default sorting remains name ascending.
+- Press Escape while the dashboard or public-folder search input is focused to release focus without clearing the query or selection; normal navigation shortcuts then resume.

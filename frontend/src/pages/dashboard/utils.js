@@ -180,16 +180,26 @@ export function decodePathSegment(segment) {
     }
 }
 
-/** Choose the selected folder itself, or the nearest common containing folder. */
+/** Choose a single selected folder's name, otherwise the common parent folder. */
 export function zipSelectionName(items, currentPath = "", rootName = "home") {
+    const split = value => String(value ?? "").split("/").filter(Boolean);
+    // Dashboard represents /home as an empty directory; normalize both forms.
+    const parentPath = value => {
+        const parts = split(value);
+        return parts.length ? parts : [rootName];
+    };
     if (items.length === 1 && items[0].type === "folder") {
-        return items[0].name || rootName;
+        const folder = items[0];
+        return folder.name || split(folder.path ?? folder.object?.path).at(-1) || rootName;
     }
-    const split = value => String(value || "").split("/").filter(Boolean);
-    const parents = items.map(item => item.type === "folder"
-        ? split(item.path).slice(0, -1)
-        : split(item.directory ?? item.folder_path));
-    const common = parents[0]?.slice() ?? split(currentPath);
+    const parents = items.map(item => {
+        if (item.type === "folder") {
+            const path = item.path ?? item.object?.path;
+            return path ? parentPath(split(path).slice(0, -1).join("/")) : parentPath(currentPath);
+        }
+        return parentPath(item.directory ?? item.object?.directory ?? item.folder_path ?? currentPath);
+    });
+    const common = parents[0]?.slice() ?? parentPath(currentPath);
     for (const parent of parents.slice(1)) {
         let length = 0;
         while (length < common.length && length < parent.length && common[length] === parent[length]) length++;

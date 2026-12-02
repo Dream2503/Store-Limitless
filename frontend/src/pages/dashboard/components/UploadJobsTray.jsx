@@ -275,6 +275,9 @@ function ItemRow({
                 <Icon name={canceling ? "hourglass_top" : "close"} className="text-[16px]"/>
             </button>}
         </div>
+        {["error", "failed"].includes(status) && item.message && <p
+            className="ml-[23px] mt-1 break-words text-[11px] text-[#ff9298]"
+            title={String(item.message)}>{String(item.message)}</p>}
         {showTwoPhaseProgress ? <div className="ml-[23px] mt-1.5 min-w-0 space-y-2">
             <div className="min-w-0 space-y-1">
                 <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">

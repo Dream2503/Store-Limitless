@@ -160,6 +160,13 @@ async def download_youtube_playlist(
         }
         return progress
 
+    def error_detail(error: Exception) -> str:
+        detail = sanitize_sensitive_urls(str(error))
+        if Discord.TOKEN:
+            detail = detail.replace(Discord.TOKEN, "<redacted>")
+        detail = re.sub(r"(?i)\b(?:authorization|cookie|set-cookie)\s*[:=][^\r\n]*", "<redacted>", detail)
+        return " ".join(detail.split())[:220] or type(error).__name__
+
     yield snapshot("Preparing selected videos")
     for item in items:
         video_id = selected_videos[item["file_index"]]
@@ -168,6 +175,9 @@ async def download_youtube_playlist(
         url = "https://www.youtube.com/watch?" + urlencode({"v": video_id})
         item.update(status="downloading", message="Downloading video")
         yield snapshot("Downloading " + item["name"])
+        phase = "YouTube download"
+        write_log("INFO", Discord, "YOUTUBE PLAYLIST", file.username,
+                  f"Starting video {video_id}, playlist index={item['file_index']}")
         try:
             async with aclosing(download_processed_link(child, url)) as stream:
                 async for current in stream:
@@ -176,6 +186,7 @@ async def download_youtube_playlist(
                     item["message"] = stage
                     item["name"] = current.name or child.name
                     if uploading:
+                        phase = "Discord upload"
                         size = max(0, int(child.size or current.total or 0))
                         item.update(status="uploading", size=size, total=size,
                                     transfer=current.transfer, upload_transfer=current.transfer,
@@ -183,9 +194,11 @@ async def download_youtube_playlist(
                                     download_complete=True, upload_speed=current.upload_speed,
                                     download_speed=0)
                     else:
+                        phase = "Media processing" if "merging" in stage.casefold() else "YouTube download"
                         item.update(status="downloading", download_transfer=current.transfer,
                                     download_total=current.total, download_speed=current.download_speed)
                     yield snapshot(stage + ": " + item["name"])
+            phase = "Saving file metadata"
             await child.save()
             size = child.size
             item.update(name=child.name, path=child.name, size=size, total=size,
@@ -194,11 +207,12 @@ async def download_youtube_playlist(
                         status="completed", message="Completed", download_speed=0, upload_speed=0)
             yield snapshot("Completed " + child.name)
         except Exception as error:
-            item.update(status="error", message="Video import failed", download_speed=0, upload_speed=0)
+            detail = f"{phase}: {type(error).__name__}: {error_detail(error)}"
+            item.update(status="error", message=detail[:290], download_speed=0, upload_speed=0)
             write_log("WARNING", Discord, "YOUTUBE PLAYLIST", file.username,
-                      f"Video {video_id} failed: {sanitize_sensitive_urls(str(error))[:250]}")
+                      f"Video {video_id} failed at playlist index={item['file_index']}: {detail}")
             yield snapshot("Video import failed: " + item["name"])
 
-    failures = sum(item["status"] == "error" for item in items)
-    yield snapshot(f"Upload failed: {failures} of {len(items)} playlist videos failed"
-                   if failures else "YouTube playlist import complete")
+    failed = [item for item in items if item["status"] == "error"]
+    yield snapshot(f"Upload failed: {len(failed)} of {len(items)} playlist videos failed. "
+                   f"First error: {failed[0]['message']}" if failed else "YouTube playlist import complete")

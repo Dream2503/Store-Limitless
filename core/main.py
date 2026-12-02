@@ -27,6 +27,7 @@ from backend.server.frontend import frontend_app
 from core.config import HOST, TRANSFER_PATH
 from core.storage import Storage, Database
 from core.utils import sanitize_sensitive_urls, write_log
+from core.utils.process_env import host_process_env
 from core.runtime.binaries import start_cloudflare_tunnel, start_redis_server
 from core.discord_storage import Discord
 from core.runtime import get_local_ip, stop_process, ensure_frontend_dependencies, register_cloudflare_backend_tunnel
@@ -49,13 +50,14 @@ def _release_port(port: int) -> None:
                 "} }"
             ),
         ]
-        subprocess_run(command, stdout=DEVNULL, stderr=DEVNULL, check=False, timeout=10)
+        subprocess_run(command, stdout=DEVNULL, stderr=DEVNULL, check=False, timeout=10, env=host_process_env())
         return
 
     fuser = which("fuser")
     if fuser is not None:
         subprocess_run(
             [fuser, "-k", f"{port}/tcp"],
+            env=host_process_env(),
             stdout=DEVNULL,
             stderr=DEVNULL,
             check=False,
@@ -67,6 +69,7 @@ def _release_port(port: int) -> None:
     if lsof is not None:
         result = subprocess_run(
             [lsof, "-ti", f"tcp:{port}"],
+            env=host_process_env(),
             capture_output=True,
             text=True,
             check=False,
@@ -189,7 +192,13 @@ def _prepare_optional_browser() -> None:
 async def main() -> None:
     """Start all StoreLimitless services and cleanly stop them on exit."""
 
-    subprocess_run("cls" if sys.platform == "win32" else "clear", shell=True)
+    # Terminal clearing is cosmetic; do not launch a host ncurses binary
+    # from a frozen process or emit escape codes into redirected logs.
+    if sys.stdout.isatty():
+        if sys.platform == "win32":
+            subprocess_run("cls", shell=True, check=False, env=host_process_env())
+        elif environ.get("TERM", "") not in {"", "dumb"}:
+            print("\x1b[2J\x1b[H", end="", flush=True)
     write_log("INFO", Database, "LIFECYCLE", "server", f"Starting StoreLimitless services host={HOST}")
     frozen: bool = bool(getattr(sys, "frozen", False))
     frontend_dir: Path | None = None
@@ -316,7 +325,7 @@ async def main() -> None:
                 # Vite instance so it cannot serve stale code or bind an unexpected port.
                 _release_port(5173)
 
-                frontend_env: dict[str, str] = environ.copy()
+                frontend_env: dict[str, str] = host_process_env()
                 frontend_env["VITE_API_URL"] = api_url
                 frontend_env["STORELIMITLESS_API_URL"] = api_url
                 frontend_env["BROWSER"] = "none"

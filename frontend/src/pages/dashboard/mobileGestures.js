@@ -1,9 +1,18 @@
 /** Pure gesture decisions shared by mobile web and the Android WebView. */
-export function fullscreenSwipe(dx, dy, elapsed, fullscreen) {
-    if (elapsed < 0 || elapsed > 1000 || Math.abs(dy) < 52 || Math.abs(dy) < Math.abs(dx) * 1.5) return null;
-    if (!fullscreen && dy < 0) return true;
-    if (fullscreen && dy > 0) return false;
+export function fullscreenExitDistance(height) {
+    return Math.max(120, Math.min(220, Number.isFinite(height) ? height * .25 : 160));
+}
+
+export function fullscreenSwipe(dx, dy, elapsed, fullscreen, height = 640) {
+    if (elapsed < 0 || elapsed > 1000 || Math.abs(dy) < Math.abs(dx) * 1.5) return null;
+    if (!fullscreen && dy <= -52) return true;
+    if (fullscreen && dy >= fullscreenExitDistance(height)) return false;
     return null;
+}
+
+/** Do not shrink fullscreen during a short status-bar reveal gesture. */
+export function fullscreenPreviewDistance(height) {
+    return fullscreenExitDistance(height) * .6;
 }
 
 export function sidebarSwipe(dx, dy, elapsed, open, allowLeft = true, allowRight = true) {
@@ -28,8 +37,9 @@ export function interpolateVideoRect(from, to, progress) {
 
 export function videoSwipeProgress(dy, height, fullscreen) {
     if (!Number.isFinite(dy) || !Number.isFinite(height) || height <= 0) return 0;
-    const distance = fullscreen ? dy : -dy;
-    return Math.max(0, Math.min(.92, distance / Math.max(180, height * .45)));
+    const deadZone = fullscreen ? fullscreenPreviewDistance(height) : 0;
+    const distance = (fullscreen ? dy : -dy) - deadZone;
+    return Math.max(0, Math.min(.92, distance / Math.max(180, height * .45 - deadZone)));
 }
 
 /** Reconstruct the inline rectangle after a physical rotation. */

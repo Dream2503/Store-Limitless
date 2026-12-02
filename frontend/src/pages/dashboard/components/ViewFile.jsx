@@ -5,7 +5,7 @@ import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils
 import {API_URL, publicMediaUrl, publicShareUrl} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
-import {fullscreenExitDistance, fullscreenPreviewDistance, fullscreenSwipe, inlineVideoRect, interpolateVideoRect, videoSwipeProgress} from "../mobileGestures.js";
+import {fullscreenExitDistance, fullscreenPreviewDistance, fullscreenSwipe, fullscreenTopEdge, inlineVideoRect, interpolateVideoRect, videoSwipeProgress} from "../mobileGestures.js";
 import {subtitleLayout, positionDefaultCues} from "./subtitleLayout.js";
 import {DEFAULT_VIDEO_ASPECT, inlinePlayerHeight, validVideoAspect, videoLayout} from "./videoLayout.js";
 import {describeVideoError, checkMatroskaStream} from "./videoPlaybackErrors.js";
@@ -1462,8 +1462,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         if (event.target instanceof Element && (event.target.closest(".ytp-controls, .ytp-modal-backdrop, button, input, select, a") || !pictureRef.current?.contains(event.target))) return;
         const initial = readRect(stageRef.current);
         const full = isNativeMedia3 ? fullscreen : (document.fullscreenElement || document.webkitFullscreenElement) === wrapRef.current;
+        const viewportHeight = viewportRect().height;
         surfaceTouchRef.current = {id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp,
-            moved: false, initial, full, preview: false, held: false};
+            moved: false, initial, full, preview: false, held: false,
+            viewportHeight, topEdge: full && fullscreenTopEdge(event.clientY, viewportHeight)};
         // Capture only a touch that starts on the video surface, never controls.
         try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch { /* optional */ }
 
@@ -1520,12 +1522,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         if (!start.initial || start.held || motionRef.current.busy ||
             window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
         const viewport = viewportRect();
-        const previewDistance = start.full ? fullscreenPreviewDistance(viewport.height) : 12;
+        const previewDistance = start.full ? fullscreenPreviewDistance(start.viewportHeight, start.topEdge) : 12;
         if (!start.preview && (Math.abs(dy) < previewDistance || Math.abs(dy) < Math.abs(dx) * 1.5 ||
             (start.full ? dy <= 0 : dy >= 0))) return;
         start.preview = true;
         const destination = start.full ? inlineVideoRect(motionRef.current.inline, viewport, aspectRef.current) : viewport;
-        applyVideoRect(interpolateVideoRect(start.initial, destination, videoSwipeProgress(dy, viewport.height, start.full)));
+        applyVideoRect(interpolateVideoRect(start.initial, destination, videoSwipeProgress(dy, start.full ? start.viewportHeight : viewport.height, start.full, start.topEdge)));
     }, [applyVideoRect, restoreLongPressSpeed]);
 
     const cancelSurfacePointer = useCallback(() => {
@@ -1561,15 +1563,15 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         const dy = event.clientY - start.y;
         const isFullscreen = isNativeMedia3 ? fullscreen
             : (document.fullscreenElement || document.webkitFullscreenElement) === wrapRef.current;
-        const viewportHeight = viewportRect().height;
+        const viewportHeight = start.viewportHeight;
         // A slow drag may also exit, but must cross the same deliberate
         // distance as a fast swipe. Never commit a short system-bar peek.
         const slowCommit = (isFullscreen
-            ? dy >= fullscreenExitDistance(viewportHeight)
+            ? dy >= fullscreenExitDistance(viewportHeight, start.topEdge)
             : start.preview && dy < 0 && videoSwipeProgress(dy, viewportHeight, false) >= .5)
             && Math.abs(dy) > Math.abs(dx) * 1.5;
-        const swipe = !longPressed && !start.held
-            ? (slowCommit ? !isFullscreen : fullscreenSwipe(dx, dy, now - start.time, isFullscreen, viewportHeight)) : null;
+        const swipe = !longPressed && !start.held && start.full === isFullscreen
+            ? (slowCommit ? !isFullscreen : fullscreenSwipe(dx, dy, now - start.time, isFullscreen, viewportHeight, start.topEdge)) : null;
         if (typeof swipe === "boolean" && !longPressed) {
             lastTouchTapRef.current = {side: "", time: 0};
             window.clearTimeout(clickTimerRef.current);

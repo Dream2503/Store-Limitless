@@ -19,7 +19,7 @@ import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
 import {syncClipboardCache} from "./dashboard/clipboardCache.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
 import {drawerBackdropTap, drawerProgress, sidebarSwipe} from "./dashboard/mobileGestures.js";
-import {decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, logoutAuthSession, makeSelectionViewKey} from "./dashboard/utils.js";
+import {compareFileIds, decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, logoutAuthSession, makeSelectionViewKey, zipSelectionName} from "./dashboard/utils.js";
 
 /** @typedef {"files" | "trash"} DashboardTab */
 /** @typedef {{icon: string, color: string}} FileIconStyle */
@@ -1078,10 +1078,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                 return;
             }
 
-            // Name the archive after the current parent folder containing the selected items.
-            // At the Home root, use "home" because there is no deeper parent directory.
-            const parentFolderName = (currentFolder || "/home").split(/[\\/]/).filter(Boolean).at(-1) || "home";
-            setZipDownloadName(parentFolderName);
+            setZipDownloadName(zipSelectionName(actionItems, currentFolder));
             setZipDownloadNameError("");
             setZipDownloadPrompt({
                 fileIds: filesToDownload.map((candidate) => candidate.id),
@@ -1209,7 +1206,8 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
 
         return [...matchingFiles].sort((left, right) => {
             let comparison;
-            if (sortKey === "size") comparison = getSize(left) - getSize(right);
+            if (sortKey === "id") comparison = compareFileIds(left, right);
+            else if (sortKey === "size") comparison = getSize(left) - getSize(right);
             else if (sortKey === "modified") comparison = getDate(left) - getDate(right);
             else if (sortKey === "total_parts") comparison = getParts(left) - getParts(right);
             else comparison = compareCaseInsensitive(left.name, right.name);

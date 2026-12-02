@@ -20,6 +20,7 @@ from zipfile import ZipFile
 from core.config import IS_ANDROID, LOG_PATH, TRANSFER_PATH
 from core.storage import Binaries
 from core.utils import write_log
+from core.utils.process_env import host_process_env
 
 
 def get_ffmpeg_path() -> Path:
@@ -99,8 +100,8 @@ def get_ffmpeg_path() -> Path:
         apt_prefix: list[str] = [] if is_root else ["sudo", "-n"]
 
         try:
-            run(apt_prefix + ["apt-get", "update"], check=True, timeout=180)
-            run(apt_prefix + ["apt-get", "install", "-y", "ffmpeg"], check=True, timeout=180)
+            run(apt_prefix + ["apt-get", "update"], check=True, timeout=180, env=host_process_env())
+            run(apt_prefix + ["apt-get", "install", "-y", "ffmpeg"], check=True, timeout=180, env=host_process_env())
 
         except (CalledProcessError, FileNotFoundError, TimeoutExpired) as error:
             raise RuntimeError(
@@ -207,8 +208,8 @@ def start_redis_server() -> Popen[bytes] | None:
             apt_prefix: list[str] = [] if is_root else ["sudo"]
 
             try:
-                run(apt_prefix + ["apt-get", "update"], check=True)
-                run(apt_prefix + ["apt-get", "install", "-y", "redis-server"], check=True)
+                run(apt_prefix + ["apt-get", "update"], check=True, env=host_process_env())
+                run(apt_prefix + ["apt-get", "install", "-y", "redis-server"], check=True, env=host_process_env())
 
             except (CalledProcessError, FileNotFoundError) as error:
                 raise RuntimeError(
@@ -237,6 +238,7 @@ def start_redis_server() -> Popen[bytes] | None:
     with LOG_PATH.open("ab") as redis_log:
         redis_process: Popen[bytes] = Popen(
             [str(redis_path), "--bind", "127.0.0.1", "--port", "6379", "--dir", str(redis_data_dir)],
+            env=host_process_env(),
             stdout=redis_log,
             stderr=STDOUT,
         )
@@ -354,6 +356,7 @@ def start_cloudflare_tunnel(service_url: str, label: str, *, stop_event: Event |
     recent_output: deque[str] = deque(maxlen=40)
     process: Popen[str] = Popen(
         [cloudflared, "tunnel", "--no-autoupdate", "--protocol", protocol, "--url", service_url],
+        env=host_process_env(),
         stdout=PIPE,
         stderr=STDOUT,
         text=True,

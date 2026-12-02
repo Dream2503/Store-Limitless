@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {API_URL} from "../../../api.js";
 import {endAuthSession} from "../utils.js";
+import {sourceLanguage, tokenizeSource} from "../sourceSyntax.js";
 
 /** @param {{message: string}} props */
 function PreviewMessage({message}) {
@@ -99,21 +100,41 @@ function sourceVisibleLines(total, scrollTop, viewportHeight) {
     return {first: Math.min(first, total), last};
 }
 
-function SourceEditor({value, onChange, readOnly = false}) {
+// Prism tokens are rendered as React text/spans, not injected HTML. Uploaded
+// markup remains inert even when it contains scripts or event attributes.
+function renderSourceTokens(tokens) {
+    return tokens.map((token, index) => {
+        if (typeof token === "string") return token;
+        const aliases = Array.isArray(token.alias) ? token.alias : token.alias ? [token.alias] : [];
+        return <span key={index} className={["token", token.type, ...aliases].join(" ")}>
+            {Array.isArray(token.content) ? renderSourceTokens(token.content) : token.content}
+        </span>;
+    });
+}
+
+function SourceEditor({value, onChange, readOnly = false, fileName}) {
     const inputRef = useRef(null);
     // Textarea selection offsets use LF-normalized text, including Windows
     // files. Normalization here is display-only; saving still uses the draft.
     const text = useMemo(() => value.replace(/\r\n?/g, "\n"), [value]);
     const starts = useMemo(() => sourceLineStarts(text), [text]);
-    const [viewport, setViewport] = useState({top: 0, height: 0});
+    const [viewport, setViewport] = useState({top: 0, left: 0, height: 0, width: 0});
     const [caret, setCaret] = useState(0);
+    const [composing, setComposing] = useState(false);
+    const language = useMemo(() => sourceLanguage(fileName), [fileName]);
+    const tokens = useMemo(() => composing ? null : tokenizeSource(text, language), [text, language, composing]);
+    const highlighted = tokens !== null;
+    const syntaxContent = useMemo(() => tokens ? renderSourceTokens(tokens) : null, [tokens]);
 
     const syncViewport = useCallback(() => {
         const input = inputRef.current;
         if (!input) return;
         const top = Math.max(0, input.scrollTop);
+        const left = Math.max(0, input.scrollLeft);
         const height = input.clientHeight;
-        setViewport(previous => previous.top === top && previous.height === height ? previous : {top, height});
+        const width = input.clientWidth;
+        setViewport(previous => previous.top === top && previous.left === left &&
+            previous.height === height && previous.width === width ? previous : {top, left, height, width});
     }, []);
 
     const syncCaret = useCallback(() => {
@@ -165,6 +186,14 @@ function SourceEditor({value, onChange, readOnly = false}) {
                     })}
                 </div>
             </div>
+            <div className="relative flex min-h-0 min-w-0 flex-1">
+                {highlighted && <div aria-hidden="true" className="source-syntax-layer pointer-events-none absolute left-0 top-0 select-none overflow-hidden"
+                    style={{width: viewport.width, height: viewport.height}}>
+                    <pre style={{...SOURCE_TYPOGRAPHY, position: "absolute", top: -viewport.top, left: -viewport.left,
+                        margin: 0, padding: SOURCE_PADDING, whiteSpace: "pre", overflowWrap: "normal", tabSize: 4}}>
+                        {syntaxContent}
+                    </pre>
+                </div>}
             <textarea
                 ref={inputRef}
                 aria-label={readOnly ? "File contents" : "Edit file content"}
@@ -184,18 +213,23 @@ function SourceEditor({value, onChange, readOnly = false}) {
                 onKeyUp={syncCaret}
                 onClick={syncCaret}
                 onFocus={syncCaret}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={() => { setComposing(false); syncCaret(); }}
+                onBlur={() => setComposing(false)}
                 wrap="off"
                 spellCheck={false}
                 autoCapitalize="off"
                 autoComplete="off"
                 autoCorrect="off"
-                className="min-h-0 min-w-0 flex-1 resize-none overflow-auto border-0 bg-[#111111] text-[#d4d4d4] outline-none focus:ring-1 focus:ring-inset focus:ring-[#3ecf8e]/40"
+                className={"relative min-h-0 min-w-0 flex-1 resize-none overflow-auto border-0 bg-[#111111] text-[#d4d4d4] outline-none focus:ring-1 focus:ring-inset focus:ring-[#3ecf8e]/40" + (highlighted ? " source-syntax-input" : "")}
                 style={{...SOURCE_TYPOGRAPHY, padding: SOURCE_PADDING, margin: 0, whiteSpace: "pre", overflowWrap: "normal", tabSize: 4}}
             />
+            </div>
         </div>
         <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-[#2e2e2e] bg-[#171717] px-3 py-1.5 text-xs tabular-nums text-[#898989]">
             <span>{starts.length.toLocaleString()} {starts.length === 1 ? "line" : "lines"}</span>
-            <span>Ln {position.line.toLocaleString()}, Col {position.column.toLocaleString()}</span>
+            <span className="min-w-0 truncate">{language ? language.label + (!highlighted && !composing ? " · Plain text" : "") : "Plain text"}</span>
+            <span className="shrink-0">Ln {position.line.toLocaleString()}, Col {position.column.toLocaleString()}</span>
         </footer>
     </>;
 }
@@ -204,7 +238,7 @@ function SourceEditor({value, onChange, readOnly = false}) {
  * Render a plain text file or a small safe Markdown subset.
  * @param {{fileId: string, kind: "text" | "markdown", navigate: Function}} props
  */
-export default function FileContentPreview({fileId, kind, navigate, publicToken, onRegisterActions}) {
+export default function FileContentPreview({fileId, fileName, kind, navigate, publicToken, onRegisterActions}) {
     const [content, setContent] = useState("");
     const [draft, setDraft] = useState("");
     const [loading, setLoading] = useState(true);
@@ -340,7 +374,7 @@ export default function FileContentPreview({fileId, kind, navigate, publicToken,
             {saveMessage && !editing && <span role="status" className="text-xs text-[#7ed6a8]">{saveMessage}</span>}
         </header>
 
-        {editing ? <SourceEditor key="edit" value={draft} onChange={setDraft}/> : kind === "text" ? <SourceEditor key="preview" value={content} readOnly/> : <div className="min-h-0 w-full flex-1 overflow-hidden">
+        {editing ? <SourceEditor key="edit" fileName={fileName} value={draft} onChange={setDraft}/> : kind === "text" ? <SourceEditor key="preview" fileName={fileName} value={content} readOnly/> : <div className="min-h-0 w-full flex-1 overflow-hidden">
             <MarkdownPreview content={content}/>
         </div>}
     </div>;

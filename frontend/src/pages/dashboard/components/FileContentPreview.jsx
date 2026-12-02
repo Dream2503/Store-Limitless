@@ -85,7 +85,7 @@ function sourceVisibleLines(total, scrollTop, viewportHeight) {
     return {first: Math.min(first, total), last};
 }
 
-function SourceEditor({value, onChange}) {
+function SourceEditor({value, onChange, readOnly = false}) {
     const inputRef = useRef(null);
     // Textarea selection offsets use LF-normalized text, including Windows
     // files. Normalization here is display-only; saving still uses the draft.
@@ -153,9 +153,14 @@ function SourceEditor({value, onChange}) {
             </div>
             <textarea
                 ref={inputRef}
-                aria-label="Edit file content"
+                aria-label={readOnly ? "File contents" : "Edit file content"}
+                readOnly={readOnly}
                 value={text}
-                onChange={event => {
+                onKeyDown={event => {
+                    // Keep select-all inside the source text, never the dashboard.
+                    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") event.stopPropagation();
+                }}
+                onChange={readOnly ? undefined : event => {
                     onChange(event.target.value);
                     syncCaret();
                     syncViewport();
@@ -321,17 +326,7 @@ export default function FileContentPreview({fileId, kind, navigate, publicToken,
             {saveMessage && !editing && <span role="status" className="text-xs text-[#7ed6a8]">{saveMessage}</span>}
         </header>
 
-        {editing ? <SourceEditor value={draft} onChange={setDraft}/> : kind === "text" ? <div className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-auto overscroll-contain bg-[#111111] p-4 sm:p-6"
-                                  style={{WebkitOverflowScrolling: "touch", scrollbarGutter: "stable"}}>
-            <div className="mx-auto min-h-full w-max min-w-full max-w-6xl rounded-xl border border-[#2e2e2e] bg-[#171717]">
-                <pre
-                    tabIndex={0}
-                    aria-label="File contents"
-                    onKeyDown={selectAllPreviewContent}
-                    className="overflow-visible whitespace-pre p-4 text-sm leading-6 text-[#d4d4d4] outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#3ecf8e]/40"
-                ><code>{content}</code></pre>
-            </div>
-        </div> : <div className="min-h-0 w-full flex-1 overflow-hidden">
+        {editing ? <SourceEditor key="edit" value={draft} onChange={setDraft}/> : kind === "text" ? <SourceEditor key="preview" value={content} readOnly/> : <div className="min-h-0 w-full flex-1 overflow-hidden">
             <MarkdownPreview content={content}/>
         </div>}
     </div>;

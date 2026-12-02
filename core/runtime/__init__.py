@@ -11,6 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request as URLRequest, build_ope
 
 from core.registration_auth import derive_registration_key
 from core.utils import write_log
+from core.utils.process_env import host_process_env
 from core.utils.env import SECRET_KEY
 
 def get_local_ip() -> str:
@@ -62,7 +63,7 @@ def ensure_frontend_dependencies(frontend_dir: Path) -> None:
     command: list[str] = [npm, "ci"] if package_lock.is_file() else [npm, "install"]
     print("Frontend dependencies are missing. Installing them before startup...")
     print(f"Running: {' '.join(command)}")
-    subprocess_run(command, cwd=frontend_dir, check=True)
+    subprocess_run(command, cwd=frontend_dir, check=True, env=host_process_env())
 
     if not vite_package.is_file():
         raise RuntimeError("Frontend dependency installation finished, but Vite was not found in node_modules.")

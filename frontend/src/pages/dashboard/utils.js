@@ -179,3 +179,31 @@ export function decodePathSegment(segment) {
         return segment;
     }
 }
+
+/** Choose the selected folder itself, or the nearest common containing folder. */
+export function zipSelectionName(items, currentPath = "", rootName = "home") {
+    if (items.length === 1 && items[0].type === "folder") {
+        return items[0].name || rootName;
+    }
+    const split = value => String(value || "").split("/").filter(Boolean);
+    const parents = items.map(item => item.type === "folder"
+        ? split(item.path).slice(0, -1)
+        : split(item.directory ?? item.folder_path));
+    const common = parents[0]?.slice() ?? split(currentPath);
+    for (const parent of parents.slice(1)) {
+        let length = 0;
+        while (length < common.length && length < parent.length && common[length] === parent[length]) length++;
+        common.length = length;
+    }
+    return common.at(-1) || rootName;
+}
+
+/** Compare numeric database IDs, including string-form BIGINTs, without lexicographic sorting. */
+export function compareFileIds(left, right) {
+    const parse = value => /^\d+$/.test(String(value ?? "")) ? BigInt(String(value)) : null;
+    const a = parse(left?.id), b = parse(right?.id);
+    if (a === b) return 0;
+    if (a === null) return -1;
+    if (b === null) return 1;
+    return a < b ? -1 : 1;
+}

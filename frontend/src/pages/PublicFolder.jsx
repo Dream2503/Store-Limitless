@@ -542,6 +542,11 @@ export default function PublicFolder() {
             const isSearchInput = target instanceof HTMLElement && Boolean(target.closest("[data-public-file-search]"));
             const isEditable = target instanceof HTMLElement
                 && (target.isContentEditable || Boolean(target.closest("input, textarea, select, [contenteditable='true']")));
+            if (event.key === "Escape" && isSearchInput) {
+                event.preventDefault();
+                target.blur();
+                return;
+            }
 
             if (isSearchInput && normalizedQuery && !event.ctrlKey && !event.metaKey) {
                 if (event.key === "ArrowDown" || event.key === "ArrowUp") {

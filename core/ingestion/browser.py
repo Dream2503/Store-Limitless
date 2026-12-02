@@ -11,6 +11,8 @@ from shutil import which
 from threading import Event, Lock
 from time import monotonic
 
+from core.utils.process_env import host_process_env
+
 _INSTALL_LOCK = Lock()
 _STOP_SETUP = Event()
 _READY_EXECUTABLE: Path | None = None
@@ -66,7 +68,7 @@ def _run_setup_command(command: list[str], *, timeout: float, env=None) -> subpr
     """Capture installer output while periodically checking for server shutdown."""
     _check_setup_running()
     options = {"start_new_session": True} if os.name != "nt" else {}
-    process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+    process = subprocess.Popen(command, env=host_process_env(env), stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                text=True, encoding="utf-8", errors="replace", **options)
     deadline = monotonic() + timeout
@@ -256,7 +258,8 @@ def _launch_check(executable: Path) -> None:
 
     _check_setup_running()
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True, args=browser_args, timeout=15000)
+        browser = playwright.chromium.launch(headless=True, args=browser_args, timeout=15000,
+                                             env=host_process_env())
         try:
             actual_executable = Path(playwright.chromium.executable_path)
             if not actual_executable.is_file():

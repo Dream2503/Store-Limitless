@@ -5,7 +5,7 @@ import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils
 import {API_URL, publicMediaUrl, publicShareUrl} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
-import {fullscreenSwipe, inlineVideoRect, interpolateVideoRect, videoSwipeProgress} from "../mobileGestures.js";
+import {fullscreenExitDistance, fullscreenPreviewDistance, fullscreenSwipe, inlineVideoRect, interpolateVideoRect, videoSwipeProgress} from "../mobileGestures.js";
 import {subtitleLayout, positionDefaultCues} from "./subtitleLayout.js";
 import {DEFAULT_VIDEO_ASPECT, inlinePlayerHeight, validVideoAspect, videoLayout} from "./videoLayout.js";
 import {describeVideoError, checkMatroskaStream} from "./videoPlaybackErrors.js";
@@ -1519,10 +1519,11 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         }
         if (!start.initial || start.held || motionRef.current.busy ||
             window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-        if (!start.preview && (Math.abs(dy) < 12 || Math.abs(dy) < Math.abs(dx) * 1.5 ||
+        const viewport = viewportRect();
+        const previewDistance = start.full ? fullscreenPreviewDistance(viewport.height) : 12;
+        if (!start.preview && (Math.abs(dy) < previewDistance || Math.abs(dy) < Math.abs(dx) * 1.5 ||
             (start.full ? dy <= 0 : dy >= 0))) return;
         start.preview = true;
-        const viewport = viewportRect();
         const destination = start.full ? inlineVideoRect(motionRef.current.inline, viewport, aspectRef.current) : viewport;
         applyVideoRect(interpolateVideoRect(start.initial, destination, videoSwipeProgress(dy, viewport.height, start.full)));
     }, [applyVideoRect, restoreLongPressSpeed]);
@@ -1560,10 +1561,15 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         const dy = event.clientY - start.y;
         const isFullscreen = isNativeMedia3 ? fullscreen
             : (document.fullscreenElement || document.webkitFullscreenElement) === wrapRef.current;
-        const slowCommit = start.preview && videoSwipeProgress(dy, viewportRect().height, isFullscreen) >= .5
+        const viewportHeight = viewportRect().height;
+        // A slow drag may also exit, but must cross the same deliberate
+        // distance as a fast swipe. Never commit a short system-bar peek.
+        const slowCommit = (isFullscreen
+            ? dy >= fullscreenExitDistance(viewportHeight)
+            : start.preview && dy < 0 && videoSwipeProgress(dy, viewportHeight, false) >= .5)
             && Math.abs(dy) > Math.abs(dx) * 1.5;
         const swipe = !longPressed && !start.held
-            ? (slowCommit ? !isFullscreen : fullscreenSwipe(dx, dy, now - start.time, isFullscreen)) : null;
+            ? (slowCommit ? !isFullscreen : fullscreenSwipe(dx, dy, now - start.time, isFullscreen, viewportHeight)) : null;
         if (typeof swipe === "boolean" && !longPressed) {
             lastTouchTapRef.current = {side: "", time: 0};
             window.clearTimeout(clickTimerRef.current);

@@ -4,14 +4,20 @@ from __future__ import annotations
 
 from asyncio import AbstractEventLoop, TimeoutError as AsyncTimeoutError, get_running_loop, run_coroutine_threadsafe, sleep, wrap_future
 from collections.abc import AsyncGenerator, Callable
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from io import BytesIO
+from logging import Filter, LogRecord, getLogger
+from math import isfinite
 import re
 from secrets import token_hex
 from traceback import format_exc
 from typing import ClassVar
+from urllib.parse import urlsplit
+from weakref import WeakKeyDictionary
 
 import discord
-from aiohttp import ClientConnectionError, ClientPayloadError, ClientSession, ClientTimeout, TCPConnector
+from aiohttp import ClientConnectionError, ClientPayloadError, ClientSession, ClientTimeout, TCPConnector, TraceConfig
 from discord import Intents, Message, TextChannel
 from discord.ext.commands import Bot
 
@@ -19,6 +25,136 @@ from core.storage import ConfigMeta, Storage
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.env import DISCORD_FILE_DUMP_ID, DISCORD_TOKEN
 from core.transfers.progress import Progress
+
+
+# Logging-only state shared by the chunks of one logical upload. Weak keys
+# keep diagnostics out of persisted progress records and expire with the upload.
+@dataclass
+class _UploadRateLimitStats:
+    upload_id: str = field(default_factory=lambda: token_hex(6))
+    count: int = 0
+    total_wait: float = 0.0
+
+
+_upload_log_context: ContextVar[Progress | None] = ContextVar("discord_upload_log_context", default=None)
+_upload_rate_limits: WeakKeyDictionary[Progress, _UploadRateLimitStats] = WeakKeyDictionary()
+_RATE_LIMIT_HEADERS = (
+    "X-RateLimit-Scope",
+    "X-RateLimit-Limit",
+    "X-RateLimit-Remaining",
+    "X-RateLimit-Reset-After",
+    "X-RateLimit-Bucket",
+    "Retry-After",
+    "X-RateLimit-Global",
+)
+
+
+def _safe_endpoint(path: str) -> str:
+    """Log the route only, never a signed URL, webhook token or attachment name."""
+
+    path = re.sub(r"(/(?:webhooks|interactions)/[^/]+/)[^/]+", r"\1<redacted>", path)
+    path = re.sub(r"(/invites/)[^/]+", r"\1<redacted>", path)
+    path = re.sub(r"(/(?:ephemeral-)?attachments/[^/]+/[^/]+/).*", r"\1<redacted>", path)
+    if DISCORD_TOKEN:
+        path = path.replace(DISCORD_TOKEN, "<redacted>")
+    return path or "/"
+
+
+def _safe_rate_limit_header(name: str, value: str | None) -> str:
+    """Allow only the expected header value shapes; missing values stay explicit."""
+
+    if value is None or not value.strip():
+        return "n/a"
+    value = value.strip()
+    if DISCORD_TOKEN and DISCORD_TOKEN in value:
+        return "<redacted>"
+    if name == "X-RateLimit-Scope":
+        return value if value in {"user", "shared", "global"} else "<invalid>"
+    if name == "X-RateLimit-Global":
+        return value if value.lower() in {"true", "false", "0", "1"} else "<invalid>"
+    if name == "X-RateLimit-Bucket":
+        return value if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) else "<invalid>"
+    return value if re.fullmatch(r"\d+(?:\.\d+)?", value) else "<invalid>"
+
+
+def _current_upload_stats() -> _UploadRateLimitStats | None:
+    progress = _upload_log_context.get()
+    if progress is None:
+        return None
+    stats = _upload_rate_limits.get(progress)
+    if stats is None:
+        stats = _UploadRateLimitStats()
+        _upload_rate_limits[progress] = stats
+    return stats
+
+
+async def _trace_rate_limit(session, trace_context, params) -> None:
+    """Observe every HTTP 429, including responses retried inside discord.py."""
+
+    if params.response.status != 429:
+        return
+    try:
+        stats = _current_upload_stats()
+        if stats is not None:
+            stats.count += 1
+        headers = params.response.headers
+        details = " ".join(
+            f"{name}={_safe_rate_limit_header(name, headers.get(name))}"
+            for name in _RATE_LIMIT_HEADERS
+        )
+        totals = (
+            f"upload_id={stats.upload_id} rate_limit_count={stats.count} "
+            f"total_wait_s_before_retry={stats.total_wait:.3f}"
+            if stats is not None
+            else "upload_id=n/a rate_limit_count=n/a total_wait_s_before_retry=n/a"
+        )
+        write_log(
+            "WARNING", Discord, "RATE LIMIT", "",
+            f"HTTP 429 {params.method} {_safe_endpoint(params.url.raw_path)} | {details} | {totals}",
+        )
+    except Exception:
+        # Diagnostics must never interfere with a response or its retry handling.
+        pass
+
+
+def _rate_limit_trace() -> TraceConfig:
+    trace = TraceConfig()
+    trace.on_request_end.append(_trace_rate_limit)
+    return trace
+
+
+class _RateLimitRetryLog(Filter):
+    """Enrich the existing retry warning with the delay actually chosen by discord.py."""
+
+    def filter(self, record: LogRecord) -> bool:
+        try:
+            # The library logs this immediately before its existing rate-limit sleep.
+            # Use that delay rather than guessing from headers (which may be missing).
+            if (
+                record.msg == "We are being rate limited. %s %s responded with 429. Retrying in %.2f seconds."
+                and isinstance(record.args, tuple)
+                and len(record.args) == 3
+            ):
+                method, url, delay = record.args
+                delay = float(delay)
+                endpoint = _safe_endpoint(urlsplit(str(url)).path)
+                stats = _current_upload_stats()
+                suffix = ""
+                if stats is not None and isfinite(delay) and delay >= 0:
+                    stats.total_wait += delay
+                    suffix = (
+                        f" | upload_id={stats.upload_id} rate_limit_count={stats.count}"
+                        f" total_wait_s={stats.total_wait:.3f}"
+                    )
+                record.msg = (
+                    f"We are being rate limited. {method} {endpoint} responded with 429. "
+                    f"Retrying in {delay:.2f} seconds.{suffix}"
+                )
+                record.args = ()
+        except Exception:
+            # Never let diagnostic accounting change discord.py's retry behavior.
+            pass
+        return True
 
 
 class Discord(Storage, metaclass=ConfigMeta):
@@ -42,7 +178,7 @@ class Discord(Storage, metaclass=ConfigMeta):
     INTENTS: Intents = Intents.default()
     INTENTS.messages = True
     INTENTS.message_content = True
-    app: Bot = Bot(command_prefix="!", intents=INTENTS, help_command=None, heartbeat_timeout=36_000)
+    app: Bot = Bot(command_prefix="!", intents=INTENTS, help_command=None, heartbeat_timeout=36_000, http_trace=_rate_limit_trace())
     ready: bool = False
 
     @classmethod
@@ -68,6 +204,7 @@ class Discord(Storage, metaclass=ConfigMeta):
             connector=connector,
             timeout=ClientTimeout(total=None, sock_connect=30, sock_read=120),
             trust_env=False,
+            trace_configs=[_rate_limit_trace()],
         )
         cls._cdn_session_loop = loop
         write_log(
@@ -127,10 +264,15 @@ class Discord(Storage, metaclass=ConfigMeta):
 
         for attempt in range(1, max_attempts + 1):
             try:
-                send_future = run_coroutine_threadsafe(
-                    Discord.FILE_DUMP.send(file=discord.File(BytesIO(chunk), filename=attachment_name)),
-                    Discord.LOOP,
-                )
+                # The scheduled bot task inherits this context across event loops.
+                log_token = _upload_log_context.set(progress)
+                try:
+                    send_future = run_coroutine_threadsafe(
+                        Discord.FILE_DUMP.send(file=discord.File(BytesIO(chunk), filename=attachment_name)),
+                        Discord.LOOP,
+                    )
+                finally:
+                    _upload_log_context.reset(log_token)
                 message: Message = await wrap_future(send_future)
                 if not message.attachments:
                     raise RuntimeError(f"Discord upload returned message {message.id} without an attachment")
@@ -480,3 +622,7 @@ class Discord(Storage, metaclass=ConfigMeta):
         except Exception as error:
             write_log("ERROR", Discord, "SHUTDOWN", "", f"Shutdown failure: {error}\n{format_exc()}")
             raise
+
+
+# Keep the existing discord.http warning and log level; only enrich its message.
+getLogger("discord.http").addFilter(_RateLimitRetryLog())

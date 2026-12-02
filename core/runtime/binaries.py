@@ -12,7 +12,7 @@ from queue import Empty, Full, Queue
 from re import Match, search
 from socket import create_connection
 from subprocess import PIPE, STDOUT, CalledProcessError, Popen, TimeoutExpired, run
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep
 from urllib import request
 from zipfile import ZipFile
@@ -264,8 +264,11 @@ def start_redis_server() -> Popen[bytes] | None:
     raise TimeoutError("Redis did not respond to PING on 127.0.0.1:6379 within 10 seconds.")
 
 
-def start_cloudflare_tunnel(service_url: str, label: str) -> tuple[Popen[str], str]:
+def start_cloudflare_tunnel(service_url: str, label: str, *, stop_event: Event | None = None) -> tuple[Popen[str], str]:
     """Start a Cloudflare Quick Tunnel and return its process and assigned public URL."""
+
+    if stop_event is not None and stop_event.is_set():
+        raise InterruptedError("Tunnel startup cancelled")
 
     cloudflared: str | None = shutil.which("cloudflared")
 
@@ -344,6 +347,9 @@ def start_cloudflare_tunnel(service_url: str, label: str) -> tuple[Popen[str], s
         "server",
         f"Using Cloudflare edge protocol: {protocol}",
     )
+    if stop_event is not None and stop_event.is_set():
+        raise InterruptedError("Tunnel startup cancelled")
+
     output: Queue[str] = Queue(maxsize=1)
     recent_output: deque[str] = deque(maxlen=40)
     process: Popen[str] = Popen(
@@ -393,8 +399,16 @@ def start_cloudflare_tunnel(service_url: str, label: str) -> tuple[Popen[str], s
     deadline = monotonic() + 60
 
     while True:
+        if stop_event is not None and stop_event.is_set():
+            from core.runtime import stop_process
+            stop_process(process, timeout=2)
+            raise InterruptedError("Tunnel startup cancelled")
         try:
             public_url: str = output.get(timeout=min(0.5, max(0.01, deadline - monotonic())))
+            if stop_event is not None and stop_event.is_set():
+                from core.runtime import stop_process
+                stop_process(process, timeout=2)
+                raise InterruptedError("Tunnel startup cancelled")
             return process, public_url
 
         except Empty:
@@ -409,6 +423,8 @@ def start_cloudflare_tunnel(service_url: str, label: str) -> tuple[Popen[str], s
                     if log_tail
                     else "\ncloudflared exited without writing diagnostic output."
                 )
+                if "status 429" in log_tail.lower() or "too many requests" in log_tail.lower():
+                    raise RuntimeError(f"Cloudflare Quick Tunnel provisioning rate-limited (HTTP 429).{detail}")
                 raise RuntimeError(
                     f"Cloudflare Tunnel for {label} exited before publishing a URL "
                     f"(exit code {process.returncode}).{detail}\n"

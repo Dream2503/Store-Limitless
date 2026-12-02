@@ -1,18 +1,27 @@
 /** Pure gesture decisions shared by mobile web and the Android WebView. */
-export function fullscreenExitDistance(height) {
-    return Math.max(120, Math.min(220, Number.isFinite(height) ? height * .25 : 160));
+export function fullscreenExitDistance(height, topEdge = false) {
+    const h = Number.isFinite(height) && height > 0 ? height : 640;
+    const normal = Math.max(150, Math.min(300, h * .38));
+    // A status-bar reveal begins at the screen edge. Require a longer,
+    // deliberate drag there, in either portrait or landscape.
+    return topEdge ? Math.max(normal, Math.min(440, h * .65)) : normal;
 }
 
-export function fullscreenSwipe(dx, dy, elapsed, fullscreen, height = 640) {
+export function fullscreenTopEdge(y, height) {
+    return Number.isFinite(y) && y >= 0 && y <= Math.min(64, height * .15);
+}
+
+export function fullscreenSwipe(dx, dy, elapsed, fullscreen, height = 640, topEdge = false) {
     if (elapsed < 0 || elapsed > 1000 || Math.abs(dy) < Math.abs(dx) * 1.5) return null;
     if (!fullscreen && dy <= -52) return true;
-    if (fullscreen && dy >= fullscreenExitDistance(height)) return false;
+    if (fullscreen && dy >= fullscreenExitDistance(height, topEdge)) return false;
     return null;
 }
 
 /** Do not shrink fullscreen during a short status-bar reveal gesture. */
-export function fullscreenPreviewDistance(height) {
-    return fullscreenExitDistance(height) * .6;
+export function fullscreenPreviewDistance(height, topEdge = false) {
+    // Keep the video stationary until the exit threshold is reached.
+    return fullscreenExitDistance(height, topEdge);
 }
 
 export function sidebarSwipe(dx, dy, elapsed, open, allowLeft = true, allowRight = true) {
@@ -35,9 +44,9 @@ export function interpolateVideoRect(from, to, progress) {
         [key, from[key] + (to[key] - from[key]) * t]));
 }
 
-export function videoSwipeProgress(dy, height, fullscreen) {
+export function videoSwipeProgress(dy, height, fullscreen, topEdge = false) {
     if (!Number.isFinite(dy) || !Number.isFinite(height) || height <= 0) return 0;
-    const deadZone = fullscreen ? fullscreenPreviewDistance(height) : 0;
+    const deadZone = fullscreen ? fullscreenPreviewDistance(height, topEdge) : 0;
     const distance = (fullscreen ? dy : -dy) - deadZone;
     return Math.max(0, Math.min(.92, distance / Math.max(180, height * .45 - deadZone)));
 }

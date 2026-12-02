@@ -2080,3 +2080,7 @@ For licensing terms, see the repository's `LICENSE` file.
 - A short top-edge swipe reveals Android's transient system bars without resizing the fullscreen video. A deliberate longer downward drag exits fullscreen; an upward swipe still enters fullscreen.
 - The desktop ID column and mobile Sort files picker support numeric ID sorting in both directions. Default sorting remains name ascending.
 - Press Escape while the dashboard or public-folder search input is focused to release focus without clearing the query or selection; normal navigation shortcuts then resume.
+
+### Linux frozen executable library compatibility
+
+The launcher clears interactive ANSI terminals without invoking the host `clear` command. External startup tools, Redis, cloudflared, package installation and Chromium subprocesses use a child-only environment that restores `LD_LIBRARY_PATH_ORIG` (or removes the injected `LD_LIBRARY_PATH`) on frozen Linux builds. The parent keeps its PyInstaller library path. If the executable itself or a bundled dependency still needs a newer GLIBC than the target provides, rebuild on an older compatible Linux distribution; do not replace the host's libc manually.

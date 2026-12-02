@@ -281,6 +281,8 @@ export default function DashboardWorkspace(props) {
                                         if (sortPointerRef.current) select.blur();
                                     }}
                                     className="min-h-10 min-w-0 max-w-full cursor-pointer rounded bg-[#202020] py-2 pr-1 text-xs text-[#fafafa] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#3ecf8e]">
+                                    <option value="id:asc">ID (lowest first)</option>
+                                    <option value="id:desc">ID (highest first)</option>
                                     <option value="name:asc">Name (A–Z)</option>
                                     <option value="name:desc">Name (Z–A)</option>
                                     <option value="size:asc">Size (smallest first)</option>
@@ -320,8 +322,8 @@ export default function DashboardWorkspace(props) {
                         >
                             <div className="min-w-0 sm:min-w-[1040px]">
                                 <div className="hidden sm:grid sm:grid-cols-[64px_minmax(360px,3fr)_110px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
-                                    <div className="text-xs font-medium text-[#898989]">ID</div>
                                     {[
+                                        ["id", "ID"],
                                         ["name", "Name"],
                                         ["size", "Size"],
                                     ].map(([key, label]) => {

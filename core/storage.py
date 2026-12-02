@@ -20,7 +20,7 @@ class Storage:
 
     NAME: str
     TOKEN: str
-    FILE_DUMP_ID: int
+    FILE_DUMP_IDS: tuple[int, ...]
     MAX_SIZE: int = 10 * 1024 * 1024
     MAX_PARALLEL_DOWNLOADS: int = 1
     MAX_PARALLEL_UPLOADS: int

@@ -45,10 +45,10 @@ STRING_KEYS = (
     "GOOGLE_API_KEY",
     "DISCORD_TOKEN",
 )
-INTEGER_KEYS = (
-    "DISCORD_FILE_DUMP_ID",
+LIST_KEYS = (
+    "DISCORD_FILE_DUMP_IDS",
 )
-ALL_KEYS = STRING_KEYS + INTEGER_KEYS
+ALL_KEYS = STRING_KEYS + LIST_KEYS
 
 
 class EnvLiteralVisitor(ast.NodeVisitor):
@@ -64,7 +64,7 @@ class EnvLiteralVisitor(ast.NodeVisitor):
             value = ast.literal_eval(value_node)
         except (ValueError, TypeError, SyntaxError):
             return
-        if isinstance(value, (str, int)) and not isinstance(value, bool):
+        if isinstance(value, (str, list, int)) and not isinstance(value, bool):
             self.values[target.id] = value
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -77,7 +77,7 @@ class EnvLiteralVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def load_environment() -> dict[str, str | int]:
+def load_environment() -> dict[str, str | list[int]]:
     if not ENV_FILE.is_file():
         raise SystemExit(f"Environment file not found: {ENV_FILE}")
 
@@ -92,10 +92,10 @@ def load_environment() -> dict[str, str | int]:
     found = visitor.values
 
     # Optional environment values are included with safe empty defaults.
-    config: dict[str, str | int] = {
+    config: dict[str, str | list[int]] = {
         "GOOGLE_API_KEY": "",
         "DISCORD_TOKEN": "",
-        "DISCORD_FILE_DUMP_ID": 0,
+        "DISCORD_FILE_DUMP_IDS": [],
     }
 
     missing = [key for key in ("DATABASE_URL", "SECRET_KEY") if key not in found]
@@ -114,23 +114,25 @@ def load_environment() -> dict[str, str | int]:
                 raise SystemExit(f"{key} must be assigned a quoted string in {ENV_FILE}.")
             config[key] = found[key].strip()
 
-    for key in INTEGER_KEYS:
+    for key in LIST_KEYS:
         if key in found:
-            try:
-                config[key] = int(found[key])
-            except (TypeError, ValueError) as error:
-                raise SystemExit(f"{key} must be an integer in {ENV_FILE}.") from error
+            ids = found[key]
+            if (not isinstance(ids, list) or not ids
+                    or any(type(cid) is not int or cid <= 0 for cid in ids)
+                    or len(set(ids)) != len(ids)):
+                raise SystemExit(f"{key} must be a nonempty list of unique positive integers in {ENV_FILE}.")
+            config[key] = ids
 
     database_url = str(config["DATABASE_URL"])
     secret_key = str(config["SECRET_KEY"])
-    has_discord = bool(config["DISCORD_TOKEN"]) and int(config["DISCORD_FILE_DUMP_ID"]) > 0
+    has_discord = bool(config["DISCORD_TOKEN"] and config["DISCORD_FILE_DUMP_IDS"])
 
     if not database_url.startswith(("postgresql://", "postgres://")):
         raise SystemExit("DATABASE_URL must be a PostgreSQL connection URL.")
     if len(secret_key) < 32:
         raise SystemExit("SECRET_KEY must contain at least 32 characters.")
     if not has_discord:
-        raise SystemExit("Configure DISCORD_TOKEN and a positive DISCORD_FILE_DUMP_ID in core/utils/env.py.")
+        raise SystemExit("Configure DISCORD_TOKEN and a nonempty DISCORD_FILE_DUMP_IDS list in core/utils/env.py.")
 
     return config
 

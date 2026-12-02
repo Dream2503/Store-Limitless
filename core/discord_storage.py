@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from asyncio import AbstractEventLoop, TimeoutError as AsyncTimeoutError, get_running_loop, run_coroutine_threadsafe, sleep, wrap_future
+from asyncio import AbstractEventLoop, Semaphore, TimeoutError as AsyncTimeoutError, get_running_loop, run_coroutine_threadsafe, sleep, wrap_future
 from collections.abc import AsyncGenerator, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -23,7 +23,7 @@ from discord.ext.commands import Bot
 
 from core.storage import ConfigMeta, Storage
 from core.utils import sanitize_sensitive_urls, write_log
-from core.utils.env import DISCORD_FILE_DUMP_ID, DISCORD_TOKEN
+from core.utils.env import DISCORD_FILE_DUMP_IDS, DISCORD_TOKEN
 from core.transfers.progress import Progress
 
 
@@ -158,12 +158,13 @@ class _RateLimitRetryLog(Filter):
 
 
 class Discord(Storage, metaclass=ConfigMeta):
-    """Send and retrieve storage chunks through a configured Discord text channel."""
+    """Send and retrieve storage chunks through configured Discord text channels."""
 
     NAME: str = "Discord"
     # Start moderately high; tune further only after measuring real CDN throughput.
     MAX_PARALLEL_DOWNLOADS: int = 4
-    MAX_PARALLEL_UPLOADS: int = 4
+    # Total concurrent chunk sends, independent of the number of dump channels.
+    MAX_PARALLEL_UPLOADS: int = 16
     CDN_CONNECTION_LIMIT: ClassVar[int] = 16
     CDN_CONNECTIONS_PER_HOST: ClassVar[int] = 8
     CDN_DNS_CACHE_TTL: ClassVar[int] = 300
@@ -171,8 +172,14 @@ class Discord(Storage, metaclass=ConfigMeta):
     _cdn_session: ClassVar[ClientSession | None] = None
     _cdn_session_loop: ClassVar[AbstractEventLoop | None] = None
     TOKEN: str = DISCORD_TOKEN
-    FILE_DUMP_ID: int = DISCORD_FILE_DUMP_ID
-    FILE_DUMP: TextChannel
+    FILE_DUMP_IDS: tuple[int, ...] = tuple(DISCORD_FILE_DUMP_IDS)
+    FILE_DUMPS: ClassVar[dict[int, TextChannel]] = {}
+    # Only for unqualified references created before the multi-channel migration.
+    LEGACY_CHANNEL_ID: ClassVar[int] = 1399311590616203284
+    _upload_slots: ClassVar[Semaphore | None] = None
+    _upload_slots_loop: ClassVar[AbstractEventLoop | None] = None
+    _active_uploads: ClassVar[dict[int, int]] = {}
+    _upload_cursor: ClassVar[int] = 0
     LOOP: AbstractEventLoop
     startup_error: Exception | None = None
     INTENTS: Intents = Intents.default()
@@ -252,9 +259,68 @@ class Discord(Storage, metaclass=ConfigMeta):
                 raise RuntimeError("Discord CDN HTTP session must be closed on its owning event loop")
             await session.close()
 
+    @classmethod
+    def _select_upload_channel(cls) -> TextChannel:
+        """Choose the least-loaded channel, rotating ties in configured order."""
+
+        ids = cls.FILE_DUMP_IDS
+        if not cls.ready or not ids or len(cls.FILE_DUMPS) != len(ids):
+            raise RuntimeError("Discord dump channels are not ready")
+        # Called on the upload event loop, with no await between selection and
+        # reservation. A retry retains its original reservation and channel.
+        start = cls._upload_cursor % len(ids)
+        ordered = ids[start:] + ids[:start]
+        channel_id = min(ordered, key=lambda cid: cls._active_uploads.get(cid, 0))
+        cls._upload_cursor = (ids.index(channel_id) + 1) % len(ids)
+        cls._active_uploads[channel_id] = cls._active_uploads.get(channel_id, 0) + 1
+        return cls.FILE_DUMPS[channel_id]
+
+    @classmethod
+    async def upload(cls, chunk: bytes, filename: str, progress: Progress) -> tuple[str, str]:
+        """Reserve one total upload slot and keep its channel across retries."""
+
+        loop = get_running_loop()
+        if cls._upload_slots is None or cls._upload_slots_loop is not loop:
+            if cls._upload_slots_loop is not None and not cls._upload_slots_loop.is_closed():
+                raise RuntimeError("Discord upload slots belong to another event loop")
+            cls._upload_slots = Semaphore(max(1, int(cls.MAX_PARALLEL_UPLOADS)))
+            cls._upload_slots_loop = loop
+        async with cls._upload_slots:
+            channel = cls._select_upload_channel()
+            try:
+                return await cls._upload_to_channel(channel, chunk, filename, progress)
+            finally:
+                remaining = cls._active_uploads[channel.id] - 1
+                if remaining:
+                    cls._active_uploads[channel.id] = remaining
+                else:
+                    del cls._active_uploads[channel.id]
+
     @staticmethod
-    async def upload(chunk: bytes, filename: str, progress: Progress) -> tuple[str, str]:
-        """Upload with an opaque attachment name; return the durable message/URL pair."""
+    async def _fetch_message(message_reference: str) -> Message:
+        """Resolve the durable channel/message pair on the Discord bot loop."""
+
+        reference = str(message_reference)
+        if re.fullmatch(r"[0-9]+", reference):
+            channel_id, message_id = Discord.LEGACY_CHANNEL_ID, int(reference)
+        elif re.fullmatch(r"[0-9]+/[0-9]+", reference):
+            channel_id, message_id = map(int, reference.split("/"))
+        else:
+            raise ValueError("Invalid Discord message reference")
+        if channel_id <= 0 or message_id <= 0:
+            raise ValueError("Invalid Discord channel or message ID")
+        channel = Discord.FILE_DUMPS.get(channel_id)
+        if channel is None:
+            # A removed upload destination can still contain existing chunks.
+            # The bot must retain permission to read historical channels.
+            channel = Discord.app.get_partial_messageable(channel_id)
+        return await channel.fetch_message(message_id)
+
+    @staticmethod
+    async def _upload_to_channel(
+            channel: TextChannel, chunk: bytes, filename: str, progress: Progress,
+    ) -> tuple[str, str]:
+        """Upload an opaque attachment and return its channel/message and CDN URL."""
 
         # Each part gets an independent 192-bit random name. Do not expose the
         # original filename, extension, or part index in the Discord channel.
@@ -268,7 +334,7 @@ class Discord(Storage, metaclass=ConfigMeta):
                 log_token = _upload_log_context.set(progress)
                 try:
                     send_future = run_coroutine_threadsafe(
-                        Discord.FILE_DUMP.send(file=discord.File(BytesIO(chunk), filename=attachment_name)),
+                        channel.send(file=discord.File(BytesIO(chunk), filename=attachment_name)),
                         Discord.LOOP,
                     )
                 finally:
@@ -280,7 +346,7 @@ class Discord(Storage, metaclass=ConfigMeta):
                 # Capture the URL from this exact successful send response. The
                 # message ID remains the durable refresh key if Discord expires
                 # this CDN URL later.
-                return str(message.id), str(message.attachments[0].url)
+                return f"{channel.id}/{message.id}", str(message.attachments[0].url)
 
             except (ClientPayloadError, ClientConnectionError, TimeoutError) as error:
                 if attempt >= max_attempts:
@@ -387,7 +453,7 @@ class Discord(Storage, metaclass=ConfigMeta):
             if candidate_url is None:
                 try:
                     fetch_future = run_coroutine_threadsafe(
-                        Discord.FILE_DUMP.fetch_message(int(message_reference)),
+                        Discord._fetch_message(message_reference),
                         Discord.LOOP,
                     )
                     message: Message = await wrap_future(fetch_future)
@@ -512,7 +578,7 @@ class Discord(Storage, metaclass=ConfigMeta):
         for attempt in range(1, 6):
             try:
                 fetch_future = run_coroutine_threadsafe(
-                    Discord.FILE_DUMP.fetch_message(int(message_reference)),
+                    Discord._fetch_message(message_reference),
                     Discord.LOOP,
                 )
                 message: Message = await wrap_future(fetch_future)
@@ -558,27 +624,41 @@ class Discord(Storage, metaclass=ConfigMeta):
     @staticmethod
     @app.event
     async def on_ready() -> None:
-        """Resolve the dump channel and mark Discord ready only after initialization succeeds."""
+        """Resolve every configured channel before allowing storage uploads."""
 
         try:
             Discord.LOOP = get_running_loop()
-            channel = Discord.app.get_channel(Discord.FILE_DUMP_ID)
-
-            if channel is None:
-                channel = await Discord.app.fetch_channel(Discord.FILE_DUMP_ID)
-
-            if not isinstance(channel, TextChannel):
-                raise RuntimeError(f"Configured dump channel {Discord.FILE_DUMP_ID} is not a text channel")
-
-            Discord.FILE_DUMP = channel
+            ids = Discord.FILE_DUMP_IDS
+            if not ids or any(type(cid) is not int or cid <= 0 for cid in ids) or len(set(ids)) != len(ids):
+                raise ValueError("DISCORD_FILE_DUMP_IDS must contain unique positive integer channel IDs")
+            channels: dict[int, TextChannel] = {}
             current_user = Discord.app.user
             identity: str = str(current_user) if current_user is not None else "unknown"
-            write_log("INFO", Discord, "INIT", identity, f"FILE_DUMP channel initialized: {Discord.FILE_DUMP.name} (id={Discord.FILE_DUMP.id}).")
-            write_log("INFO", Discord, "INIT", identity, f"Bot online and ready (id={current_user.id if current_user is not None else 'unknown'}).")
+            for channel_id in ids:
+                channel = Discord.app.get_channel(channel_id)
+                if channel is None:
+                    channel = await Discord.app.fetch_channel(channel_id)
+                if not isinstance(channel, TextChannel):
+                    raise RuntimeError(f"Configured dump channel {channel_id} is not a text channel")
+                member = channel.guild.me
+                if member is None:
+                    raise RuntimeError(f"Could not resolve bot permissions for dump channel {channel_id}")
+                permissions = channel.permissions_for(member)
+                if not (permissions.view_channel and permissions.send_messages
+                        and permissions.attach_files and permissions.read_message_history):
+                    raise RuntimeError(f"Missing storage permissions for dump channel {channel_id}")
+                channels[channel_id] = channel
+                write_log("INFO", Discord, "INIT", identity,
+                          f"Dump channel initialized: {channel.name} (id={channel_id}).")
+            Discord.FILE_DUMPS = channels
+            write_log("INFO", Discord, "INIT", identity,
+                      f"Bot online and ready: dump_channels={len(channels)} "
+                      f"parallel_uploads={Discord.MAX_PARALLEL_UPLOADS}.")
             Discord.ready = True
             Discord.startup_error = None
 
         except Exception as error:
+            Discord.ready = False
             Discord.startup_error = error
             write_log("ERROR", Discord, "INIT", "", f"Initialization failure: {error}\n{format_exc()}")
 

@@ -318,7 +318,7 @@ only when its database metadata and all expected remote parts agree.
 This separation means:
 
 - Renaming or moving a file normally changes metadata; it does not need to re-upload its bytes.
-- A file's `links` order is significant. Each JSONB entry is `[message_reference, cdn_url_or_null]`, and its position represents the part order used
+- A file's `links` order is significant. Each JSONB entry is `[channel_id/message_id, cdn_url_or_null]`, and its position represents the part order used
   during reconstruction. The message reference is durable; a Discord CDN URL is an optional fast path that is refreshed from the message when expired.
 - Losing the metadata database can make remote attachments difficult to associate with users and filenames, even if the remote messages still exist.
 - Backing up the database is therefore as important as keeping the storage backend content.
@@ -334,7 +334,7 @@ Registration creates a default logical directory at `/home`. The dashboard uses 
 ### 3. Discord storage and part size
 
 The application uses one storage implementation: `core.discord_storage.Discord`. Files are uploaded to Discord in **10 MiB** (`10 * 1024 * 1024`)
-parts. `Discord.MAX_PARALLEL_UPLOADS` controls simultaneous part uploads (currently four per active file), and `Discord.MAX_PARALLEL_DOWNLOADS` controls parallel reads. The
+parts. `Discord.MAX_PARALLEL_UPLOADS` controls simultaneous part uploads (currently sixteen per active file, subject to the process-wide sixteen-slot storage cap), and `Discord.MAX_PARALLEL_DOWNLOADS` controls parallel reads. The
 `links` JSONB array stores one two-element pair for every part: the Discord message reference and a nullable CDN URL. Existing Discord message
 references are retained by the database migration, and CDN URLs can be refreshed from the message when they expire.
 
@@ -504,7 +504,7 @@ and the helpers used for direct HTTP (S), Google Drive, and YouTube downloads.
    task contains one magnet, but that torrent can contribute multiple selected files.
 3. A single shared Redis FIFO ticket is acquired for the entire torrent, before downloading payload. Other queued ingestion jobs (including other torrents) wait until all child transfers, saves and cleanup finish.
 4. A single continuous libtorrent session downloads all selected files concurrently into sparse local temporary files. The metadata-only preview cache supplies the verified metadata and peer hints. No application disk quota or upfront free-space check is imposed; actual filesystem capacity and I/O errors still apply.
-5. A shared scheduler sends any complete verified 10 MiB part to Discord, even if an earlier part is missing. Fully downloaded files receive priority for the next available upload workers, interleaved by part number across those files. Flush native disk writes before external reads. At most Discord.MAX_PARALLEL_UPLOADS (currently four) parts are in flight across the entire torrent, not per file.
+5. A shared scheduler sends any complete verified 10 MiB part to Discord, even if an earlier part is missing. Fully downloaded files receive priority for the next available upload workers, interleaved by part number across those files. Flush native disk writes before external reads. At most Discord.MAX_PARALLEL_UPLOADS (currently sixteen) parts are in flight across the entire torrent, not per file.
 6. Download bytes and acknowledged storage bytes are measured separately. Sort part references by their original index before saving each completed file.
 7. Recreate selected paths below the destination, reject unsafe paths/symlinks, retain disk files until the native handle is removed, then delete the temporary torrent directory. No per-window reconnects or per-file FIFO tickets.
 
@@ -691,7 +691,7 @@ FTP, FTPS, WebDAV and Rclone mounts have been retired. Use the website or Androi
 
 Cloudflare workers.dev requires a descriptive application User-Agent for programmatic requests; the backend sends one rather than the urllib default. HTTP 403 / error 1010 indicates a Cloudflare edge rejection, not a Worker authentication response.
 
-The CDN Worker secret TUNNEL_REGISTRATION_KEY is derived from the local SECRET_KEY using HMAC-SHA256. Never upload the raw SECRET_KEY. The local environment requires DATABASE_URL, SECRET_KEY, GOOGLE_API_KEY, DISCORD_TOKEN and DISCORD_FILE_DUMP_ID. For future Worker deployments, run ./build.sh proxy with CLOUDFLARE_API_TOKEN in the shell; the script derives and deploys the registration key automatically. The Vercel frontend is the only retained Vercel build target. The legacy backend deployment can be retired after a live registration and transfer check.
+The CDN Worker secret TUNNEL_REGISTRATION_KEY is derived from the local SECRET_KEY using HMAC-SHA256. Never upload the raw SECRET_KEY. The local environment requires DATABASE_URL, SECRET_KEY, GOOGLE_API_KEY, DISCORD_TOKEN and DISCORD_FILE_DUMP_IDS. For future Worker deployments, run ./build.sh proxy with CLOUDFLARE_API_TOKEN in the shell; the script derives and deploys the registration key automatically. The Vercel frontend is the only retained Vercel build target. The legacy backend deployment can be retired after a live registration and transfer check.
 
 ## Database model
 
@@ -1516,15 +1516,15 @@ The local build script reads these values from `core/utils/env.py`:
 - `DATABASE_URL`
 - `SECRET_KEY`
 - `GOOGLE_API_KEY`
-- `DISCORD_TOKEN` and `DISCORD_FILE_DUMP_ID`
+- `DISCORD_TOKEN` and `DISCORD_FILE_DUMP_IDS`
 
 Values must be literal Python assignments, for example
 `DATABASE_URL: str = "postgresql://..."` or
-`DISCORD_FILE_DUMP_ID: int = 123456789`. The build script parses the Python
+`DISCORD_FILE_DUMP_IDS: list[int] = [123456789, 987654321]`. The build script parses the Python
 syntax without executing the file. Dynamic expressions such as
 `os.environ.get(...)` are not extracted.
 
-At least `DATABASE_URL`, a `SECRET_KEY` of 32 or more characters, `DISCORD_TOKEN`, and a positive `DISCORD_FILE_DUMP_ID` are required. The Google API key is optional. No separate proxy token is required.
+At least `DATABASE_URL`, a `SECRET_KEY` of 32 or more characters, `DISCORD_TOKEN`, and a nonempty list of unique positive `DISCORD_FILE_DUMP_IDS` are required. The Google API key is optional. No separate proxy token is required.
 
 **Security warning:** the generated `mobile-env.json` is packaged inside the
 APK. APK contents can be extracted, so all credentials in `core/utils/env.py`
@@ -1906,7 +1906,7 @@ This project should be treated as a self-hosted application that requires securi
 ### Uploads stall or fail
 
 - Check free disk space under `TRANSFER_PATH`.
-- Confirm that `DISCORD_TOKEN` and `DISCORD_FILE_DUMP_ID` point to the intended storage bot and dump channel.
+- Confirm that `DISCORD_TOKEN` and `DISCORD_FILE_DUMP_IDS` point to the intended storage bot and dump channels.
 - Verify access to the configured remote dump destination.
 - Check whether the temporary file still exists and whether the Redis upload session expired.
 - For remote imports, submit one source per task. Direct links must return downloadable file content; Google Drive imports require an accessible file
@@ -2052,7 +2052,7 @@ For licensing terms, see the repository's `LICENSE` file.
 
 - Torrent selection tasks now expose per-file download progress and per-file sequential upload progress in the upload tray. The selection dialog
   closes as soon as the first selected torrent job is accepted, while the task continues in the background.
-- Upload concurrency is configured through `Discord.MAX_PARALLEL_UPLOADS` in `core/discord_storage.py`.
+- Upload concurrency is configured through `Discord.MAX_PARALLEL_UPLOADS` in `core/discord_storage.py` (default 16). Channels are loaded from `DISCORD_FILE_DUMP_IDS` in local `core/utils/env.py`; selection is least-in-flight with round-robin ties. The Discord SDK continues to enforce rate limits and retry delays. The same channel is retained across retries. Removing a channel from the upload list does not move its existing data; the bot must retain read access. Legacy numeric message IDs refer to channel `1399311590616203284`; migrate them to `channel_id/message_id` before rolling out the new backend.
 - Torrent file-level progress is persisted with the child upload status so the tray can show individual status, byte counts, and progress bars rather
   than only a batch-level percentage.
 - Streaming storage-chunk reads use a bounded long timeout and retry policy, Discord CDN reads retry incomplete responses without a fixed total-read

@@ -185,7 +185,7 @@ class Redis:
     @staticmethod
     def _file_links_key(file: File) -> str:
         identity = dumps([file.username, file.id, file.public_slug, file.modified_at.isoformat()])
-        return "file-links:v1:" + sha256(identity.encode("utf-8")).hexdigest()
+        return "file-links:v2:" + sha256(identity.encode("utf-8")).hexdigest()
 
     @classmethod
     async def load_file_links(cls, file: File) -> list[tuple[str, str | None]]:

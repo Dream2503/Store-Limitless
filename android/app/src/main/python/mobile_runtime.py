@@ -69,11 +69,11 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
         raise ValueError("SECRET_KEY must contain at least 32 characters.")
 
     discord_token = str(config.get("DISCORD_TOKEN", "")).strip()
-    discord_dump_id = str(config.get("DISCORD_FILE_DUMP_ID", "")).strip()
-    has_discord = bool(discord_token and discord_dump_id.isdigit() and int(discord_dump_id) > 0)
-
-    if not has_discord:
-        raise ValueError("Configure DISCORD_TOKEN and a positive DISCORD_FILE_DUMP_ID in the Android build configuration.")
+    discord_dump_ids = config.get("DISCORD_FILE_DUMP_IDS")
+    if (not discord_token or not isinstance(discord_dump_ids, list) or not discord_dump_ids
+            or any(type(cid) is not int or cid <= 0 for cid in discord_dump_ids)
+            or len(set(discord_dump_ids)) != len(discord_dump_ids)):
+        raise ValueError("Configure DISCORD_TOKEN and a nonempty list of unique positive DISCORD_FILE_DUMP_IDS in the Android build configuration.")
 
     app_data = Path(data_dir).expanduser().resolve()
     logs_path = Path(logs_dir).expanduser().resolve()
@@ -106,7 +106,7 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
         "SECRET_KEY": secret_key,
         "GOOGLE_API_KEY": str(config.get("GOOGLE_API_KEY", "")).strip(),
         "DISCORD_TOKEN": discord_token,
-        "DISCORD_FILE_DUMP_ID": discord_dump_id if has_discord else "0",
+        "DISCORD_FILE_DUMP_IDS": json.dumps(discord_dump_ids),
         "HOME": str(python_home),
         "XDG_CACHE_HOME": str(cache_dir),
         "TMPDIR": str(temp_dir),
@@ -166,7 +166,7 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
         from backend.server.frontend import frontend_app
         from core.storage import Storage
         from core.utils.env import (
-            DISCORD_FILE_DUMP_ID,
+            DISCORD_FILE_DUMP_IDS,
             DISCORD_TOKEN,
         )
 
@@ -209,7 +209,7 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
                 # Discord is the sole storage backend for this application.
                 from core.discord_storage import Discord
 
-                if DISCORD_TOKEN and DISCORD_FILE_DUMP_ID:
+                if DISCORD_TOKEN and DISCORD_FILE_DUMP_IDS:
                     await Discord.initialize_download_session()
                     discord_session_started = True
                     discord_thread = Thread(

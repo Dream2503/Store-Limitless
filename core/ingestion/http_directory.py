@@ -514,7 +514,10 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
                 raise RuntimeError("Playwright did not initialize for the desktop directory renderer.")
             managed_executable = playwright.chromium.executable_path
             system_executable = _browser_executable()
-            launch_options: dict[str, object] = {"headless": True, "args": browser_args}
+            from core.utils.process_env import host_process_env
+
+            launch_options: dict[str, object] = {"headless": True, "args": browser_args,
+                                                 "env": host_process_env()}
             # Prefer Playwright's browser revision to avoid DevTools protocol mismatches.
             if setup_error is not None and system_executable:
                 launch_options["executable_path"] = system_executable

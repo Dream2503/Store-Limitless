@@ -2194,7 +2194,16 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             }
             // The rename dialog owns all keyboard input while open, including
             // Escape, so background shortcuts cannot clear or alter the selection.
-            if (renameTarget) return;
+            if (renameTarget || zipDownloadPrompt || shareDialog) return;
+
+            const target = event.target;
+            const isSearchInput = target instanceof HTMLElement
+                && Boolean(target.closest("[data-file-search-input]"));
+            if (event.key === "Escape" && isSearchInput && !confirmAction) {
+                event.preventDefault();
+                target.blur();
+                return;
+            }
 
             if (event.key === "Escape") {
                 if (confirmAction) {
@@ -2229,10 +2238,6 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                 }
                 return;
             }
-
-            const target = event.target;
-            const isSearchInput = target instanceof HTMLElement
-                && Boolean(target.closest("[data-file-search-input]"));
 
             // Keep search navigation shortcuts scoped to the search input.
             // Ctrl+A is intentionally left to the browser here, so it selects the
@@ -2486,7 +2491,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
 
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [active, activeTab, bulkActionLoading, cancelBulkConfirmation, clipboard, confirmAction, confirmFocus, contextMenu, currentFolder, detailsSelection, detailsTarget, executeBulkAction, moveDialogItems, navigate, openRenameDialog, openSelectedItem, pasteDialogOpen, renameTarget, requestBulkConfirmation, saveCurrentSelectionSnapshot, searchQuery, selectableItems, selectedItems, showUploadModal]);
+    }, [active, activeTab, bulkActionLoading, cancelBulkConfirmation, clipboard, confirmAction, confirmFocus, contextMenu, currentFolder, detailsSelection, detailsTarget, executeBulkAction, moveDialogItems, navigate, openRenameDialog, openSelectedItem, pasteDialogOpen, renameTarget, requestBulkConfirmation, saveCurrentSelectionSnapshot, searchQuery, selectableItems, selectedItems, showUploadModal, zipDownloadPrompt, shareDialog]);
 
     const breadcrumbSegments = useMemo(() => {
         // Keep the internal folder paths for navigation, but show `home` as the top-level location label.

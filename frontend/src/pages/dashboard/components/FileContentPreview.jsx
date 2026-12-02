@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState} from "react";
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {API_URL} from "../../../api.js";
 import {endAuthSession} from "../utils.js";
 
@@ -54,6 +54,131 @@ function selectAllPreviewContent(event) {
     range.selectNodeContents(event.currentTarget);
     selection.removeAllRanges();
     selection.addRange(range);
+}
+
+// Keep the gutter on the same fixed-height logical lines as the textarea.
+// Only render the visible numbers, even for a multi-megabyte source file.
+const SOURCE_LINE_HEIGHT = 24;
+const SOURCE_PADDING = 16;
+
+function sourceLineStarts(text) {
+    const starts = [0];
+    for (let newline = text.indexOf("\n"); newline !== -1; newline = text.indexOf("\n", newline + 1)) {
+        starts.push(newline + 1);
+    }
+    return starts;
+}
+
+function sourceCursorPosition(starts, offset) {
+    let low = 0, high = starts.length;
+    while (low + 1 < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (starts[mid] <= offset) low = mid;
+        else high = mid;
+    }
+    return {line: low + 1, column: offset - starts[low] + 1};
+}
+
+function sourceVisibleLines(total, scrollTop, viewportHeight) {
+    const first = Math.max(0, Math.floor((scrollTop - SOURCE_PADDING) / SOURCE_LINE_HEIGHT) - 1);
+    const last = Math.min(total, Math.max(first, Math.ceil((scrollTop + viewportHeight - SOURCE_PADDING) / SOURCE_LINE_HEIGHT) + 1));
+    return {first: Math.min(first, total), last};
+}
+
+function SourceEditor({value, onChange}) {
+    const inputRef = useRef(null);
+    // Textarea selection offsets use LF-normalized text, including Windows
+    // files. Normalization here is display-only; saving still uses the draft.
+    const text = useMemo(() => value.replace(/\r\n?/g, "\n"), [value]);
+    const starts = useMemo(() => sourceLineStarts(text), [text]);
+    const [viewport, setViewport] = useState({top: 0, height: 0});
+    const [caret, setCaret] = useState(0);
+
+    const syncViewport = useCallback(() => {
+        const input = inputRef.current;
+        if (!input) return;
+        const top = Math.max(0, input.scrollTop);
+        const height = input.clientHeight;
+        setViewport(previous => previous.top === top && previous.height === height ? previous : {top, height});
+    }, []);
+
+    const syncCaret = useCallback(() => {
+        const input = inputRef.current;
+        if (!input) return;
+        setCaret(input.selectionDirection === "backward" ? input.selectionStart : input.selectionEnd);
+    }, []);
+
+    useLayoutEffect(() => {
+        syncViewport();
+        syncCaret();
+    }, [text, syncViewport, syncCaret]);
+
+    useLayoutEffect(() => {
+        const input = inputRef.current;
+        if (!input) return undefined;
+        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(syncViewport);
+        observer?.observe(input);
+        window.addEventListener("resize", syncViewport);
+        // Touch selection handles and IME editing can move the caret without
+        // generating a normal keyboard event.
+        const selectionChanged = () => {
+            if (document.activeElement === input) syncCaret();
+        };
+        document.addEventListener("selectionchange", selectionChanged);
+        return () => {
+            observer?.disconnect();
+            window.removeEventListener("resize", syncViewport);
+            document.removeEventListener("selectionchange", selectionChanged);
+        };
+    }, [syncViewport, syncCaret]);
+
+    const position = sourceCursorPosition(starts, Math.max(0, Math.min(caret, text.length)));
+    const {first, last} = sourceVisibleLines(starts.length, viewport.top, viewport.height);
+    const digits = Math.max(2, String(starts.length).length);
+
+    return <>
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[#111111]">
+            <div aria-hidden="true"
+                 className="relative shrink-0 select-none overflow-hidden border-r border-[#2e2e2e] bg-[#171717] font-mono text-sm tabular-nums text-[#898989]"
+                 style={{width: (digits + 2) + "ch"}}>
+                <div className="relative overflow-hidden" style={{height: viewport.height}}>
+                    {Array.from({length: Math.max(0, last - first)}, (_, offset) => {
+                        const index = first + offset;
+                        return <div key={index} className={"absolute inset-x-0 pr-2 text-right " + (position.line === index + 1 ? "font-medium text-[#3ecf8e]" : "")}
+                                    style={{top: SOURCE_PADDING + index * SOURCE_LINE_HEIGHT - viewport.top, height: SOURCE_LINE_HEIGHT, lineHeight: SOURCE_LINE_HEIGHT + "px"}}>
+                            {index + 1}
+                        </div>;
+                    })}
+                </div>
+            </div>
+            <textarea
+                ref={inputRef}
+                aria-label="Edit file content"
+                value={text}
+                onChange={event => {
+                    onChange(event.target.value);
+                    syncCaret();
+                    syncViewport();
+                }}
+                onScroll={syncViewport}
+                onSelect={syncCaret}
+                onKeyUp={syncCaret}
+                onClick={syncCaret}
+                onFocus={syncCaret}
+                wrap="off"
+                spellCheck={false}
+                autoCapitalize="off"
+                autoComplete="off"
+                autoCorrect="off"
+                className="min-h-0 min-w-0 flex-1 resize-none overflow-auto border-0 bg-[#111111] font-mono text-sm text-[#d4d4d4] outline-none focus:ring-1 focus:ring-inset focus:ring-[#3ecf8e]/40"
+                style={{padding: SOURCE_PADDING, lineHeight: SOURCE_LINE_HEIGHT + "px", whiteSpace: "pre", overflowWrap: "normal", tabSize: 4}}
+            />
+        </div>
+        <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-[#2e2e2e] bg-[#171717] px-3 py-1.5 text-xs tabular-nums text-[#898989]">
+            <span>{starts.length.toLocaleString()} {starts.length === 1 ? "line" : "lines"}</span>
+            <span>Ln {position.line.toLocaleString()}, Col {position.column.toLocaleString()}</span>
+        </footer>
+    </>;
 }
 
 /**
@@ -196,16 +321,7 @@ export default function FileContentPreview({fileId, kind, navigate, publicToken,
             {saveMessage && !editing && <span role="status" className="text-xs text-[#7ed6a8]">{saveMessage}</span>}
         </header>
 
-        {editing ? <textarea
-            aria-label="Edit file content"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoComplete="off"
-            autoCorrect="off"
-            className="min-h-0 w-full flex-1 resize-none overflow-auto bg-[#111111] p-4 font-mono text-sm leading-6 text-[#d4d4d4] outline-none focus:ring-1 focus:ring-inset focus:ring-[#3ecf8e]/40 sm:p-6"
-        /> : kind === "text" ? <div className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-auto overscroll-contain bg-[#111111] p-4 sm:p-6"
+        {editing ? <SourceEditor value={draft} onChange={setDraft}/> : kind === "text" ? <div className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-auto overscroll-contain bg-[#111111] p-4 sm:p-6"
                                   style={{WebkitOverflowScrolling: "touch", scrollbarGutter: "stable"}}>
             <div className="mx-auto min-h-full w-max min-w-full max-w-6xl rounded-xl border border-[#2e2e2e] bg-[#171717]">
                 <pre

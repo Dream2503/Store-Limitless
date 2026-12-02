@@ -1772,3 +1772,78 @@ html[data-theme="light"] .ytp-player .ytp-picture-controls .ytp-track-button[ari
 .storage-treemap-other-list .material-symbols-outlined { font-size: 16px; color: var(--storage-accent); }
 .storage-treemap-other-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .storage-treemap-other-size { flex-shrink: 0; color: var(--storage-muted); }
+
+/* Source syntax: colors only, so token spans have the textarea's exact metrics. */
+.source-syntax-layer {
+    --source-plain: #d4d4d4;
+    --source-comment: #81918a;
+    --source-keyword: #c9a4ef;
+    --source-string: #a7d69c;
+    --source-number: #e8bd85;
+    --source-function: #7cb9f4;
+    --source-type: #72d6bc;
+    --source-property: #94c9ec;
+    --source-operator: #b9c4bd;
+    --source-tag: #7fc8a7;
+    --source-invalid: #f58c8c;
+    color: var(--source-plain);
+}
+html[data-theme="light"] .source-syntax-layer {
+    --source-plain: #26332d;
+    --source-comment: #607268;
+    --source-keyword: #792ba2;
+    --source-string: #296b36;
+    --source-number: #9a541d;
+    --source-function: #155b9c;
+    --source-type: #00756a;
+    --source-property: #195d89;
+    --source-operator: #44544d;
+    --source-tag: #176d46;
+    --source-invalid: #a62d39;
+}
+.source-syntax-layer .token {
+    font: inherit;
+    letter-spacing: inherit;
+    font-variant-ligatures: inherit;
+    font-variant-numeric: inherit;
+}
+.source-syntax-layer :is(.comment, .prolog, .doctype, .cdata) { color: var(--source-comment); }
+.source-syntax-layer :is(.keyword, .atrule, .important) { color: var(--source-keyword); }
+.source-syntax-layer :is(.string, .char, .regex, .attr-value, .inserted) { color: var(--source-string); }
+.source-syntax-layer :is(.number, .boolean, .constant, .symbol) { color: var(--source-number); }
+.source-syntax-layer :is(.function, .function-variable) { color: var(--source-function); }
+.source-syntax-layer :is(.class-name, .builtin, .namespace) { color: var(--source-type); }
+.source-syntax-layer :is(.property, .attr-name, .variable, .parameter) { color: var(--source-property); }
+.source-syntax-layer :is(.operator, .punctuation, .entity) { color: var(--source-operator); }
+.source-syntax-layer :is(.tag, .selector) { color: var(--source-tag); }
+.source-syntax-layer :is(.deleted, .error) { color: var(--source-invalid); }
+
+/* The native control still owns editing, scrolling, selection and the caret. */
+textarea.source-syntax-input,
+html[data-theme="light"] textarea.source-syntax-input {
+    background: transparent !important;
+    color: transparent !important;
+    -webkit-text-fill-color: transparent;
+    caret-color: #3ecf8e;
+}
+html[data-theme="light"] textarea.source-syntax-input { caret-color: #146a42; }
+textarea.source-syntax-input::selection {
+    background: rgba(62, 207, 142, .25);
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+}
+@media (forced-colors: active) {
+    .source-syntax-layer { display: none; }
+    textarea.source-syntax-input,
+    html[data-theme="light"] textarea.source-syntax-input {
+        background: Canvas !important;
+        color: CanvasText !important;
+        -webkit-text-fill-color: CanvasText;
+        caret-color: CanvasText;
+    }
+    textarea.source-syntax-input::selection {
+        background: Highlight;
+        color: HighlightText;
+        -webkit-text-fill-color: HighlightText;
+    }
+}

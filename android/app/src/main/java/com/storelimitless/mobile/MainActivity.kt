@@ -439,6 +439,7 @@ class MainActivity : Activity() {
         if (!fullscreenRotationActive) return
         fullscreenRotationActive = false
         fullscreenRotationListener.disable()
+        if (::contentRoot.isInitialized) contentRoot.post { contentRoot.requestApplyInsets() }
     }
 
     private fun hideFullscreenCustomView() {
@@ -526,6 +527,12 @@ class MainActivity : Activity() {
             // system-bar/cutout insets to the native root so the WebView's
             // viewport starts below the status bar instead of hiding its toolbar.
             setOnApplyWindowInsetsListener { view, insets ->
+                // Transient status/navigation bars overlay fullscreen video;
+                // revealing them must not shrink the WebView or video surface.
+                if (fullscreenRotationActive) {
+                    view.setPadding(0, 0, 0, 0)
+                    return@setOnApplyWindowInsetsListener WindowInsets.CONSUMED
+                }
                 val topInset: Int
                 val bottomInset: Int
                 if (Build.VERSION.SDK_INT >= 30) {

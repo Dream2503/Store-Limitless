@@ -1613,7 +1613,7 @@ async def youtube_playlist_preview(link: str, user: User = Depends(get_current_u
     if not is_youtube_playlist(raw_link):
         raise HTTPException(status_code=400, detail="Expected a YouTube playlist URL")
     try:
-        return JSONResponse(await preview_youtube_playlist(raw_link))
+        return JSONResponse(await preview_youtube_playlist(raw_link, user.username))
     except (ValueError, OSError, RuntimeError) as error:
         raise HTTPException(status_code=422, detail="Could not inspect the YouTube playlist: " + sanitize_sensitive_urls(str(error))) from error
 

@@ -14,6 +14,7 @@ from yt_dlp.utils import DownloadError
 
 from backend.database.models import Directory, File
 from core.ingestion.sources import ensure_torrent_directory, safe_torrent_component
+from core.ingestion.youtube_auth import youtube_auth_options, YoutubeAuthenticationError, is_youtube_auth_challenge
 from core.transfers.progress import Progress
 from core.utils import sanitize_sensitive_urls, write_log
 from core.discord_storage import Discord
@@ -45,16 +46,20 @@ def _playlist_url(link: str) -> str:
     return "https://www.youtube.com/playlist?" + urlencode({"list": playlist_id})
 
 
-def _inspect(link: str) -> dict:
+def _inspect(link: str, username: str) -> dict:
     options = {
         "quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
         "skip_download": True, "noplaylist": False, "ignoreerrors": True,
         "socket_timeout": 30, "playlistend": _MAX_PLAYLIST_ITEMS + 1,
     }
+    canonical_url = _playlist_url(link)
+    options.update(youtube_auth_options(username, canonical_url))
     try:
         with YoutubeDL(options) as ydl:
-            info = ydl.extract_info(_playlist_url(link), download=False)
+            info = ydl.extract_info(canonical_url, download=False)
     except DownloadError as error:
+        if is_youtube_auth_challenge(error):
+            raise YoutubeAuthenticationError.for_challenge(username) from None
         raise OSError("YouTube playlist metadata could not be retrieved") from error
     if not info or info.get("_type") != "playlist":
         raise ValueError("YouTube did not return an accessible playlist")
@@ -84,8 +89,8 @@ def _inspect(link: str) -> dict:
     return {"name": name, "source_type": "youtube-playlist", "files": files}
 
 
-async def preview_youtube_playlist(link: str) -> dict:
-    return await to_thread(_inspect, link)
+async def preview_youtube_playlist(link: str, username: str = "") -> dict:
+    return await to_thread(_inspect, link, username)
 
 
 def parse_playlist_selection(selected_files: str, selected_videos: str) -> dict[int, str]:
@@ -119,7 +124,7 @@ async def download_youtube_playlist(
 
     if not selected_videos:
         raise ValueError("Select videos from the playlist before importing")
-    preview = await preview_youtube_playlist(link)
+    preview = await preview_youtube_playlist(link, file.username)
     # Match the preview's video IDs, not current positions: playlists can change
     # between inspection and import. Keep original indices for the tray.
     by_id = {entry["video_id"]: entry for entry in preview["files"]}
@@ -156,6 +161,7 @@ async def download_youtube_playlist(
             "uploading": sum(item["status"] == "uploading" for item in items),
             "completed": sum(item["status"] == "completed" for item in items),
             "failed": sum(item["status"] == "error" for item in items),
+            "skipped": sum(item["status"] == "skipped" for item in items),
             "downloaded": sum(bool(item["download_complete"]) for item in items),
         }
         return progress
@@ -211,6 +217,17 @@ async def download_youtube_playlist(
             item.update(status="error", message=detail[:290], download_speed=0, upload_speed=0)
             write_log("WARNING", Discord, "YOUTUBE PLAYLIST", file.username,
                       f"Video {video_id} failed at playlist index={item['file_index']}: {detail}")
+            if phase == "YouTube download" and (isinstance(error, YoutubeAuthenticationError) or is_youtube_auth_challenge(error)):
+                for pending in items:
+                    if pending["status"] == "queued":
+                        pending.update(status="skipped", message="Not attempted: YouTube authentication required")
+                skipped = sum(entry["status"] == "skipped" for entry in items)
+                completed = sum(entry["status"] == "completed" for entry in items)
+                write_log("WARNING", Discord, "YOUTUBE PLAYLIST", file.username,
+                          f"Stopped playlist after authentication error: completed={completed} skipped={skipped}")
+                yield snapshot(f"Upload failed: YouTube authentication required. "
+                               f"{completed} completed, {skipped} skipped. {error_detail(error)}")
+                return
             yield snapshot("Video import failed: " + item["name"])
 
     failed = [item for item in items if item["status"] == "error"]

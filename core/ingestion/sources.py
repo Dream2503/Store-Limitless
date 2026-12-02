@@ -36,6 +36,7 @@ from yt_dlp.utils import DownloadError
 
 from backend.database.models import Directory, File
 from core.config import TRANSFER_PATH
+from core.ingestion.youtube_auth import youtube_auth_options, YoutubeAuthenticationError, is_youtube_auth_challenge
 from core.discord_storage import Discord
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.transfers.progress import Progress, TransferRateTracker
@@ -622,11 +623,16 @@ def download_youtube_file(link: str, temp_dir: Path, ffmpeg_path: Path | None, f
             ],
         })
 
-    with YoutubeDL(options) as ydl:
+    options.update(youtube_auth_options(file.username, link))
+    try:
         try:
-            ydl.download([link])
+            with YoutubeDL(options) as ydl:
+                ydl.download([link])
         except DownloadError as error:
-            if ffmpeg_path is None and "requested format is not available" in str(error).lower():
+            if (ffmpeg_path is None and not is_youtube_auth_challenge(error)
+                    and "requested format is not available" in str(error).lower()):
+                # Obtain a fresh in-memory cookie jar for a separate downloader.
+                options.update(youtube_auth_options(file.username, link))
                 _download_and_mux_android_youtube_streams(
                     link,
                     temp_dir,
@@ -636,6 +642,10 @@ def download_youtube_file(link: str, temp_dir: Path, ffmpeg_path: Path | None, f
                 )
                 return
             raise
+    except DownloadError as error:
+        if is_youtube_auth_challenge(error):
+            raise YoutubeAuthenticationError.for_challenge(file.username) from None
+        raise
 
 
 def safe_torrent_component(component: str) -> str:

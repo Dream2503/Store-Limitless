@@ -371,6 +371,17 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
         const torrentLinks = uploadMode === "link" ? links.map((value, index) => ({
             value, index
         })).filter(({value}) => value.toLowerCase().startsWith("magnet:?")) : [];
+        const youtubePlaylistLinks = uploadMode === "link" ? links.map((value, index) => ({value, index})).filter(({value}) => {
+            try {
+                const parsed = new URL(value);
+                const host = parsed.hostname.toLowerCase();
+                return ["http:", "https:"].includes(parsed.protocol)
+                    && (host === "youtu.be" || host === "youtube.com" || host.endsWith(".youtube.com"))
+                    && Boolean(parsed.searchParams.get("list"));
+            } catch {
+                return false;
+            }
+        }) : [];
         const httpDirectoryLinks = uploadMode === "link" ? links.map((value, index) => ({value, index})).filter(({value}) => {
             try {
                 const parsed = new URL(value);
@@ -380,6 +391,11 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             }
         }) : [];
 
+        if (youtubePlaylistLinks.length && links.length !== 1) {
+            setMessage("Submit one YouTube playlist per import task so you can select its videos.");
+            setStatus("error");
+            return;
+        }
         if (uploadRunRef.current) return;
         uploadRunRef.current = true;
         setStatus("uploading");
@@ -773,15 +789,16 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             // queue and replace the active tray item when their turn begins.
             if (modal) onClose?.(); else navigate(directoryToRoute(directory));
 
-            if ((torrentLinks.length === 1 || httpDirectoryLinks.length === 1) && links.length === 1) {
+            if ((torrentLinks.length === 1 || httpDirectoryLinks.length === 1 || youtubePlaylistLinks.length === 1) && links.length === 1) {
                 // Keep the existing single-torrent selection flow. Multi-link queues use
                 // the frontend's sequential worker below, including torrent magnets.
                 void (async () => {
                     try {
                         const isTorrentSelection = torrentLinks.length === 1;
-                        const sourceLink = isTorrentSelection ? torrentLinks[0] : httpDirectoryLinks[0];
-                        const previewRoute = isTorrentSelection ? "torrent-preview" : "http-directory-preview";
-                        const sourceLabel = isTorrentSelection ? "torrent" : "HTTP directory";
+                        const isPlaylistSelection = youtubePlaylistLinks.length === 1;
+                        const sourceLink = isTorrentSelection ? torrentLinks[0] : isPlaylistSelection ? youtubePlaylistLinks[0] : httpDirectoryLinks[0];
+                        const previewRoute = isTorrentSelection ? "torrent-preview" : isPlaylistSelection ? "youtube-playlist-preview" : "http-directory-preview";
+                        const sourceLabel = isTorrentSelection ? "torrent" : isPlaylistSelection ? "YouTube playlist" : "HTTP directory";
                         await publishBatch({
                             status: "uploading",
                             message: `Inspecting ${sourceLabel}`,
@@ -820,13 +837,14 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         const previews = [{
                             link: sourceLink.value,
                             queueIndex: sourceLink.index,
-                            sourceType: isTorrentSelection ? "torrent" : "http-directory",
-                            name: String(preview.name || (isTorrentSelection ? "Torrent" : "HTTP directory")),
+                            sourceType: isTorrentSelection ? "torrent" : isPlaylistSelection ? "youtube-playlist" : "http-directory",
+                            name: String(preview.name || sourceLabel),
                             files: preview.files.map((item) => ({
                                 index: Number(item.index),
                                 path: String(item.path || item.name || ""),
                                 name: String(item.name || item.path || "").split("/").pop(),
                                 size: Number(item.size) || 0,
+                                ...(isPlaylistSelection ? {video_id: String(item.video_id || ""), duration: Number(item.duration) || 0} : {}),
                             })),
                         }];
                         await publishBatch({

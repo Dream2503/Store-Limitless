@@ -28,6 +28,7 @@ from core.transfer import file_upload, link_upload
 from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.ingestion.sources import preview_torrent_files
 from core.ingestion.http_directory import inspect_http_directory
+from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
 from core.ingestion.queue import cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot
 from backend.server.services.upload_state import (
@@ -1605,12 +1606,26 @@ async def http_directory_preview(link: str, user: User = Depends(get_current_use
     ]
     return JSONResponse({"name": listing.root_name, "source_type": "http-directory", "files": files})
 
+@router.get("/youtube-playlist-preview")
+async def youtube_playlist_preview(link: str, user: User = Depends(get_current_user)) -> JSONResponse:
+    """Inspect public playlist metadata without downloading video payloads."""
+    raw_link = perform_validation(link.strip(), "link")
+    if not is_youtube_playlist(raw_link):
+        raise HTTPException(status_code=400, detail="Expected a YouTube playlist URL")
+    try:
+        return JSONResponse(await preview_youtube_playlist(raw_link))
+    except (ValueError, OSError, RuntimeError) as error:
+        raise HTTPException(status_code=422, detail="Could not inspect the YouTube playlist: " + sanitize_sensitive_urls(str(error))) from error
+
+
 @router.post("/upload-link")
 async def upload_link(
         link: str,
         directory: str,
         batch_id: str = "",
         selected_files: str = "",
+        selected_videos: str = "",
+        playlist_selection: dict | None = Body(default=None),
         user: User = Depends(get_current_user),
 ) -> JSONResponse:
     """Start a background job that imports an HTTP(S), YouTube, or torrent magnet link."""
@@ -1622,6 +1637,18 @@ async def upload_link(
     is_magnet: bool = parsed_link.scheme.lower() == "magnet"
 
     selected_http_files: set[int] | None = None
+    selected_playlist_videos: dict[int, str] | None = None
+    is_playlist = is_youtube_playlist(raw_link)
+    if is_playlist:
+        try:
+            if playlist_selection is not None:
+                selected_files = json.dumps(playlist_selection.get("selected_files"))
+                selected_videos = json.dumps(playlist_selection.get("selected_videos"))
+            selected_playlist_videos = parse_playlist_selection(selected_files, selected_videos)
+        except (ValueError, TypeError) as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+    elif selected_videos or playlist_selection is not None:
+        raise HTTPException(status_code=400, detail="Video selection requires a YouTube playlist")
     if is_magnet:
         query: dict[str, list[str]] = {cast("str", key.lower()): cast("list[str]", values) for key, values in parse_qs(parsed_link.query).items()}
         exact_topics: list[str] = query.get("xt", [])
@@ -1646,7 +1673,7 @@ async def upload_link(
         selected_http_files: set[int] | None = None
         link = perform_validation(raw_link, "link")
         parsed_link = urlsplit(link)
-        if selected_files:
+        if selected_files and not is_playlist:
             if parsed_link.scheme.lower() not in {"http", "https"} or not parsed_link.path.endswith("/"):
                 raise HTTPException(status_code=400, detail="File selection is only supported for HTTP directory links")
             try:
@@ -1771,7 +1798,7 @@ async def upload_link(
         directory=str(directory_obj.path),
         batch_id=batch_id,
     )
-    import_kind: str = "torrent" if is_magnet else "youtube" if is_youtube else "http-link"
+    import_kind: str = "torrent" if is_magnet else "youtube-playlist" if is_playlist else "youtube" if is_youtube else "http-link"
     write_log(
         "INFO",
         Database,
@@ -1820,7 +1847,7 @@ async def upload_link(
             # The task is cancelled while the async generator is paused at a
             # yielded progress update. Explicitly close the stream so the torrent
             # generator's finally block pauses/removes libtorrent and cancels uploads.
-            async with aclosing(link_upload(file, download_link, selected_torrent_files, selected_http_files)) as link_progress:
+            async with aclosing(link_upload(file, download_link, selected_torrent_files, selected_http_files, selected_playlist_videos)) as link_progress:
                 async for progress in link_progress:
                     latest_metadata = await get_upload_job_metadata(job_id)
 
@@ -1828,7 +1855,7 @@ async def upload_link(
                         await Redis.set(job_id, Progress(file.name, "Upload cancelled", 0))
                         return
 
-                    if is_youtube and batch_id:
+                    if is_youtube and not is_playlist and batch_id:
                         candidate_name = str(progress.name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
                         original_name = link_name
                         normalized_candidate = candidate_name.casefold()

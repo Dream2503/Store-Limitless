@@ -164,7 +164,7 @@ class Discord(Storage, metaclass=ConfigMeta):
     # Start moderately high; tune further only after measuring real CDN throughput.
     MAX_PARALLEL_DOWNLOADS: int = 4
     # Total concurrent chunk sends, independent of the number of dump channels.
-    MAX_PARALLEL_UPLOADS: int = 16
+    MAX_PARALLEL_UPLOADS: int = 48
     CDN_CONNECTION_LIMIT: ClassVar[int] = 16
     CDN_CONNECTIONS_PER_HOST: ClassVar[int] = 8
     CDN_DNS_CACHE_TTL: ClassVar[int] = 300

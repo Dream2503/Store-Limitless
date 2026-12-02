@@ -334,7 +334,7 @@ Registration creates a default logical directory at `/home`. The dashboard uses 
 ### 3. Discord storage and part size
 
 The application uses one storage implementation: `core.discord_storage.Discord`. Files are uploaded to Discord in **10 MiB** (`10 * 1024 * 1024`)
-parts. `Discord.MAX_PARALLEL_UPLOADS` controls simultaneous part uploads (currently sixteen per active file, subject to the process-wide sixteen-slot storage cap), and `Discord.MAX_PARALLEL_DOWNLOADS` controls parallel reads. The
+parts. `Discord.MAX_PARALLEL_UPLOADS` controls simultaneous part uploads (currently forty-eight per active file, subject to the process-wide forty-eight-slot storage cap), and `Discord.MAX_PARALLEL_DOWNLOADS` controls parallel reads. The
 `links` JSONB array stores one two-element pair for every part: the Discord message reference and a nullable CDN URL. Existing Discord message
 references are retained by the database migration, and CDN URLs can be refreshed from the message when they expire.
 
@@ -504,7 +504,7 @@ and the helpers used for direct HTTP (S), Google Drive, and YouTube downloads.
    task contains one magnet, but that torrent can contribute multiple selected files.
 3. A single shared Redis FIFO ticket is acquired for the entire torrent, before downloading payload. Other queued ingestion jobs (including other torrents) wait until all child transfers, saves and cleanup finish.
 4. A single continuous libtorrent session downloads all selected files concurrently into sparse local temporary files. The metadata-only preview cache supplies the verified metadata and peer hints. No application disk quota or upfront free-space check is imposed; actual filesystem capacity and I/O errors still apply.
-5. A shared scheduler sends any complete verified 10 MiB part to Discord, even if an earlier part is missing. Fully downloaded files receive priority for the next available upload workers, interleaved by part number across those files. Flush native disk writes before external reads. At most Discord.MAX_PARALLEL_UPLOADS (currently sixteen) parts are in flight across the entire torrent, not per file.
+5. A shared scheduler sends any complete verified 10 MiB part to Discord, even if an earlier part is missing. Fully downloaded files receive priority for the next available upload workers, interleaved by part number across those files. Flush native disk writes before external reads. At most Discord.MAX_PARALLEL_UPLOADS (currently forty-eight) parts are in flight across the entire torrent, not per file.
 6. Download bytes and acknowledged storage bytes are measured separately. Sort part references by their original index before saving each completed file.
 7. Recreate selected paths below the destination, reject unsafe paths/symlinks, retain disk files until the native handle is removed, then delete the temporary torrent directory. No per-window reconnects or per-file FIFO tickets.
 
@@ -2052,7 +2052,7 @@ For licensing terms, see the repository's `LICENSE` file.
 
 - Torrent selection tasks now expose per-file download progress and per-file sequential upload progress in the upload tray. The selection dialog
   closes as soon as the first selected torrent job is accepted, while the task continues in the background.
-- Upload concurrency is configured through `Discord.MAX_PARALLEL_UPLOADS` in `core/discord_storage.py` (default 16). Channels are loaded from `DISCORD_FILE_DUMP_IDS` in local `core/utils/env.py`; selection is least-in-flight with round-robin ties. The Discord SDK continues to enforce rate limits and retry delays. The same channel is retained across retries. Removing a channel from the upload list does not move its existing data; the bot must retain read access. Legacy numeric message IDs refer to channel `1399311590616203284`; migrate them to `channel_id/message_id` before rolling out the new backend.
+- Upload concurrency is configured through `Discord.MAX_PARALLEL_UPLOADS` in `core/discord_storage.py` (default 48). Channels are loaded from `DISCORD_FILE_DUMP_IDS` in local `core/utils/env.py`; selection is least-in-flight with round-robin ties. The Discord SDK continues to enforce rate limits and retry delays. The same channel is retained across retries. Removing a channel from the upload list does not move its existing data; the bot must retain read access. Legacy numeric message IDs refer to channel `1399311590616203284`; migrate them to `channel_id/message_id` before rolling out the new backend.
 - Torrent file-level progress is persisted with the child upload status so the tray can show individual status, byte counts, and progress bars rather
   than only a batch-level percentage.
 - Streaming storage-chunk reads use a bounded long timeout and retry policy, Discord CDN reads retry incomplete responses without a fixed total-read
@@ -2084,3 +2084,5 @@ For licensing terms, see the repository's `LICENSE` file.
 ### Linux frozen executable library compatibility
 
 The launcher clears interactive ANSI terminals without invoking the host `clear` command. External startup tools, Redis, cloudflared, package installation and Chromium subprocesses use a child-only environment that restores `LD_LIBRARY_PATH_ORIG` (or removes the injected `LD_LIBRARY_PATH`) on frozen Linux builds. The parent keeps its PyInstaller library path. If the executable itself or a bundled dependency still needs a newer GLIBC than the target provides, rebuild on an older compatible Linux distribution; do not replace the host's libc manually.
+
+YouTube playlist URLs with a `list` parameter use the same selectable import dialog as torrents and HTTP directories. The backend inspects metadata first, validates selected video IDs against the playlist, and saves each selected video under the playlist title. File sizes become known during download. Individual videos retain the existing YouTube download and storage pipeline.

@@ -15,6 +15,7 @@ from core.utils import sanitize_sensitive_urls, write_log
 from core.ingestion.download import download_processed_link, download_unprocessed_link
 from core.ingestion.sources import download_google_drive_folder, is_google_drive_folder_url
 from core.ingestion.http_directory import download_http_directory, inspect_http_directory
+from core.ingestion.youtube_playlist import is_youtube_playlist, download_youtube_playlist
 from core.transfers.progress import Progress, upload_growing_file
 from core.ingestion.queue import (
     IngestionUploadTicket,
@@ -120,6 +121,7 @@ async def link_upload(
         link: str,
         selected_torrent_files: set[int] | None = None,
         selected_http_files: set[int] | None = None,
+        selected_playlist_videos: dict[int, str] | None = None,
 ) -> AsyncGenerator[Progress]:
     """Import a direct URL, YouTube link, or selected torrent files into Discord storage."""
 
@@ -175,6 +177,11 @@ async def link_upload(
 
             initial_response = None
             if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
+                if is_youtube_playlist(link):
+                    async with aclosing(download_youtube_playlist(file, link, selected_playlist_videos)) as playlist_stream:
+                        async for progress_value in playlist_stream:
+                            yield progress_value
+                    return
                 downloader = download_processed_link
 
             else:

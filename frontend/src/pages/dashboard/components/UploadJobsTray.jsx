@@ -477,11 +477,12 @@ async function runTorrentImport(job, selection, onStarted) {
 
     const torrents = Array.isArray(job.torrentFiles) ? job.torrentFiles : [];
     if (torrents.length !== 1) {
-        throw new Error("Import one directory or torrent per task.");
+        throw new Error("Import one directory, playlist or torrent per task.");
     }
     const source = torrents[0];
     const isHttpDirectory = source.sourceType === "http-directory";
-    const sourceLabel = isHttpDirectory ? "HTTP directory" : "torrent";
+    const isPlaylist = source.sourceType === "youtube-playlist";
+    const sourceLabel = isHttpDirectory ? "HTTP directory" : isPlaylist ? "YouTube playlist" : "torrent";
 
     const selectedFor = (torrent, i) => selection[getTorrentKey(torrent, i)] || [];
     const patch = async (body) => {
@@ -533,7 +534,19 @@ async function runTorrentImport(job, selection, onStarted) {
         const params = new URLSearchParams({
             link: torrent.link, directory: job.directory, batch_id: job.jobId, selected_files: JSON.stringify(selected),
         });
-        const response = await fetch(`${API_URL}/auth/upload-link?${params}`, {method: "POST", headers: {Authorization: `Bearer ${token}`}});
+        const request = {method: "POST", headers: {Authorization: `Bearer ${token}`}};
+        if (isPlaylist) {
+            // Large playlists must not put thousands of selections in the URL.
+            params.delete("selected_files");
+            request.headers["Content-Type"] = "application/json";
+            request.body = JSON.stringify({
+                selected_files: selected,
+                selected_videos: torrent.files
+                    .filter((file) => selected.includes(Number(file.index)))
+                    .map((file) => [Number(file.index), file.video_id]),
+            });
+        }
+        const response = await fetch(`${API_URL}/auth/upload-link?${params}`, request);
         if (!response.ok) {
             const body = await response.json().catch(() => ({}));
             throw new Error(body.detail || `Could not start ${firstName}`);
@@ -666,7 +679,7 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
                     <h2 id="torrent-selection-title" className="mt-1 truncate text-base font-medium text-[#e8f0eb]"
                         title={torrent.name}>{torrent.name}</h2>
                     <p className="mt-1 text-xs text-[#8ca296]">
-                        Choose which files to download{torrents.length > 1 ? ". The next source opens when you continue." : "."}
+                        {torrent.sourceType === "youtube-playlist" ? "Choose videos to upload into a folder named after the playlist" : "Choose which files to download"}{torrents.length > 1 ? ". The next source opens when you continue." : "."}
                     </p>
                 </div>
                 <button type="button" disabled={starting} onClick={onClose} aria-label="Close file selection"
@@ -677,7 +690,7 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
 
             <div className="flex items-center justify-between gap-3 border-b border-[#29362e] bg-[#151d18] px-5 py-2 text-xs">
                 <span className="tabular-nums text-[#8ca296]">
-                    {selected.size} of {torrent.files.length} selected{selected.size ? `, ${formatFileSize(selectedSize)}` : ""}
+                    {selected.size} of {torrent.files.length} selected{selected.size && torrent.sourceType !== "youtube-playlist" ? `, ${formatFileSize(selectedSize)}` : ""}
                 </span>
                 <button type="button" onClick={() => onSetAll(key, allSelected ? [] : torrent.files.map((f) => Number(f.index)))}
                         className="rounded px-2 py-1 font-medium text-[#9be8bd] transition-colors hover:bg-white/5">
@@ -701,7 +714,7 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
                             <span className={`min-w-0 flex-1 break-words text-sm ${checked ? "text-[#f3f7f4]" : "text-[#b9c7be]"}`}
                                   title={name}>{name}</span>
                         </span>
-                        <span className="shrink-0 font-mono text-xs tabular-nums text-[#7f9586]">{formatFileSize(Number(file.size) || 0)}</span>
+                        <span className="shrink-0 font-mono text-xs tabular-nums text-[#7f9586]">{torrent.sourceType === "youtube-playlist" ? (Number(file.duration) > 0 ? `${Math.floor(Number(file.duration) / 60)}:${String(Math.floor(Number(file.duration) % 60)).padStart(2, "0")}` : "Size unknown") : formatFileSize(Number(file.size) || 0)}</span>
                     </div>;
                 })}
             </div>
@@ -773,7 +786,7 @@ function describeJob(job) {
      * the nested per-file progress panels.
      */
     const hasTorrentItems = items.length > 0 && (
-        torrents.length > 0 || job.ingestionType === "google_drive_folder" || job.ingestionType === "http_directory"
+        torrents.length > 0 || job.ingestionType === "google_drive_folder" || (job.ingestionType === "http_directory" || job.ingestionType === "youtube_playlist")
     );
     const allItemSizesKnown = items.length > 0 && items.every((item) => (num(item.size) || num(item.total)) > 0);
     const hasDetailedItems = allItemSizesKnown;
@@ -933,7 +946,7 @@ function describeJob(job) {
     const downloadActive = Boolean(
         job.downloadActive
         || job.ingestionType === "google_drive_folder"
-        || job.ingestionType === "http_directory"
+        || (job.ingestionType === "http_directory" || job.ingestionType === "youtube_playlist")
         || reportedDownloadTotal > 0
         || reportedDownloadTransfer > 0
         || browserFileUpload
@@ -1087,7 +1100,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
         || job.isBatchItemCurrent
         || job.isBatchItem && job.status === "queued"
     );
-    const hasPicker = torrents.length === 1 && job.status === "queued" && ["torrent", "http-directory"].includes(String(torrents[0]?.sourceType || "torrent"));
+    const hasPicker = torrents.length === 1 && job.status === "queued" && ["torrent", "http-directory", "youtube-playlist"].includes(String(torrents[0]?.sourceType || "torrent"));
 
     return <article
         className="relative rounded-lg border border-[#212c25] bg-[#151d18]/50 px-3 py-2.5 transition-colors hover:border-[#2d4337] hover:bg-[#19231c]">
@@ -1226,7 +1239,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                 </div>}
 
 
-                {(torrents.length > 0 || job.ingestionType === "google_drive_folder" || job.ingestionType === "http_directory") && itemCount > 1 && items.length > 0 && <div className="mt-2.5 space-y-0.5 rounded-lg border border-[#29362e] bg-black/10 p-1.5">
+                {(torrents.length > 0 || job.ingestionType === "google_drive_folder" || (job.ingestionType === "http_directory" || job.ingestionType === "youtube_playlist")) && itemCount > 1 && items.length > 0 && <div className="mt-2.5 space-y-0.5 rounded-lg border border-[#29362e] bg-black/10 p-1.5">
                     {items.map((item, i) => {
                         const itemStatus = String(item.status || "queued");
                         const terminal = ["completed", "error", "failed", "cancelled", "skipped"].includes(itemStatus);
@@ -1525,7 +1538,7 @@ export default function UploadJobsTray({
     // Once torrent metadata has resolved, prompt for file selection automatically.
     useEffect(() => {
         if (selectionJob) return;
-        const queued = uploadJobs.find((job) => job.status === "queued" && job.torrentFiles?.length === 1 && ["torrent", "http-directory"].includes(String(job.torrentFiles[0]?.sourceType || "torrent")) && !promptedRef.current.has(job.jobId));
+        const queued = uploadJobs.find((job) => job.status === "queued" && job.torrentFiles?.length === 1 && ["torrent", "http-directory", "youtube-playlist"].includes(String(job.torrentFiles[0]?.sourceType || "torrent")) && !promptedRef.current.has(job.jobId));
         if (queued) openSelection(queued);
     }, [uploadJobs, selectionJob]);
 
@@ -1551,7 +1564,7 @@ export default function UploadJobsTray({
                 setStarting(false);
             });
         } catch (err) {
-            const sourceLabel = job?.torrentFiles?.[0]?.sourceType === "http-directory" ? "directory import" : "torrent download";
+            const sourceLabel = job?.torrentFiles?.[0]?.sourceType === "http-directory" ? "directory import" : job?.torrentFiles?.[0]?.sourceType === "youtube-playlist" ? "playlist import" : "torrent download";
             const message = err instanceof Error ? err.message : `Could not start ${sourceLabel}.`;
             const token = getToken();
 

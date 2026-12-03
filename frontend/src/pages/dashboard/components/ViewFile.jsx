@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useEffectEvent, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
 import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
-import {updateFileActivity} from "./LibraryModal.jsx";
+import {updateFileActivity, queuePlaybackCheckpoint, waitForPlaybackCheckpoint} from "./LibraryModal.jsx";
 import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
 import {API_URL, publicMediaUrl, publicShareUrl} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
@@ -160,6 +160,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const ignoreNextClickRef = useRef(false);
     const draggingRef = useRef(false);
     const restorePlaybackRef = useRef(null);
+    const nativeCheckpointRef = useRef(null);
+    const playbackSnapshotRef = useRef(null);
 
     const readSavedNumber = (key, fallback, min, max) => {
         try {
@@ -551,7 +553,18 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
         const handleNativeState = (event) => {
             const state = event.detail || {};
-            if (Number.isFinite(Number(state.duration))) nativeStateRef.current = state;
+            const previous = nativeStateRef.current;
+            if (Number.isFinite(Number(state.duration))) {
+                nativeStateRef.current = state;
+                const position = Number(state.currentTime);
+                const length = Number(state.duration);
+                if (Number.isFinite(position) && length > 0 && position >= 0) {
+                    playbackSnapshotRef.current = {currentTime: Math.min(position, length), duration: length};
+                    if ((state.ended && !previous?.ended) || (previous?.playWhenReady && state.playWhenReady === false)) {
+                        nativeCheckpointRef.current?.(Boolean(state.ended));
+                    }
+                }
+            }
             if (typeof state.videoAspectRatio === "number" && state.videoAspectRatio > 0) setVideoAspect(state.videoAspectRatio);
             if (Number.isFinite(Number(state.currentTime))) {
                 setCurrentTime(Math.max(0, Number(state.currentTime)));
@@ -605,7 +618,11 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         window.addEventListener("storelimitless:native-video-captions", handleNativeCaptions);
         window.addEventListener("storelimitless:native-video-error", handleNativeError);
         nativeStateRef.current = null;
-        nativeBridge.openNativeVideo(streamUrl, file?.name || "Video");
+        if (typeof nativeBridge.openNativeVideoAt === "function") {
+            nativeBridge.openNativeVideoAt(streamUrl, file?.name || "Video", Number.isFinite(resumeAt) && resumeAt > 0 ? resumeAt : 0);
+        } else {
+            nativeBridge.openNativeVideo(streamUrl, file?.name || "Video");
+        }
         applyInitialNativeSettings();
 
         return () => {
@@ -616,7 +633,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             nativeStateRef.current = null;
             nativeBridge.closeNativeVideo?.();
         };
-    }, [active, file?.name, isNativeMedia3, nativeBridge, setVideoAspect, streamUrl]);
+    }, [active, file?.name, isNativeMedia3, nativeBridge, resumeAt, setVideoAspect, streamUrl]);
 
     useEffect(() => {
         if (!isNativeMedia3) return;
@@ -1004,48 +1021,69 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [duration, isNativeMedia3, nativeBridge, updateBuffered]);
 
     const resumeAppliedRef = useRef(false);
-    const lastSavedPositionRef = useRef(null);
+    const lastQueuedPositionRef = useRef(null);
     const playbackWasStartedRef = useRef(false);
     const activityTokenRef = useRef(getToken());
-    const playbackSnapshotRef = useRef(null);
-    playbackSnapshotRef.current = {currentTime, duration, active, playing};
-    if (playing) playbackWasStartedRef.current = true;
-    const activityWritePendingRef = useRef(false);
+    const endedRef = useRef(false);
+    if (playing) {
+        playbackWasStartedRef.current = true;
+        endedRef.current = false;
+    }
 
     useEffect(() => {
         if (!active || resumeAppliedRef.current || !activityFileId || !Number.isFinite(duration) || duration <= 0) return;
-        if (Number.isFinite(resumeAt) && resumeAt >= 5 && resumeAt < duration - 5) {
-            if (!seekTo(resumeAt)) return;
+        if (Number.isFinite(resumeAt) && resumeAt > 0 && resumeAt < duration) {
+            // A new Android bridge starts at the saved position before prepare.
+            // Older APKs and browsers seek once the real duration is available.
+            if (!(isNativeMedia3 && typeof nativeBridge.openNativeVideoAt === "function")) {
+                try { if (!seekTo(resumeAt)) return; } catch { return; }
+            }
         }
         resumeAppliedRef.current = true;
-    }, [active, activityFileId, duration, resumeAt, seekTo]);
+    }, [active, activityFileId, duration, isNativeMedia3, nativeBridge, resumeAt, seekTo]);
+
+    const savePlayback = useCallback((finished = false, exact = false) => {
+        if (finished) endedRef.current = true;
+        if (!activityFileId || !resumeAppliedRef.current || !playbackWasStartedRef.current || activityTokenRef.current !== getToken()) return;
+        const snapshot = playbackSnapshotRef.current;
+        if (!snapshot) return;
+        const length = Number(snapshot.duration);
+        const position = endedRef.current ? 0 : Math.min(Number(snapshot.currentTime), length);
+        if (!Number.isFinite(position) || !Number.isFinite(length) || length <= 0 || position < 0) return;
+        if (lastQueuedPositionRef.current !== null &&
+            (exact ? lastQueuedPositionRef.current === position : Math.abs(lastQueuedPositionRef.current - position) < 0.5)) return;
+        lastQueuedPositionRef.current = position;
+        void queuePlaybackCheckpoint(activityFileId, {position_seconds: position, duration_seconds: length}, activityTokenRef.current)
+            .catch(() => {
+                if (lastQueuedPositionRef.current === position) lastQueuedPositionRef.current = null;
+            });
+    }, [activityFileId]);
+
+    nativeCheckpointRef.current = (finished) => savePlayback(finished, true);
 
     useEffect(() => {
         if (!activityFileId || !active) return undefined;
-        const save = () => {
-            const snapshot = playbackSnapshotRef.current;
-            if (!snapshot || activityWritePendingRef.current || !resumeAppliedRef.current || !playbackWasStartedRef.current || activityTokenRef.current !== getToken()) return;
-            const position = Number(snapshot.currentTime);
-            const length = Number(snapshot.duration);
-            if (!Number.isFinite(position) || !Number.isFinite(length) || length <= 0 || position < 0 || position > length) return;
-            if (lastSavedPositionRef.current === null && position < 5) return;
-            if (lastSavedPositionRef.current !== null && Math.abs(lastSavedPositionRef.current - position) < 2 &&
-                (length - position > 5 || length - lastSavedPositionRef.current <= 5)) return;
-            activityWritePendingRef.current = true;
-            void updateFileActivity(activityFileId, {position_seconds: position, duration_seconds: length}, activityTokenRef.current)
-                .then(() => { lastSavedPositionRef.current = position; })
-                .catch(() => { /* Retry on the next checkpoint, never interrupt playback. */ })
-                .finally(() => { activityWritePendingRef.current = false; });
+        const captureBrowser = () => {
+            const video = videoRef.current;
+            if (!isNativeMedia3 && video && Number.isFinite(video.duration) && video.duration > 0 && Number.isFinite(video.currentTime)) {
+                playbackSnapshotRef.current = {currentTime: video.currentTime, duration: video.duration};
+            }
         };
-        const timer = window.setInterval(save, 15000);
-        const onHidden = () => { if (document.visibilityState === "hidden") save(); };
+        const checkpoint = (exact = false) => { captureBrowser(); savePlayback(false, exact); };
+        const timer = window.setInterval(() => checkpoint(), 15000);
+        const onHidden = () => { if (document.visibilityState === "hidden") checkpoint(true); };
+        const onPageHide = () => checkpoint(true);
         document.addEventListener("visibilitychange", onHidden);
+        window.addEventListener("pagehide", onPageHide);
         return () => {
             window.clearInterval(timer);
             document.removeEventListener("visibilitychange", onHidden);
-            save();
+            window.removeEventListener("pagehide", onPageHide);
+            // Native cleanup may already have released Media3. Use its last
+            // delivered timeline sample (250 ms), not a reset player position.
+            savePlayback(false, true);
         };
-    }, [activityFileId, active]);
+    }, [activityFileId, active, isNativeMedia3, savePlayback]);
 
     const seekBy = useCallback((seconds, feedback = true) => {
         if (isNativeMedia3) {
@@ -2120,10 +2158,23 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                     if (Number.isFinite(event.currentTarget.duration)) setDuration(event.currentTarget.duration);
                     updateBuffered();
                 }}
-                onTimeUpdate={(event) => { const position = event.currentTarget.currentTime || 0; setCurrentTime(position); updateBuffered(); }}
+                onTimeUpdate={(event) => {
+                    const video = event.currentTarget;
+                    const position = video.currentTime || 0;
+                    if (Number.isFinite(video.duration) && video.duration > 0) playbackSnapshotRef.current = {currentTime: position, duration: video.duration};
+                    setCurrentTime(position); updateBuffered();
+                }}
+                onSeeked={(event) => {
+                    const video = event.currentTarget;
+                    if (Number.isFinite(video.duration) && video.duration > 0) playbackSnapshotRef.current = {currentTime: video.currentTime, duration: video.duration};
+                    if (video.paused) savePlayback(false, true);
+                }}
                 onProgress={updateBuffered}
-                onPlay={() => { setPlaying(true); setBuffering(false); clearBufferWatchdog(); revealControls(); }}
-                onPause={() => {
+                onPlay={() => { playbackWasStartedRef.current = true; endedRef.current = false; setPlaying(true); setBuffering(false); clearBufferWatchdog(); revealControls(); }}
+                onPause={(event) => {
+                    const video = event.currentTarget;
+                    if (Number.isFinite(video.duration) && video.duration > 0) playbackSnapshotRef.current = {currentTime: video.currentTime, duration: video.duration};
+                    savePlayback(video.ended, true);
                     setPlaying(false);
                     setBuffering(false);
                     clearBufferWatchdog();
@@ -2134,7 +2185,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 onStalled={() => { setBuffering(true); armBufferWatchdog(); }}
                 onCanPlay={() => { setBuffering(false); clearBufferWatchdog(); }}
                 onPlaying={() => { setBuffering(false); clearBufferWatchdog(); }}
-                onEnded={() => { setPlaying(false); setBuffering(false); clearBufferWatchdog(); setControlsVisible(true); }}
+                onEnded={(event) => {
+                    const video = event.currentTarget;
+                    if (Number.isFinite(video.duration) && video.duration > 0) playbackSnapshotRef.current = {currentTime: video.duration, duration: video.duration};
+                    savePlayback(true, true);
+                    setPlaying(false); setBuffering(false); clearBufferWatchdog(); setControlsVisible(true);
+                }}
                 onVolumeChange={(event) => {
                     if (!audioGainRef.current) {
                         volumeRef.current = event.currentTarget.volume;
@@ -2340,6 +2396,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
     const [privateFilePending, setPrivateFilePending] = useState(true);
     const [privateFileError, setPrivateFileError] = useState("");
     const [libraryActivity, setLibraryActivity] = useState(null);
+    const [resumeLookup, setResumeLookup] = useState(null);
     const [favoriteSaving, setFavoriteSaving] = useState(false);
     const [favoriteError, setFavoriteError] = useState("");
     const favoriteBusyRef = useRef(false);
@@ -2383,9 +2440,22 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         setLibraryActivity(null);
         setFavoriteError("");
         const token = getToken();
-        void updateFileActivity(fileId, {opened: true}, token)
-            .then(data => { if (!cancelled && token === getToken()) setLibraryActivity(data); })
-            .catch(() => { if (!cancelled) setFavoriteError("Library unavailable. Reopen the file to retry."); });
+        void waitForPlaybackCheckpoint(fileId, token)
+            .then(() => {
+                if (cancelled) return null;
+                return updateFileActivity(fileId, {opened: true}, token);
+            })
+            .then(data => {
+                if (cancelled || !data || token !== getToken()) return;
+                setLibraryActivity(data);
+                setResumeLookup({fileId, position: Number(data.position_seconds) || 0, available: true});
+            })
+            .catch(() => {
+                if (cancelled) return;
+                setFavoriteError("Library unavailable. Reopen the file to retry.");
+                // Do not overwrite a saved checkpoint that could not be read.
+                setResumeLookup({fileId, position: 0, available: false});
+            });
         return () => { cancelled = true; };
     }, [active, fileId, publicToken, privateFile]);
 
@@ -3009,10 +3079,14 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                         </div>) : error ? (<div className="flex h-full flex-col items-center justify-center gap-2 text-center">
                         <span className="material-symbols-outlined text-[40px] text-[#ff6369]" aria-hidden="true">error</span>
                         <p className="text-sm text-[#ff6369]">{error}</p>
+                    </div>) : !publicToken && fileId && resumeLookup?.fileId !== fileId ? (<div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                        <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
+                        Restoring playback position…
                     </div>) : !source ? (<div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                         <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                         {status}
                     </div>) : (<div className="flex h-full w-full min-h-0 flex-col">
+                        {!publicToken && resumeLookup?.available === false && <p role="status" className="shrink-0 px-3 py-1 text-xs text-[#eec666]">Saved playback position unavailable. Playback history will not be updated in this session.</p>}
                         <div className="min-h-0 min-w-0 flex-1">
                             <VideoPlayer
                                 key={source.streamUrl}
@@ -3021,8 +3095,8 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                                 heightClass="h-full"
                                 active={active}
                                 onFullscreenChange={handleVideoFullscreenChange}
-                                activityFileId={publicToken ? null : fileId}
-                                resumeAt={publicToken ? 0 : Number(searchParams.get("resume") || 0)}
+                                activityFileId={!publicToken && resumeLookup?.available ? fileId : null}
+                                resumeAt={publicToken ? 0 : resumeLookup?.position || 0}
                             />
                         </div>
                     </div>)}

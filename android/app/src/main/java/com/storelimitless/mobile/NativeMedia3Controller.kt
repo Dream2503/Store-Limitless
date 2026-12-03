@@ -96,7 +96,8 @@ internal class NativeMedia3Controller(
         }
     }
 
-    fun open(streamUrl: String, filename: String) {
+    fun open(streamUrl: String, filename: String, positionSeconds: Double = 0.0) {
+        val startMs = if (positionSeconds.isFinite()) (positionSeconds.coerceIn(0.0, 315360000.0) * 1000.0).toLong() else 0L
         activity.runOnUiThread {
             if (!isAllowedStreamUrl(streamUrl)) {
                 dispatchEvent(EVENT_ERROR, JSONObject().put("message", "This video link cannot be played by StoreLimitless.").toString())
@@ -105,7 +106,7 @@ internal class NativeMedia3Controller(
 
             if (activeUrl == streamUrl && player != null) {
                 val current = player
-                current?.seekTo(0L)
+                current?.seekTo(startMs)
                 current?.play()
                 current?.let {
                     publishTracks(it.currentTracks)
@@ -384,7 +385,7 @@ internal class NativeMedia3Controller(
                 }
                 val source = ProgressiveMediaSource.Factory(httpFactory, extractorsFactory)
                     .createMediaSource(mediaItem)
-                exo.setMediaSource(source)
+                exo.setMediaSource(source, startMs)
                 exo.playWhenReady = true
                 Log.i(
                     TAG,

@@ -31,7 +31,7 @@ _MODES = {
     "all": ("TRUE", "lower(f.name), f.id"),
     "favorites": ("a.favorite IS TRUE", "lower(f.name), f.id"),
     "recent": ("a.last_opened IS NOT NULL", "a.last_opened DESC, f.id DESC"),
-    "continue": ("a.position_seconds >= 5 AND a.duration_seconds > 0 AND a.position_seconds < a.duration_seconds - 5", "a.playback_updated DESC NULLS LAST, f.id DESC"),
+    "continue": ("a.position_seconds > 0 AND a.duration_seconds > 0 AND a.position_seconds < a.duration_seconds", "a.playback_updated DESC NULLS LAST, f.id DESC"),
     "videos": ("(left(lower(f.type), 6) = 'video/' OR lower(f.name) ~ '[.](mkv|mp4|webm|mov|avi|m4v|ts|mpeg|mpg)$')", "lower(f.name), f.id"),
     "music": ("(left(lower(f.type), 6) = 'audio/' OR lower(f.name) ~ '[.](mp3|flac|wav|m4a|ogg|opus|aac)$')", "lower(f.name), f.id"),
     "photos": ("(left(lower(f.type), 6) = 'image/' OR lower(f.name) ~ '[.](jpg|jpeg|png|gif|webp|avif|heic|bmp)$')", "lower(f.name), f.id"),
@@ -97,7 +97,7 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
     if position is not None:
         if not isfinite(position) or not isfinite(duration) or not 0 <= position <= duration <= 315360000 or duration <= 0:
             raise HTTPException(422, "Invalid playback position")
-        if duration - position <= 5:
+        if position >= duration:
             position = 0
     with POOL.connection() as connection:
         owned = connection.execute(

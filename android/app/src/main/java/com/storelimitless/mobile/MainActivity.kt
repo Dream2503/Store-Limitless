@@ -1232,6 +1232,11 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun openNativeVideoAt(streamUrl: String, filename: String, positionSeconds: Double) {
+            nativeMedia3Controller.open(streamUrl, filename.take(512), positionSeconds)
+        }
+
+        @JavascriptInterface
         fun isHostedBackend(): Boolean = BackendSelection.isRemote
 
         @JavascriptInterface

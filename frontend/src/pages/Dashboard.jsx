@@ -3044,14 +3044,13 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             onMove={(items, destinationPath) => moveItemsToDirectory(items, destinationPath)}
         />)}
         {showSessions && <SessionsModal onClose={() => setShowSessions(false)}/>}
-        {showLibrary && <LibraryModal onClose={() => setShowLibrary(false)} onOpen={(item, resume) => {
+        {showLibrary && <LibraryModal onClose={() => setShowLibrary(false)} onOpen={(item) => {
             setShowLibrary(false);
             const path = folderPathToRoute(item.directory || "/home");
             try {
                 sessionStorage.setItem(DASHBOARD_SELECTION_STORAGE_KEY, JSON.stringify({pathname: path}));
             } catch { /* Navigation still works without session storage. */ }
-            const suffix = resume ? "?resume=" + encodeURIComponent(String(item.position_seconds || 0)) : "";
-            navigate("/view/" + encodeURIComponent(item.id) + suffix);
+            navigate("/view/" + encodeURIComponent(item.id));
         }}/>}
         {showStorageAnalyzer && <StorageAnalyzer
             files={files}

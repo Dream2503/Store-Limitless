@@ -26,6 +26,30 @@ export async function updateFileActivity(fileId, patch, token = getToken()) {
     }
 }
 
+// A closing viewer may still be writing when the same file is opened again.
+// Serialize writes per login/file and wait for them before reading the resume point.
+const playbackWrites = new Map();
+const playbackKey = (fileId, token) => JSON.stringify([token, String(fileId)]);
+
+export function queuePlaybackCheckpoint(fileId, patch, token) {
+    const key = playbackKey(fileId, token);
+    const previous = playbackWrites.get(key) || Promise.resolve();
+    const next = previous.catch(() => {}).then(() => updateFileActivity(fileId, patch, token));
+    playbackWrites.set(key, next);
+    const release = () => { if (playbackWrites.get(key) === next) playbackWrites.delete(key); };
+    next.then(release, release);
+    return next;
+}
+
+export async function waitForPlaybackCheckpoint(fileId, token) {
+    const key = playbackKey(fileId, token);
+    while (playbackWrites.has(key)) {
+        const pending = playbackWrites.get(key);
+        await pending.catch(() => {});
+        if (playbackWrites.get(key) === pending) playbackWrites.delete(key);
+    }
+}
+
 export default function LibraryModal({onClose, onOpen}) {
     const [mode, setMode] = useState("favorites");
     const [search, setSearch] = useState("");

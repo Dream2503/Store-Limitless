@@ -540,6 +540,7 @@ async def register_upload_batch(batch_id: str, *, username: str, name: str, kind
         "cancelled": False,
         "paused": False,
         "created_at": time(),
+        "instance": INSTANCE_ID,
     }
     await Redis.set_json(upload_batch_key(batch_id), metadata)
     await Redis.redis.sadd(user_upload_batches_key(username), batch_id)
@@ -842,6 +843,13 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
 
         # A previous backend cannot resume browser File handles or native
         # producers. Preserve terminal history and unconfirmed selection tasks.
+        if (metadata.get("instance") != INSTANCE_ID and not metadata.get("child_job_ids")
+                and metadata.get("status") not in {"completed", "error", "cancelled"}
+                and not (metadata.get("status") == "queued" and metadata.get("torrent_files"))):
+            metadata = await update_upload_batch(batch_id, username, status="error",
+                message="Upload failed: backend restarted; submit the transfer again",
+                items=[dict(item, status="error", message="Transfer interrupted by backend restart")
+                       for item in metadata.get("items", [])])
         for child_id in metadata.get("child_job_ids", []):
             child = await get_upload_job_metadata(str(child_id))
             if child and child.get("instance") != INSTANCE_ID and not upload_worker_active(str(child_id)):
@@ -1569,6 +1577,10 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
         batches.append({
             "queue_position": queue_position,
             "awaiting_selection": status == "queued" and not current_job_id and bool(metadata.get("torrent_files")),
+            "transfer_stage": ("awaiting_selection" if status == "queued" and not current_job_id and metadata.get("torrent_files")
+                else "disk_waiting" if queue_position is not None and queue_position > 0
+                else "inspecting" if current_message.lower().startswith(("checking required", "inspecting"))
+                else status),
             "browser_ready": browser_ready,
             "batch_id": batch_id,
             "name": str(metadata.get("name") or "Upload task"),

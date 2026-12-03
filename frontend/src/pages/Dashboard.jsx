@@ -187,7 +187,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         pauseUploadJob,
         resumeUploadJob,
         clearAllUploadJobs,
-    } = useUploadJobs(refreshDirectory, active);
+    } = useUploadJobs(refreshDirectory, location.pathname !== "/upload-tray");
     const [showFolderModal, setShowFolderModal] = useState(false);
     const [showUploadModal, setShowUploadModal] = useState(false);
     const [shareDialog, setShareDialog] = useState(null);

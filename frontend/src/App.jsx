@@ -129,7 +129,7 @@ function PersistentRoutePages() {
         };
     }, [hasStoredSession, location, navigate]);
 
-    const shouldMountDashboard = hasStoredSession && (keepDashboardMounted || isDashboardRoute);
+    const shouldMountDashboard = hasStoredSession && (keepDashboardMounted || isDashboardRoute || location.pathname === "/upload");
     // The dashboard stays mounted to preserve its cached state and upload tray. A
     // file viewer is intentionally route-scoped: leaving it fully unmounts PDF.js,
     // media elements, and its full-screen layer before the directory is shown again.

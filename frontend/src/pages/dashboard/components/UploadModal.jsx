@@ -133,12 +133,15 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
      */
     const waitForBatchItemCompletion = (batchContext, cancelToken = null) => new Promise((resolve, reject) => {
         let settled = false;
+        let lastSeenAt = Date.now();
+        let timer = null;
 
         const wakeOnControlChange = () => checkSnapshot(window.__storeLimitlessUploadBatchesSnapshot);
 
         const finish = (error = null) => {
             if (settled) return;
             settled = true;
+            if (timer !== null) window.clearInterval(timer);
             window.removeEventListener("storelimitless:upload-batches-snapshot", handleSnapshot);
             if (Array.isArray(cancelToken?.pauseWaiters)) {
                 const waiterIndex = cancelToken.pauseWaiters.indexOf(wakeOnControlChange);
@@ -158,6 +161,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             const batches = Array.isArray(snapshot) ? snapshot : [];
             const batch = batches.find((entry) => String(entry.batch_id) === String(batchContext.batchId));
             if (!batch) return;
+            lastSeenAt = Number(window.__storeLimitlessUploadSnapshotAt) || Date.now();
 
             const batchStatus = String(batch.status || "queued").toLowerCase();
             const item = Array.isArray(batch.items) ? batch.items[batchContext.itemIndex] : null;
@@ -179,6 +183,10 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             if (!Array.isArray(cancelToken.pauseWaiters)) cancelToken.pauseWaiters = [];
             cancelToken.pauseWaiters.push(wakeOnControlChange);
         }
+        timer = window.setInterval(() => {
+            if (Date.now() - lastSeenAt > 120000) finish(new Error("Upload task status unavailable; check the tray before retrying"));
+            else checkSnapshot(window.__storeLimitlessUploadBatchesSnapshot);
+        }, 5000);
         checkSnapshot(window.__storeLimitlessUploadBatchesSnapshot);
     });
 
@@ -442,9 +450,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
         let batchTransfer = null;
         let cancelToken = {cancelled: false, paused: false, pauseWaiters: []};
 
-        let isQueueRunner = false;
-        let sharedFileQueue = null;
-
         try {
             const batchItemPayload = (item) => {
                 const relativeParts = String(item.relativePath || "").split("/").filter(Boolean);
@@ -580,7 +585,11 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                     try {
                         await createBatch(item.name, [payload]);
                     } catch (error) {
-                        console.error("Could not register file task:", item.name, error);
+                        window.dispatchEvent(new CustomEvent("storelimitless:upload-batch-created", {
+                            detail: {jobId: `local-failure:${crypto.randomUUID()}`, name: item.name, kind: "file",
+                                directory: payload.directory, totalItems: 1, localFailure: true,
+                                message: String(error.message || error), items: [{...payload, status: "error"}]},
+                        }));
                         continue;
                     }
                     const task = createdTasks.at(-1);
@@ -619,17 +628,24 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                     }
                     workers.push((async () => {
                         try {
+                            const startedWaiting = Date.now();
+                            let lastSeenAt = startedWaiting;
                             while (true) {
+                                if (localStorage.getItem("token") !== token) throw new Error("Upload session changed; submit the file again");
                                 if (cancelled()) throw new Error("Upload cancelled");
                                 await waitWhilePaused(control);
                                 const snapshot = window.__storeLimitlessUploadBatchesSnapshot || [];
                                 const batch = snapshot.find((entry) => String(entry.batch_id) === id);
                                 const state = batch?.items?.[0]?.status;
+                                if (batch) lastSeenAt = Number(window.__storeLimitlessUploadSnapshotAt) || lastSeenAt;
+                                if (Date.now() - lastSeenAt > 120000) {
+                                    throw new Error("Upload status unavailable or task lost; submit the file again");
+                                }
                                 if (["error", "cancelled", "failed"].includes(state) || ["error", "cancelled"].includes(batch?.status)) {
                                     throw new Error(batch?.items?.[0]?.message || batch?.message || "Upload failed");
                                 }
                                 if (batch?.browser_ready) break;
-                                await sleep(250);
+                                await sleep(500);
                             }
                             await uploadFileInChunks(childId, item.file, directUploadApiUrl, control, task.transfer.xhrs, cancelled);
                             await waitForBatchItemCompletion({batchId: id, itemIndex: 0}, control);
@@ -681,18 +697,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             batchId = batchIds[0];
             batchTransfer = createdTasks[0].transfer;
             cancelToken = batchTransfer.cancelToken;
-            if (uploadMode === "file") {
-                isQueueRunner = true;
-                sharedFileQueue = {
-                    batchId,
-                    transfer: batchTransfer,
-                    items: queueItems,
-                    token,
-                    pendingAppends: 0,
-                    accepting: true,
-                };
-                window.__storeLimitlessFileUploadQueue = sharedFileQueue;
-            }
 
             /**
              * Publish the complete file queue and the active item's progress. Browser File
@@ -708,46 +712,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                     batchUpdates.status = "paused";
                     batchUpdates.message = "Paused by you";
                 }
-                if (uploadMode === "file") {
-                    const itemIndex = Math.max(0, Math.min(queueItems.length - 1,
-                        Number.isInteger(Number(batchUpdates.item_index)) ? Number(batchUpdates.item_index) : activeQueueIndex));
-                    if (Array.isArray(batchUpdates.items) && batchUpdates.items.length) {
-                        if (batchUpdates.items.length === queueItems.length) {
-                            batchUpdates.items.forEach((item, index) => {
-                                queueItems[index] = {...queueItems[index], ...item};
-                            });
-                        } else {
-                            queueItems[itemIndex] = {...queueItems[itemIndex], ...batchUpdates.items[0]};
-                        }
-                    }
-                    if (queueItems[itemIndex]) {
-                        const currentItem = queueItems[itemIndex];
-                        if (batchUpdates.item_status != null) currentItem.status = String(batchUpdates.item_status);
-                        if (batchUpdates.item_message != null) currentItem.message = String(batchUpdates.item_message);
-                        if (batchUpdates.item_transfer != null) currentItem.transfer = Number(batchUpdates.item_transfer) || 0;
-                        if (batchUpdates.item_total != null) currentItem.total = Number(batchUpdates.item_total) || 0;
-                        if (batchUpdates.item_progress != null) currentItem.progress = Number(batchUpdates.item_progress) || 0;
-                    }
-                    const sparseProgressKeys = [
-                        "item_index", "item_status", "item_transfer", "item_total", "item_progress", "item_message",
-                    ];
-                    const isSparseProgressUpdate = batchUpdates.item_transfer != null
-                        && Object.keys(batchUpdates).every((key) => sparseProgressKeys.includes(key));
-
-                    if (!isSparseProgressUpdate) {
-                        batchUpdates.items = queueItems.map(batchItemPayload);
-                        batchUpdates.total_items = queueItems.length;
-                        batchUpdates.completed_items = queueItems.filter((item) => item.status === "completed").length;
-                        if (batchUpdates.current_index == null) batchUpdates.current_index = activeQueueIndex;
-
-                        delete batchUpdates.item_index;
-                        delete batchUpdates.item_status;
-                        delete batchUpdates.item_message;
-                        delete batchUpdates.item_transfer;
-                        delete batchUpdates.item_total;
-                        delete batchUpdates.item_progress;
-                    }
-                } else {
+                {
                     // Link imports still use one tray task per submitted link.
                     if (batchUpdates.item_index != null) batchUpdates.item_index = 0;
                     if (batchUpdates.current_index != null) {
@@ -937,302 +902,36 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             }
 
             /** Create one child upload job, and fully finish it before starting the next item. */
-            const createJob = async (selectedFile, selectedLink = "", destinationDirectory = directory, displayName = selectedFile?.name || selectedLink, itemNumber = 1) => {
-                const isItemCancelled = () => uploadMode === "file"
-                    && batchTransfer?.cancelledItemIndexes?.has(itemNumber - 1);
+            const createJob = async (selectedLink, destinationDirectory = directory, displayName = selectedLink) => {
                 await waitWhilePaused(cancelToken);
                 if (cancelToken.cancelled) throw new Error("Upload task was cancelled.");
-                if (isItemCancelled()) throw new Error("File upload was cancelled.");
-
-                // Resolve the direct tunnel before creating a child job. If discovery
-                // fails, no orphaned "Waiting for upload" child is left in Redis.
-                const directUploadApiUrl = uploadMode === "file"
-                    ? await getDirectUploadApiUrl()
-                    : API_URL;
-                let response;
-                if (uploadMode === "file") {
-                    response = await fetch(`${API_URL}/auth/upload`, {
-                        method: "POST", headers: {
-                            Authorization: `Bearer ${token}`,
-                            "X-File-Name": selectedFile.name,
-                            "X-File-Size": String(selectedFile.size),
-                            "X-Upload-Batch-Id": batchId,
-                            "X-Directory": destinationDirectory,
-                        },
-                    });
-                } else {
-                    const params = new URLSearchParams({
-                        link: selectedLink, directory: destinationDirectory, batch_id: batchId
-                    });
-                    if (selectedLink.toLowerCase().startsWith("magnet:?")) {
-                        const selectedIndexes = torrentSelections[selectedLink];
-                        if (Array.isArray(selectedIndexes) && selectedIndexes.length) {
-                            params.set("selected_files", JSON.stringify(selectedIndexes));
-                        }
-                    }
-                    response = await fetch(`${API_URL}/auth/upload-link?${params.toString()}`, {
-                        method: "POST", headers: {Authorization: `Bearer ${token}`},
-                    });
-                }
-
-                if (!response.ok) {
-                    let errorMessage = `Upload setup failed (${response.status})`;
-                    try {
-                        const errorData = await response.json();
-                        errorMessage = errorData.detail || errorData.error || errorMessage;
-                    } catch {
-                        // Keep the HTTP status message when the response is not JSON.
-                    }
-                    throw new Error(`${selectedFile?.name ? `${selectedFile.name}: ` : ""}${errorMessage}`);
-                }
-
-                const jobResult = await response.json();
-                const {job_id: jobId} = jobResult;
-                if (!jobId) throw new Error("The server did not return an upload job ID.");
-                const resolvedDisplayName = String(jobResult.file_name || displayName);
-                if (isItemCancelled()) {
-                    try {
-                        await fetch(`${API_URL}/auth/upload-jobs/${encodeURIComponent(jobId)}/cancel`, {
-                            method: "POST",
-                            headers: {Authorization: `Bearer ${token}`},
-                        });
-                    } catch (cancelError) {
-                        console.error("Could not cancel newly registered child upload:", cancelError);
-                    }
-                    throw new Error("File upload was cancelled.");
-                }
-                const isStoreLimitlessCopy = jobResult.import_type === "storelimitless-copy";
-                batchTransfer.activeJobId = jobId;
-                await publishBatch({
-                    status: "uploading",
-                    current_index: itemNumber - 1,
-                    current_job_id: jobId,
-                    current_name: resolvedDisplayName,
-                    item_index: itemNumber - 1,
-                    item_status: "uploading",
-                    item_message: isStoreLimitlessCopy ? "Copying existing storage references" : "Uploading",
-                    items: [{
-                        ...(queueItems[itemNumber - 1] || {}),
-                        name: resolvedDisplayName,
-                        size: Math.max(0, Number(selectedFile?.size) || Number(jobResult.file_size) || Number(queueItems[itemNumber - 1]?.size) || 0),
-                        status: "uploading",
-                        message: isStoreLimitlessCopy ? "Copying existing storage references" : "Uploading",
-                    }],
-                    message: isStoreLimitlessCopy ? "Copying StoreLimitless file reference" : `Uploading ${itemNumber} of ${queueItems.length}`
+                const params = new URLSearchParams({link: selectedLink, directory: destinationDirectory, batch_id: batchId});
+                const response = await fetch(`${API_URL}/auth/upload-link?${params}`, {
+                    method: "POST", headers: {Authorization: `Bearer ${token}`},
+                    signal: AbortSignal.timeout(30000),
                 });
-                if (uploadMode === "file") {
-                    try {
-                        await waitWhilePaused(batchTransfer);
-                        await uploadFileInChunks(jobId, selectedFile, directUploadApiUrl, cancelToken, batchTransfer.xhrs, isItemCancelled);
-                        await waitWhilePaused(batchTransfer);
-                        if (cancelToken.cancelled) throw new Error("Upload task was cancelled.");
-                        // Sending browser chunks is not enough: wait until remote storage
-                        // confirms completion before the next queued file starts.
-                        await waitForBatchItemCompletion({batchId, itemIndex: itemNumber - 1}, cancelToken);
-                    } catch (error) {
-                        const wasCancelled = cancelToken.cancelled || isItemCancelled() || /cancelled/i.test(error instanceof Error ? error.message : "");
-                        if (!wasCancelled) {
-                            const currentToken = localStorage.getItem("token");
-                            if (currentToken) {
-                                try {
-                                    await fetch(`${API_URL}/auth/upload-jobs/${encodeURIComponent(jobId)}/fail`, {
-                                        method: "POST", headers: {
-                                            Authorization: `Bearer ${currentToken}`, "Content-Type": "application/json",
-                                        }, body: JSON.stringify({message: error instanceof Error ? error.message : "Browser file transfer failed"}),
-                                    });
-                                } catch (reportError) {
-                                    console.error("Could not publish upload failure to the account:", reportError);
-                                }
-                            }
-                        }
-                        throw error;
-                    } finally {
-                        batchTransfer.activeJobId = "";
+                const jobResult = await response.json().catch(() => ({}));
+                if (!response.ok || !jobResult.job_id) {
+                    throw new Error(jobResult.detail || `Upload setup failed (${response.status})`);
+                }
+                const jobId = String(jobResult.job_id);
+                batchTransfer.activeJobId = jobId;
+                try {
+                    if (cancelToken.cancelled) {
+                        await fetch(`${API_URL}/auth/upload-jobs/${encodeURIComponent(jobId)}/cancel`, {
+                            method: "POST", headers: {Authorization: `Bearer ${token}`},
+                        }).catch(() => {});
+                        throw new Error("Upload task was cancelled.");
                     }
-                } else {
-                    try {
-                        await waitForBatchItemCompletion({batchId, itemIndex: itemNumber - 1}, cancelToken);
-                    } finally {
-                        batchTransfer.activeJobId = "";
-                    }
+                    // Backend owns all child status after registration.
+                    await waitForBatchItemCompletion({batchId, itemIndex: 0}, cancelToken);
+                } finally {
+                    batchTransfer.activeJobId = "";
                 }
                 return jobResult;
             };
 
-            let successfulItems = 0;
-
-            if (uploadMode === "file") {
-                // Consume a growing shared queue. New file selections append to the same
-                // array while this worker is active, so only this loop can start a file.
-                let index = 0;
-                while (true) {
-                    if (index >= queueItems.length) {
-                        if (sharedFileQueue && Number(sharedFileQueue.pendingAppends) > 0) {
-                            await sleep(150);
-                            continue;
-                        }
-                        if (sharedFileQueue) sharedFileQueue.accepting = false;
-                        break;
-                    }
-
-                    activeQueueIndex = index;
-                    batchId = batchIds[0];
-                    batchTransfer = sharedFileQueue?.transfer || window.__storeLimitlessUploadTransfers?.get(batchId);
-                    if (!batchTransfer) throw new Error("The shared upload queue is no longer available.");
-                    cancelToken = batchTransfer.cancelToken;
-                    const queueItem = queueItems[index];
-                    const selectedFile = queueItem.file;
-                    const relativePath = String(queueItem.relativePath || queueItem.name || selectedFile?.name || "Upload");
-                    if (!selectedFile) {
-                        queueItem.status = "error";
-                        queueItem.message = "The browser file is no longer available";
-                        index += 1;
-                        continue;
-                    }
-
-                    if (batchTransfer.cancelledItemIndexes?.has(index)) {
-                        queueItem.status = "cancelled";
-                        queueItem.message = "Cancelled by you";
-                        batchTransfer.cancelledItemIndexes.delete(index);
-                        index += 1;
-                        continue;
-                    }
-
-                    if (cancelToken.cancelled) {
-                        queueItem.status = "cancelled";
-                        queueItem.message = "Cancelled";
-                        index += 1;
-                        continue;
-                    }
-
-                    setQueueProgress({current: index + 1, total: queueItems.length});
-                    const parts = relativePath.split("/").filter(Boolean);
-                    parts.pop();
-                    const baseDirectory = String(queueItem.baseDirectory || directory).replace(/\/$/, "");
-                    const destinationDirectory = parts.length ? `${baseDirectory}/${parts.join("/")}` : baseDirectory;
-
-                    try {
-                        await publishBatch({
-                            items: [{...queueItem, status: "uploading", message: "Queued in browser"}],
-                            total_items: queueItems.length,
-                            status: "uploading",
-                            current_index: index,
-                            current_job_id: "",
-                            current_name: relativePath,
-                            item_index: index,
-                            item_status: "uploading",
-                            item_message: "Uploading",
-                            message: `Uploading ${index + 1} of ${queueItems.length}`,
-                        });
-                        // This single start update also commits the previous item's
-                        // locally recorded completion, replacing a separate PATCH.
-                        await createJob(
-                            selectedFile,
-                            "",
-                            destinationDirectory,
-                            relativePath,
-                            index + 1
-                        );
-                        successfulItems += 1;
-
-                        // Persist this file's terminal state before the worker advances.
-                        // This prevents the next child's start update from making the prior
-                        // row appear blank or leave it in its previous transient state.
-                        const completedSize = Math.max(0, Number(selectedFile.size) || Number(queueItem.size) || 0);
-                        queueItem.status = "completed";
-                        queueItem.message = "Uploaded successfully";
-                        queueItem.size = completedSize;
-                        queueItem.transfer = completedSize;
-                        queueItem.total = completedSize;
-                        queueItem.progress = 100;
-                        queueItem.download_transfer = completedSize;
-                        queueItem.download_total = completedSize;
-                        queueItem.upload_transfer = completedSize;
-                        queueItem.upload_total = completedSize;
-
-                        try {
-                            await publishBatch({
-                                status: "uploading",
-                                current_index: index,
-                                current_job_id: "",
-                                current_name: relativePath,
-                                item_index: index,
-                                item_status: "completed",
-                                item_message: "Uploaded successfully",
-                                item_transfer: completedSize,
-                                item_total: completedSize,
-                                item_progress: 100,
-                                message: `Completed ${successfulItems} of ${queueItems.length}`,
-                            });
-                        } catch (publishError) {
-                            // The file is already committed in storage. Keep it locally
-                            // completed; the next queue update (or final batch update)
-                            // republishes the complete items array.
-                            console.error("Could not immediately persist completed upload item:", publishError);
-                        }
-
-                        window.dispatchEvent(new CustomEvent("storelimitless:upload-file-completed", {
-                            detail: {
-                                batchId,
-                                itemIndex: index,
-                                fileName: relativePath,
-                                directory: destinationDirectory,
-                            },
-                        }));
-                    } catch (error) {
-                        // A missing/unavailable tunnel registry prevents every file from
-                        // reaching FastAPI. Stop the shared queue instead of failing each
-                        // queued file one by one against the same unavailable route.
-                        if (error?.queueFatal) throw error;
-                        if (cancelToken.cancelled || batchTransfer.cancelledItemIndexes?.has(index) || /cancelled/i.test(error instanceof Error ? error.message : "")) {
-                            queueItem.status = "cancelled";
-                            queueItem.message = "Cancelled by you";
-                            batchTransfer.cancelledItemIndexes?.delete(index);
-                            index += 1;
-                            continue;
-                        }
-                        const failureMessage = error instanceof Error ? error.message : "Upload failed";
-                        try {
-                            await publishBatch({
-                                status: "uploading",
-                                current_index: index + 1,
-                                current_job_id: "",
-                                current_name: "",
-                                item_index: index,
-                                item_status: "error",
-                                item_message: failureMessage,
-                                message: failureMessage,
-                            });
-                        } catch (publishError) {
-                            if (cancelToken.cancelled || /cancelled/i.test(publishError instanceof Error ? publishError.message : "")) {
-                                queueItem.status = "cancelled";
-                                queueItem.message = "Cancelled";
-                                index += 1;
-                                continue;
-                            }
-                            throw publishError;
-                        }
-                    }
-                    index += 1;
-                }
-
-                const hasFailures = queueItems.some((item) => item.status === "error");
-                const wasCancelled = Boolean(cancelToken.cancelled);
-                await publishBatch({
-                    status: wasCancelled ? "cancelled" : hasFailures ? "error" : "completed",
-                    items: queueItems,
-                    total_items: queueItems.length,
-                    current_index: queueItems.length,
-                    current_job_id: "",
-                    current_name: "",
-                    completed_items: queueItems.filter((item) => item.status === "completed").length,
-                    message: wasCancelled
-                        ? "Upload queue cancelled"
-                        : hasFailures
-                            ? `Queue finished with errors · ${successfulItems} of ${queueItems.length} completed`
-                            : `Upload queue completed · ${successfulItems} files uploaded`,
-                });
-            } else {
+            {
                 for (const [index, selectedLink] of links.entries()) {
                     activeQueueIndex = index;
                     batchId = batchIds[index];
@@ -1257,28 +956,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                             item_message: "Queued in browser",
                             message: `Queued ${index + 1} of ${queueItems.length}`
                         });
-                        const jobResult = await createJob(null, selectedLink, directory, selectedLink, index + 1);
-                        successfulItems++;
-                        const wasStoreLimitlessCopy = jobResult?.import_type === "storelimitless-copy";
-                        const completedName = String(jobResult?.file_name || selectedLink);
-                        await publishBatch({
-                            status: "completed",
-                            current_index: 1,
-                            completed_items: 1,
-                            current_job_id: "",
-                            current_name: "",
-                            item_index: 0,
-                            item_status: "completed",
-                            item_message: wasStoreLimitlessCopy ? "Copied existing storage references" : "Uploaded successfully",
-                            items: [{
-                                ...(queueItems[index] || {}),
-                                name: completedName,
-                                size: Math.max(0, Number(jobResult?.file_size) || 0),
-                                status: "completed",
-                                message: wasStoreLimitlessCopy ? "Copied existing storage references" : "Uploaded successfully",
-                            }],
-                            message: `Completed ${successfulItems} of ${queueItems.length}`
-                        });
+                        await createJob(selectedLink, directory, selectedLink);
                     } catch (error) {
                         if (cancelToken.cancelled || /cancelled/i.test(error instanceof Error ? error.message : "")) {
                             // Cancelling one link import leaves following links queued.
@@ -1319,8 +997,8 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         const taskId = batchIds[index];
                         const taskTransfer = window.__storeLimitlessUploadTransfers?.get(taskId);
                         // The file queue has one shared task; link queues retain their per-link tasks.
-                        if (!isQueueRunner && wasCancelled && index > activeQueueIndex) continue;
-                        if (!isQueueRunner && index > activeQueueIndex && taskTransfer?.cancelToken.cancelled) continue;
+                        if (wasCancelled && index > activeQueueIndex) continue;
+                        if (index > activeQueueIndex && taskTransfer?.cancelToken.cancelled) continue;
                         if (wasCancelled && taskTransfer) taskTransfer.cancelToken.cancelled = true;
                         try {
                             await fetch(`${API_URL}/auth/upload-batches/${encodeURIComponent(taskId)}`, {
@@ -1330,11 +1008,9 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                     status: wasCancelled ? "cancelled" : "error",
                                     current_job_id: "",
                                     current_name: "",
-                                    message: isQueueRunner
-                                        ? (wasCancelled ? "Upload queue cancelled" : detail)
-                                        : index === activeQueueIndex
-                                            ? (wasCancelled ? "Upload task cancelled" : detail)
-                                            : "Not started because an earlier queue step failed",
+                                    message: index === activeQueueIndex
+                                        ? (wasCancelled ? "Upload task cancelled" : detail)
+                                        : "Not started because an earlier queue step failed",
                                 }),
                             });
                         } catch (publishError) {
@@ -1356,12 +1032,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                     notifyPauseWaiters(transfer.cancelToken);
                 }
                 if (transfers?.has(taskId)) transfers.delete(taskId);
-            }
-            if (isQueueRunner && sharedFileQueue) {
-                sharedFileQueue.accepting = false;
-                if (window.__storeLimitlessFileUploadQueue === sharedFileQueue) {
-                    delete window.__storeLimitlessFileUploadQueue;
-                }
             }
             uploadRunRef.current = false;
         }

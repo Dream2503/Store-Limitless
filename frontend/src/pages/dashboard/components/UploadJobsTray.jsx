@@ -1126,7 +1126,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
         || job.isBatchItem && job.status === "queued"
     );
     const waitingPosition = Number(job.queuePosition) > 0 && !["completed", "error", "cancelled"].includes(job.status) ? Number(job.queuePosition) : 0;
-    const hasPicker = !waitingPosition && torrents.length === 1 && job.status === "queued" && ["torrent", "http-directory", "youtube-playlist"].includes(String(torrents[0]?.sourceType || "torrent"));
+    const hasPicker = job.awaitingSelection === true && !waitingPosition && torrents.length === 1 && job.status === "queued" && ["torrent", "http-directory", "youtube-playlist"].includes(String(torrents[0]?.sourceType || "torrent"));
 
     return <article
         className="relative rounded-lg border border-[#212c25] bg-[#151d18]/50 px-3 py-2.5 transition-colors hover:border-[#2d4337] hover:bg-[#19231c]">
@@ -1549,7 +1549,7 @@ export default function UploadJobsTray({
     }, [hidden, fullscreen, maximized, uploadJobs.length, selectionJob]);
 
     function openSelection(job) {
-        if (!job || !Array.isArray(job.torrentFiles) || job.torrentFiles.length !== 1) return;
+        if (!job || !job.awaitingSelection || !Array.isArray(job.torrentFiles) || job.torrentFiles.length !== 1) return;
         promptedRef.current.add(job.jobId);
         setSelectionJob(job);
         setSelectionIndex(0);
@@ -1565,7 +1565,7 @@ export default function UploadJobsTray({
     // Once torrent metadata has resolved, prompt for file selection automatically.
     useEffect(() => {
         if (selectionJob) return;
-        const queued = uploadJobs.find((job) => job.status === "queued" && job.torrentFiles?.length === 1 && ["torrent", "http-directory", "youtube-playlist"].includes(String(job.torrentFiles[0]?.sourceType || "torrent")) && !promptedRef.current.has(job.jobId));
+        const queued = uploadJobs.find((job) => job.awaitingSelection === true && job.status === "queued" && job.torrentFiles?.length === 1 && ["torrent", "http-directory", "youtube-playlist"].includes(String(job.torrentFiles[0]?.sourceType || "torrent")) && !promptedRef.current.has(job.jobId));
         if (queued) openSelection(queued);
     }, [uploadJobs, selectionJob]);
 

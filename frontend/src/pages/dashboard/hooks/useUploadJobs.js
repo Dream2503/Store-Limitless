@@ -2,7 +2,7 @@ import {useEffect, useRef, useState} from "react";
 import {API_URL} from "../constants.js";
 import {endAuthSession, getToken} from "../utils.js";
 
-const ACTIVE_POLL_INTERVAL_MS = 100;
+const ACTIVE_POLL_INTERVAL_MS = 500;
 const IDLE_POLL_INTERVAL_MS = 5000;
 
 /** Polls account-scoped batch tasks and retains terminal results until the user dismisses them. */
@@ -54,15 +54,15 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
             const optimistic = {
                 ...batch,
                 jobId: String(batch.jobId),
-                status: "queued",
-                message: "Preparing upload",
+                status: batch.localFailure ? "error" : "queued",
+                message: batch.localFailure ? String(batch.message || "Could not register file") : "Preparing upload",
                 paused: false,
                 progress: 0,
                 transfer: 0,
                 total: 0,
                 downloadTransfer: 0,
                 downloadTotal: 0,
-                downloadActive: batch.kind === "link",
+                downloadActive: !batch.localFailure && batch.kind === "link",
                 uploadTransfer: 0,
                 uploadTotal: 0,
                 downloadSpeed: 0,
@@ -146,7 +146,9 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
             polling = true;
             nextPollAllowedAt = Date.now() + ACTIVE_POLL_INTERVAL_MS;
             try {
+                const requestedToken = getToken();
                 const response = await authenticatedFetch(`${API_URL}/auth/upload-batches`);
+                if (cancelled || requestedToken !== getToken()) return;
                 if (!response) {
                     hasActiveUploads.current = false;
                     syncNativeTransferState(false);
@@ -156,8 +158,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 if (response.status === 401) {
                     // Drop an expired/revoked token so the dashboard stops polling
                     // with credentials the API has already rejected.
-                    const rejectedToken = getToken();
-                    if (rejectedToken) endAuthSession(rejectedToken);
+                    if (requestedToken) endAuthSession(requestedToken);
                     hasActiveUploads.current = false;
                     syncNativeTransferState(false);
                     if (!cancelled) setUploadJobs([]);
@@ -176,6 +177,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 // One authenticated request returns the entire queue. Publish the same
                 // snapshot to the browser upload worker so it never polls each child job.
                 window.__storeLimitlessUploadBatchesSnapshot = payload.batches;
+                window.__storeLimitlessUploadSnapshotAt = Date.now();
                 window.dispatchEvent(new CustomEvent("storelimitless:upload-batches-snapshot", {
                     detail: payload.batches,
                 }));
@@ -186,6 +188,8 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     const normalized = {
                         jobId: String(batch.batch_id),
                         queuePosition: batch.queue_position == null ? null : Number(batch.queue_position),
+                        awaitingSelection: batch.awaiting_selection === true,
+                        transferStage: String(batch.transfer_stage || ""),
                         paused: Boolean(batch.paused) || status === "paused",
                         name: String(batch.name || "Upload task"),
                         kind: String(batch.kind || "file"),
@@ -260,7 +264,12 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 const batchById = new Map(batches.map((batch) => [batch.jobId, batch]));
                 for (const [batchId, transfer] of window.__storeLimitlessUploadTransfers?.entries?.() || []) {
                     const serverBatch = batchById.get(batchId);
-                    if (serverBatch === undefined || serverBatch.status === "cancelled") {
+                    if (serverBatch === undefined) {
+                        // A poll issued before registration can return an older
+                        // snapshot. Never cancel a newly accepted local job.
+                        continue;
+                    }
+                    if (serverBatch.status === "cancelled" || serverBatch.status === "error") {
                         transfer.cancelToken.cancelled = true;
                         transfer.cancelToken.paused = false;
                         const waiters = transfer.cancelToken.pauseWaiters?.splice?.(0) || [];
@@ -278,7 +287,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     }
                 }
 
-                if (!cancelled) setUploadJobs(visibleBatches);
+                if (!cancelled) setUploadJobs((previous) => [...previous.filter((job) => job.localFailure), ...visibleBatches]);
 
                 // Refresh destination directories after terminal states. Successful browser-file
                 // batches were auto-dismissed above; failed/cancelled tasks and link-import
@@ -350,6 +359,10 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
 
     /** Remove one terminal task from the shared tray. */
     const dismissUploadJob = (jobId) => {
+        if (String(jobId).startsWith("local-failure:")) {
+            setUploadJobs((previous) => previous.filter((job) => job.jobId !== jobId));
+            return;
+        }
         const token = getToken();
         if (!token) return;
         void fetch(`${API_URL}/auth/upload-batches/${encodeURIComponent(jobId)}`, {

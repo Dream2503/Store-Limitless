@@ -28,6 +28,7 @@ _FROM = """
       AND f.name NOT IN ('.clipboard.json', '.__folder__')
 """
 _MODES = {
+    "all": ("TRUE", "lower(f.name), f.id"),
     "favorites": ("a.favorite IS TRUE", "lower(f.name), f.id"),
     "recent": ("a.last_opened IS NOT NULL", "a.last_opened DESC, f.id DESC"),
     "continue": ("a.position_seconds >= 5 AND a.duration_seconds > 0 AND a.position_seconds < a.duration_seconds - 5", "a.playback_updated DESC NULLS LAST, f.id DESC"),
@@ -42,6 +43,8 @@ class ActivityUpdate(BaseModel):
     favorite: bool | None = None
     tags: str | None = None
     opened: bool = False
+    clear_recent: bool = False
+    clear_playback: bool = False
     position_seconds: float | None = None
     duration_seconds: float | None = None
 
@@ -74,7 +77,7 @@ def _list(username: str, mode: str, query: str, offset: int, limit: int):
 
 @router.get("/library")
 async def list_library(
-    mode: Literal["favorites", "recent", "continue", "videos", "music", "photos", "tagged"] = "favorites",
+    mode: Literal["all", "favorites", "recent", "continue", "videos", "music", "photos", "tagged"] = "favorites",
     q: str = Query("", max_length=200),
     offset: int = Query(0, ge=0, le=1000000),
     limit: int = Query(50, ge=1, le=100),
@@ -87,6 +90,8 @@ async def list_library(
 def _update(username: str, fid: int, payload: ActivityUpdate):
     tags = _normalize_tags(payload.tags) if payload.tags is not None else None
     position, duration = payload.position_seconds, payload.duration_seconds
+    if (payload.opened and payload.clear_recent) or (payload.clear_playback and position is not None):
+        raise HTTPException(422, "Conflicting activity update")
     if (position is None) != (duration is None):
         raise HTTPException(422, "Position and duration must be provided together")
     if position is not None:
@@ -114,6 +119,10 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
             connection.execute("UPDATE public.file_activity SET tags = %s WHERE username = %s AND file_id = %s", (tags, username, fid))
         if payload.opened:
             connection.execute("UPDATE public.file_activity SET last_opened = NOW() WHERE username = %s AND file_id = %s", (username, fid))
+        elif payload.clear_recent:
+            connection.execute("UPDATE public.file_activity SET last_opened = NULL WHERE username = %s AND file_id = %s", (username, fid))
+        if payload.clear_playback:
+            connection.execute("UPDATE public.file_activity SET position_seconds = 0, duration_seconds = 0, playback_updated = NULL WHERE username = %s AND file_id = %s", (username, fid))
         if position is not None:
             connection.execute(
                 """UPDATE public.file_activity SET position_seconds = %s, duration_seconds = %s,

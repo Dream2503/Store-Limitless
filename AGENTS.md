@@ -281,6 +281,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-04:** Library includes All files, individual removal of Recent and Continue watching records, and timeout-bounded activity updates. Playback writes require actual playback. Serialize session revocations through the account row lock and suppress drawer gestures while library/session dialogs are open.
+
 - **2026-12-04:** Added authenticated session listing and revocation of individual/all other logins. Store bounded login User-Agent metadata in an automatically migrated device_sessions column, derive separate public identifiers from token hashes, scope all queries to authenticated account, never revoke current login through management routes. Library excludes reserved system files. No two-factor authentication added. Runtime validation pending.
 
 - **2026-12-04:** Added private account-synchronized file library (favorites, recent previews, tags, media lists and video continue-watching). PostgreSQL `file_activity` stores metadata with owner-checked endpoints and cascade deletion; library queries exclude trash. Shared views do not record activity. No chunk storage changes. Playback checkpoints are best-effort; live migration/device validation pending.

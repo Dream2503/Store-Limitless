@@ -1005,9 +1005,11 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
     const resumeAppliedRef = useRef(false);
     const lastSavedPositionRef = useRef(null);
+    const playbackWasStartedRef = useRef(false);
     const activityTokenRef = useRef(getToken());
     const playbackSnapshotRef = useRef(null);
     playbackSnapshotRef.current = {currentTime, duration, active, playing};
+    if (playing) playbackWasStartedRef.current = true;
     const activityWritePendingRef = useRef(false);
 
     useEffect(() => {
@@ -1022,12 +1024,13 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (!activityFileId || !active) return undefined;
         const save = () => {
             const snapshot = playbackSnapshotRef.current;
-            if (!snapshot || activityWritePendingRef.current || !resumeAppliedRef.current || activityTokenRef.current !== getToken()) return;
+            if (!snapshot || activityWritePendingRef.current || !resumeAppliedRef.current || !playbackWasStartedRef.current || activityTokenRef.current !== getToken()) return;
             const position = Number(snapshot.currentTime);
             const length = Number(snapshot.duration);
             if (!Number.isFinite(position) || !Number.isFinite(length) || length <= 0 || position < 0 || position > length) return;
             if (lastSavedPositionRef.current === null && position < 5) return;
-            if (lastSavedPositionRef.current !== null && Math.abs(lastSavedPositionRef.current - position) < 2) return;
+            if (lastSavedPositionRef.current !== null && Math.abs(lastSavedPositionRef.current - position) < 2 &&
+                (length - position > 5 || length - lastSavedPositionRef.current <= 5)) return;
             activityWritePendingRef.current = true;
             void updateFileActivity(activityFileId, {position_seconds: position, duration_seconds: length}, activityTokenRef.current)
                 .then(() => { lastSavedPositionRef.current = position; })

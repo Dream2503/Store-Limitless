@@ -3,18 +3,27 @@ import {API_URL} from "../../../api.js";
 import {getToken, formatFileSize} from "../utils.js";
 
 const MODES = [
-    ["favorites", "Favorites"], ["recent", "Recent"], ["continue", "Continue watching"],
+    ["all", "All files"], ["favorites", "Favorites"], ["recent", "Recent"], ["continue", "Continue watching"],
     ["tagged", "Tagged"], ["videos", "Videos"], ["music", "Music"], ["photos", "Photos"],
 ];
 
 export async function updateFileActivity(fileId, patch, token = getToken()) {
     if (!token || token !== getToken()) throw new Error("Sign in again.");
-    const response = await fetch(API_URL + "/auth/library/file/" + encodeURIComponent(fileId), {
-        method: "PATCH", headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
-        body: JSON.stringify(patch), cache: "no-store",
-    });
-    if (!response.ok) throw new Error("Could not save file activity (HTTP " + response.status + ").");
-    return response.json();
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 10000);
+    try {
+        const response = await fetch(API_URL + "/auth/library/file/" + encodeURIComponent(fileId), {
+            method: "PATCH", headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
+            body: JSON.stringify(patch), cache: "no-store", signal: controller.signal, keepalive: true,
+        });
+        if (!response.ok) {
+            const error = await response.json().catch(() => ({}));
+            throw new Error(typeof error.detail === "string" ? error.detail : "Could not save file activity (HTTP " + response.status + ").");
+        }
+        return await response.json();
+    } finally {
+        window.clearTimeout(timeout);
+    }
 }
 
 export default function LibraryModal({onClose, onOpen}) {
@@ -94,6 +103,7 @@ export default function LibraryModal({onClose, onOpen}) {
                             {mode === "continue" && <span className="mt-1 block h-1 overflow-hidden rounded bg-white/10"><span className="block h-full bg-[#3ecf8e]" style={{width: Math.min(100, 100 * Number(item.position_seconds) / Number(item.duration_seconds)) + "%"}}/></span>}
                         </button>
                         <button type="button" aria-label={item.favorite ? "Remove favorite" : "Add favorite"} title={item.favorite ? "Remove favorite" : "Add favorite"} disabled={saving} onClick={() => void save(item.id, {favorite: !item.favorite})} className={"rounded p-2 hover:bg-white/10 " + (item.favorite ? "text-[#eec666]" : "text-[#aaa]")}><span className="material-symbols-outlined" style={{fontVariationSettings: "'FILL' " + (item.favorite ? 1 : 0)}}>star</span></button>
+                        {(mode === "continue" || mode === "recent") && <button type="button" aria-label={mode === "continue" ? "Clear saved playback position" : "Remove from recent files"} title={mode === "continue" ? "Clear saved playback position" : "Remove from recent files"} disabled={saving} onClick={() => void save(item.id, mode === "continue" ? {clear_playback:true} : {clear_recent:true})} className="rounded p-2 text-[#aaa] hover:bg-white/10"><span className="material-symbols-outlined">close</span></button>}
                         <button type="button" aria-label="Edit tags" title="Edit tags" disabled={saving} onClick={() => {setEditing(item.id); setTags(item.tags || "");}} className="rounded p-2 text-[#aaa] hover:bg-white/10"><span className="material-symbols-outlined">sell</span></button>
                     </div>
                     {editing === item.id && <form className="mt-2 flex flex-wrap gap-2" onSubmit={e => {e.preventDefault(); void save(item.id,{tags});}}>

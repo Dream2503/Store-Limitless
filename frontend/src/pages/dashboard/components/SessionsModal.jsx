@@ -21,7 +21,7 @@ export default function SessionsModal({onClose}) {
     useEffect(() => {
         const controller = new AbortController();
         const token = getToken();
-        setLoading(true); setError("");
+        setLoading(true); setError(""); setSessions([]);
         (async () => {
             try {
                 if (!token) throw new Error("Please sign in.");

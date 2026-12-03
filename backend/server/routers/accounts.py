@@ -158,6 +158,9 @@ async def list_device_sessions(username: str = Depends(get_current_username), to
 
 def _revoke_other_devices(username: str, current_hash: str, public_id: str | None):
     with POOL.connection() as connection:
+        # Serialize management operations with login (which locks the user
+        # row) so two devices revoking each other cannot deadlock on session rows.
+        connection.execute("SELECT username FROM public.users WHERE username = %s FOR UPDATE", (username,)).fetchone()
         # Authorize the current session again inside the transaction, then
         # restrict every deletion to the authenticated account and other sessions.
         current = connection.execute(

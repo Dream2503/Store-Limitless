@@ -2544,7 +2544,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         cancelSidebarSwipe();
         sidebarSwipeClickUntilRef.current = 0;
         if (!active || !isDashboardRoute || !window.matchMedia("(max-width: 767px) and (any-pointer: coarse)").matches
-            || event.touches.length !== 1 || showFolderModal || showUploadModal || showStorageAnalyzer
+            || event.touches.length !== 1 || showFolderModal || showUploadModal || showStorageAnalyzer || showLibrary || showSessions
             || shareDialog || zipDownloadPrompt || pasteDialogOpen || confirmAction || moveDialogItems
             || renameTarget || detailsTarget || detailsSelection || contextMenu || movingItems
             || selectedItems.size || touchSelectionModeRef.current) return;

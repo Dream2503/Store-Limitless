@@ -52,9 +52,9 @@ def _database_env(name: str) -> dict[str, str]:
         "target_session_attrs": "PGTARGETSESSIONATTRS", "application_name": "PGAPPNAME",
         "channel_binding": "PGCHANNELBINDING", "sslnegotiation": "PGSSLNEGOTIATION",
     }
-    if (set(params) - supported.keys() or not params.get("dbname")
+    if (set(params) - supported.keys() or not params.get("host") or not params.get("user") or not params.get("dbname")
             or "=" in params["dbname"] or "://" in params["dbname"]):
-        raise ValueError("Connection URI requires a database name and supported libpq options")
+        raise ValueError("Connection URI requires explicit host, user, database name and supported libpq options")
     environment = {key: val for key, val in os.environ.items()
                    if not key.startswith("PG") and key not in ("DATABASE_URL", "RESTORE_DATABASE_URL")}
     environment.update({supported[key]: str(val) for key, val in params.items()})

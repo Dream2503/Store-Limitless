@@ -949,11 +949,11 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }
 
     useEffect(() => {
-        if (!active || resumeAppliedRef.current || !activityFileId || !Number.isFinite(duration) || duration <= 0) return;
+        if (!active || useMovi || resumeAppliedRef.current || !activityFileId || !Number.isFinite(duration) || duration <= 0) return;
         if (Number.isFinite(resumeAt) && resumeAt > 0 && resumeAt < duration) {
             // A new Android bridge starts at the saved position before prepare.
             // Older APKs and browsers seek once the real duration is available.
-            if (!useMovi && !(isNativeMedia3 && typeof nativeBridge.openNativeVideoAt === "function")) {
+            if (!(isNativeMedia3 && typeof nativeBridge.openNativeVideoAt === "function")) {
                 try { if (!seekTo(resumeAt)) return; } catch { return; }
             }
         }
@@ -1009,13 +1009,15 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     });
     useEffect(() => {
         if (!useMovi || !active || !moviCanvasRef.current) return undefined;
+        const startPosition = endedRef.current ? 0 : (playbackSnapshotRef.current?.currentTime ?? resumeAt);
+        resumeAppliedRef.current = false;
         let cancelled = false, failed = false, player = null, transport = null, observer = null, interval = null;
         let lastProgress = Date.now(), previousTime = -1, lastPlaying = false, trackKey = "";
         const canvas = moviCanvasRef.current;
         const fallback = () => {
             if (cancelled || failed) return;
             failed = true;
-            restorePlaybackRef.current = {time: playbackSnapshotRef.current?.currentTime ?? resumeAt, playing: Boolean(transport?.isPlaying())};
+            restorePlaybackRef.current = {time: playbackSnapshotRef.current?.currentTime ?? startPosition, playing: Boolean(transport?.isPlaying())};
             savePlayback(false, true);
             transport?.close();
             setBuffering(false); setPlaying(false); setPlaybackError("");
@@ -1035,7 +1037,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 playbackSnapshotRef.current = {currentTime:time, duration:length};
                 setDuration(length); setCurrentTime(time);
                 setBufferedPercent(Math.max(0, Math.min(100, 100 * Number(player.getBufferedTime() || time) / length)));
-                if (Math.abs(time - previousTime) > 0.05 || !nowPlaying) lastProgress = Date.now();
+                if (Math.abs(time - previousTime) > 0.05 || !nowPlaying || !lastPlaying) lastProgress = Date.now();
                 previousTime = time;
                 if (nowPlaying && Date.now() - lastProgress > 45000) { fallback(); return; }
             }
@@ -1074,19 +1076,23 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 const resize = () => {
                     if (cancelled || failed) return;
                     const ratio = Math.min(2, window.devicePixelRatio || 1);
-                    player.resizeCanvas(Math.max(1, Math.round(canvas.clientWidth * ratio)), Math.max(1, Math.round(canvas.clientHeight * ratio)));
+                    try {
+                        player.resizeCanvas(Math.max(1, Math.round(canvas.clientWidth * ratio)), Math.max(1, Math.round(canvas.clientHeight * ratio)));
+                    } catch { fallback(); }
                 };
                 if (typeof ResizeObserver !== "undefined") { observer = new ResizeObserver(resize); observer.observe(canvas); }
                 resize();
                 applyMoviSettings(transport);
                 player.setSubtitleControlsPadding(controlsRef.current?.offsetHeight || 0);
                 const length = Number(player.getDuration());
-                if (resumeAt > 0 && resumeAt < length) await player.seek(resumeAt);
+                if (startPosition > 0 && startPosition < length) await player.seek(startPosition);
                 if (cancelled || failed) return;
                 resumeAppliedRef.current = true;
                 transport.setReady({audio:player.getAudioTracks()[0]?.id, video:track.id, text:null});
                 window.clearTimeout(timeout); setBuffering(false);
-                interval = window.setInterval(() => transport.refresh(), 250);
+                interval = window.setInterval(() => {
+                    try { transport.refresh(); } catch { fallback(); }
+                }, 250);
             } catch { fallback(); }
         })();
         return () => {
@@ -1101,8 +1107,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         };
     }, [useMovi, active, streamUrl, resumeAt, setVideoAspect, savePlayback]);
     useEffect(() => {
-        if (useMovi) moviPlayerRef.current?.setSubtitleControlsPadding(controlsVisible ? controlsRef.current?.offsetHeight || 0 : 0);
-    }, [useMovi, controlsVisible, captionScale]);
+        if (useMovi) moviPlayerRef.current?.setSubtitleControlsPadding(controlsVisible && !pausedCleanView ? controlsRef.current?.offsetHeight || 0 : 0);
+    }, [useMovi, controlsVisible, pausedCleanView, captionScale]);
 
     const seekBy = useCallback((seconds, feedback = true) => {
         if (bridgePlayback) {
@@ -1720,7 +1726,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [animateVideoRect, fullscreen, isNativeMedia3, bridgePlayback, restoreLongPressSpeed, revealControls, seekBy, setPlayerFullscreen, stopVideoMotion, toggleSurfaceControls]);
 
     const handleVideoClick = useCallback((event) => {
-        if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
+        if (bridgePlayback && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button, input, select, a")) return;
         // Clicking the video surface explicitly gives the player keyboard focus,
         // so left/right seek it until focus moves elsewhere.
         wrapRef.current?.focus({preventScroll: true});
@@ -1738,10 +1744,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         window.clearTimeout(clickTimerRef.current);
         clickTimerRef.current = null;
         toggleSurfaceControls();
-    }, [isNativeMedia3, toggleSurfaceControls]);
+    }, [bridgePlayback, toggleSurfaceControls]);
 
     const handleVideoDoubleClick = useCallback((event) => {
-        if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
+        if (bridgePlayback && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button, input, select, a")) return;
         window.clearTimeout(clickTimerRef.current);
         clickTimerRef.current = null;
 
@@ -1750,7 +1756,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (Date.now() - lastTouchPointerAtRef.current < 800) return;
 
         void toggleFullscreen();
-    }, [isNativeMedia3, toggleFullscreen]);
+    }, [bridgePlayback, toggleFullscreen]);
 
     const setProgressFromPointer = useCallback((event) => {
         const bar = progressRef.current;
@@ -2180,12 +2186,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 playsInline
                 controls={false}
                 aria-label={file?.name || "Video preview"}
-                onPointerDown={isNativeMedia3 ? undefined : handleSurfacePointerDown}
-                onPointerUp={isNativeMedia3 ? undefined : handleSurfacePointerUp}
-                onPointerMove={isNativeMedia3 ? undefined : handleSurfacePointerMove}
-                onPointerCancel={isNativeMedia3 ? undefined : cancelSurfacePointer}
-                onClick={isNativeMedia3 ? undefined : handleVideoClick}
-                onDoubleClick={isNativeMedia3 ? undefined : handleVideoDoubleClick}
+                onPointerDown={bridgePlayback ? undefined : handleSurfacePointerDown}
+                onPointerUp={bridgePlayback ? undefined : handleSurfacePointerUp}
+                onPointerMove={bridgePlayback ? undefined : handleSurfacePointerMove}
+                onPointerCancel={bridgePlayback ? undefined : cancelSurfacePointer}
+                onClick={bridgePlayback ? undefined : handleVideoClick}
+                onDoubleClick={bridgePlayback ? undefined : handleVideoDoubleClick}
                 onContextMenu={(event) => event.preventDefault()}
                 onLoadedMetadata={handleLoadedMetadata}
                 onError={handleVideoError}

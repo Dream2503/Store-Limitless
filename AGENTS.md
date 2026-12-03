@@ -281,6 +281,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-04:** Regression review: guarded Movi controls against bubbling from UI elements, preserved the latest position when a cached canvas viewer is reactivated, prevented resume checkpoints before canvas seek completion, reset stale lookup on inactive views, caught transport/resize errors, and required explicit libpq restore connection fields. No visual design changes. Live media/restore verification pending.
+
 - **2026-12-04:** Organization-only pass: extracted video player from ViewFile, separated PDF/media preview and shared preview helpers, split upload tray cards/pure helpers, separated HTTP directory listing from importing, consolidated resumable HTTP transport into http_stream, split upload batch and remote-link routers. Keep public exports and route registration order. Moved function bodies unchanged; full build/runtime validation pending.
 
 - **2026-12-04:** Added opt-in non-mutating PostgreSQL custom archives and verified checksum/TOC with fresh-database-only transactional restore. Preserve numeric IDs and file_activity references; exclude login sessions, keep backups outside the checkout, use libpq environment credentials. Legacy CSV compaction remains separate and is not recommended for disaster recovery. Live PostgreSQL and Discord file round-trip tests pending.

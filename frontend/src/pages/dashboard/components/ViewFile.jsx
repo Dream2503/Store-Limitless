@@ -210,7 +210,11 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
     const privateFile = privateFileMetadata?.routeId === String(fileId) ? privateFileMetadata : null;
     const name = searchParams.get("name") || publicFile?.name || privateFile?.name || "Untitled";
     useEffect(() => {
-        if (!active || !fileId || publicToken || !privateFile) return undefined;
+        if (!active) {
+            setResumeLookup(null);
+            return undefined;
+        }
+        if (!fileId || publicToken || !privateFile) return undefined;
         let cancelled = false;
         setLibraryActivity(null);
         setFavoriteError("");

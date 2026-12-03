@@ -32,7 +32,10 @@ export function createMoviTransport(player, onFailure, publish) {
     let pendingSeek = null, selected = {};
     let trackOperation = Promise.resolve();
     const report = error => { if (!closed) onFailure(error); };
-    const refresh = () => { if (!closed && ready) publish(selected, intendedPlaying); };
+    const refresh = () => {
+        if (closed || !ready) return;
+        try { publish(selected, intendedPlaying); } catch (error) { report(error); }
+    };
     const seekLoop = async () => {
         if (seeking || closed || !ready) return;
         seeking = true;
@@ -66,8 +69,7 @@ export function createMoviTransport(player, onFailure, publish) {
         pauseNativeVideo() {
             if (!ready || closed) return;
             intendedPlaying = false;
-            player.pause();
-            refresh();
+            try { player.pause(); refresh(); } catch (error) { report(error); }
         },
         seekNativeVideo(time) {
             if (!ready || closed || !Number.isFinite(time)) return;
@@ -76,14 +78,18 @@ export function createMoviTransport(player, onFailure, publish) {
         },
         setNativeVideoVolume(volume, muted) {
             if (closed) return;
-            player.setVolume(Math.max(0, Math.min(2, volume)));
-            player.setMuted(Boolean(muted));
+            try {
+                player.setVolume(Math.max(0, Math.min(2, volume)));
+                player.setMuted(Boolean(muted));
+            } catch (error) { report(error); }
         },
-        setNativeVideoPlaybackRate(rate) { if (!closed) player.setPlaybackRate(rate); },
+        setNativeVideoPlaybackRate(rate) {
+            if (!closed) try { player.setPlaybackRate(rate); } catch (error) { report(error); }
+        },
         selectTrack(kind, id) {
             const task = trackOperation.catch(() => {}).then(async () => {
                 if (!ready || closed || kind === "video") return false;
-                const ok = kind === "audio" ? player.selectAudioTrack(id) : await player.selectSubtitleTrack(id);
+                const ok = await (kind === "audio" ? player.selectAudioTrack(id) : player.selectSubtitleTrack(id));
                 if (!ok || closed) return false;
                 selected[kind] = id;
                 refresh();

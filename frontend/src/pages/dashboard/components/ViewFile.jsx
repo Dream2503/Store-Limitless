@@ -2,6 +2,7 @@ import {useCallback, useEffect, useEffectEvent, useMemo, useRef, useState} from 
 import {useLocation, useNavigate} from "react-router-dom";
 import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
 import {updateFileActivity, queuePlaybackCheckpoint, waitForPlaybackCheckpoint} from "./LibraryModal.jsx";
+import {loadMovi, moviTrackGroups, createMoviTransport} from "./moviVideoEngine.js";
 import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
 import {API_URL, publicMediaUrl, publicShareUrl} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
@@ -140,6 +141,11 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const aspectRef = useRef(DEFAULT_VIDEO_ASPECT);
     const motionRef = useRef({frame: 0, rect: null, busy: false, inline: null, sequence: 0});
     const videoRef = useRef(null);
+    const moviCanvasRef = useRef(null);
+    const moviSubtitleRef = useRef(null);
+    const moviTransportRef = useRef(null);
+    const moviPlayerRef = useRef(null);
+    const [moviFailedFor, setMoviFailedFor] = useState("");
     const progressRef = useRef(null);
     const controlsTimerRef = useRef(null);
     const feedbackTimerRef = useRef(null);
@@ -226,8 +232,15 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const isNativeMedia3 = typeof nativeBridge?.openNativeVideo === "function";
     const isAndroidWebView = Boolean(nativeBridge && typeof nativeBridge.downloadFile === "function");
     const matroskaSource = isMatroskaVideo(file?.name);
-    const useBrowserShaka = Boolean(!isNativeMedia3 && matroskaSource && streamUrl && browserShakaFailedFor !== streamUrl);
-    const playerTrackGroups = isNativeMedia3 ? nativeTracks : browserTracks;
+    const useMovi = Boolean(!isNativeMedia3 && !isAndroidWebView && streamUrl && moviFailedFor !== streamUrl);
+    const bridgePlayback = isNativeMedia3 || useMovi;
+    const playbackBridge = useMemo(() => {
+        if (!useMovi) return nativeBridge;
+        return Object.fromEntries(["playNativeVideo", "pauseNativeVideo", "seekNativeVideo", "setNativeVideoVolume", "setNativeVideoPlaybackRate"].map(name =>
+            [name, (...args) => moviTransportRef.current?.[name](...args)]));
+    }, [nativeBridge, useMovi]);
+    const useBrowserShaka = Boolean(!bridgePlayback && matroskaSource && streamUrl && browserShakaFailedFor !== streamUrl);
+    const playerTrackGroups = bridgePlayback ? nativeTracks : browserTracks;
     const nativeStateRef = useRef(null);
     const selectedBrowserAudioTrack = browserTracks.audio.find((track) => track.selected)
         || browserTracks.audio[0]
@@ -525,12 +538,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     // demuxer try the original range-stream URL instead of leaving the video
     // element detached with no source.
     useEffect(() => {
-        if (!active || isNativeMedia3 || !matroskaSource || browserShakaFailedFor !== streamUrl) return undefined;
+        if (!active || bridgePlayback || !matroskaSource || browserShakaFailedFor !== streamUrl) return undefined;
         const video = videoRef.current;
         if (!video) return undefined;
         video.load();
         return undefined;
-    }, [active, browserShakaFailedFor, isNativeMedia3, matroskaSource, streamUrl]);
+    }, [active, browserShakaFailedFor, bridgePlayback, matroskaSource, streamUrl]);
 
     useEffect(() => {
         // Diagnostics may outlive the Shaka engine, but never the source or
@@ -650,7 +663,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         const video = videoRef.current;
         let frame = 0;
         const update = () => {
-            if (!isNativeMedia3 && video?.videoWidth > 0 && video?.videoHeight > 0) {
+            if (!bridgePlayback && video?.videoWidth > 0 && video?.videoHeight > 0) {
                 aspectRef.current = validVideoAspect(video.videoWidth / video.videoHeight);
             }
             syncVideoLayout();
@@ -679,7 +692,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             window.cancelAnimationFrame(frame);
             if (isNativeMedia3) nativeBridge.setNativeVideoBounds?.(0, 0, 0, 0);
         };
-    }, [active, isNativeMedia3, nativeBridge, streamUrl, syncVideoLayout]);
+    }, [active, isNativeMedia3, nativeBridge, streamUrl, syncVideoLayout, bridgePlayback]);
 
     // Re-measure on fullscreen changes even if no viewport resize fires.
     useEffect(() => {
@@ -696,12 +709,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
     const updateBuffered = useCallback(() => {
         const video = videoRef.current;
-        if (isNativeMedia3) return;
+        if (bridgePlayback) return;
         if (!video || !Number.isFinite(video.duration) || video.duration <= 0) { setBufferedPercent(0); return; }
         let end = 0;
         for (let index = 0; index < video.buffered.length; index += 1) end = Math.max(end, video.buffered.end(index));
         setBufferedPercent(Math.max(0, Math.min(100, (end / video.duration) * 100)));
-    }, [isNativeMedia3]);
+    }, [bridgePlayback]);
 
     const showCenterFeedback = useCallback((kind, label = "") => {
         setCenterFeedback({kind, label, sequence: ++centerFeedbackSequenceRef.current});
@@ -719,17 +732,17 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         setHiddenPausedSource(null);
         setControlsVisible(true);
         window.clearTimeout(controlsTimerRef.current);
-        const currentlyPlaying = isNativeMedia3 ? playing : Boolean(videoRef.current && !videoRef.current.paused);
+        const currentlyPlaying = bridgePlayback ? playing : Boolean(videoRef.current && !videoRef.current.paused);
         if (currentlyPlaying && !showShortcuts) {
             controlsTimerRef.current = window.setTimeout(() => {
-                const stillPlaying = isNativeMedia3 ? playing : Boolean(videoRef.current && !videoRef.current.paused);
+                const stillPlaying = bridgePlayback ? playing : Boolean(videoRef.current && !videoRef.current.paused);
                 if (stillPlaying && !showShortcuts) setControlsVisible(false);
             }, 3000);
         }
-    }, [isNativeMedia3, playing, showShortcuts]);
+    }, [bridgePlayback, playing, showShortcuts]);
 
     const toggleSurfaceControls = useCallback(() => {
-        const paused = isNativeMedia3 ? !playing : Boolean(videoRef.current?.paused);
+        const paused = bridgePlayback ? !playing : Boolean(videoRef.current?.paused);
         if (!paused || playbackError || showShortcuts || trackMenuType) {
             revealControls();
             return;
@@ -737,7 +750,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         window.clearTimeout(controlsTimerRef.current);
         setControlsVisible(true);
         setHiddenPausedSource((source) => source === streamUrl ? null : streamUrl);
-    }, [isNativeMedia3, playbackError, playing, revealControls, showShortcuts, streamUrl, trackMenuType]);
+    }, [bridgePlayback, playbackError, playing, revealControls, showShortcuts, streamUrl, trackMenuType]);
 
     const audioContextRef = useRef(null);
     const audioSourceRef = useRef(null);
@@ -927,23 +940,24 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     // Upgrade an already-running fallback downmix when the asynchronous
     // Matroska header scan finishes after playback has begun.
     useEffect(() => {
-        if (!isNativeMedia3 && browserAudioChannelCount > 0) {
+        if (!bridgePlayback && browserAudioChannelCount > 0) {
             if (audioContextRef.current && audioGainRef.current) {
                 configureBrowserAudioRouting(browserAudioChannelCount);
             }
         }
-    }, [browserAudioChannelCount, configureBrowserAudioRouting, isNativeMedia3]);
+    }, [browserAudioChannelCount, configureBrowserAudioRouting, bridgePlayback]);
 
     const togglePlayback = useCallback(() => {
         const video = videoRef.current;
-        if (isNativeMedia3) {
+        if (bridgePlayback) {
+            if (useMovi && !moviTransportRef.current?.isReady()) return;
             setPlaybackError("");
             if (nativeStateRef.current?.playWhenReady ?? playing) {
-                nativeBridge.pauseNativeVideo?.();
+                playbackBridge.pauseNativeVideo?.();
                 showCenterFeedback("pause");
             } else {
                 setBuffering(true);
-                nativeBridge.playNativeVideo?.();
+                playbackBridge.playNativeVideo?.();
                 showCenterFeedback("play");
             }
             revealControls();
@@ -989,26 +1003,26 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             showCenterFeedback("pause");
         }
         revealControls();
-    }, [armBufferWatchdog, browserAudioChannelCount, clearBufferWatchdog, ensureBrowserAudioGraph, isNativeMedia3, muted, nativeBridge, playing, revealControls, showCenterFeedback, volumeRef]);
+    }, [armBufferWatchdog, browserAudioChannelCount, clearBufferWatchdog, ensureBrowserAudioGraph, bridgePlayback, muted, playbackBridge, playing, useMovi, revealControls, showCenterFeedback, volumeRef]);
 
     // Keep hidden persistent viewers silent while the dashboard view is active.
     useEffect(() => {
         if (!active) {
-            if (isNativeMedia3) {
-                nativeBridge.pauseNativeVideo?.();
-                nativeBridge.setNativeVideoBounds?.(0, 0, 0, 0);
+            if (bridgePlayback) {
+                playbackBridge.pauseNativeVideo?.();
+                if (isNativeMedia3) nativeBridge.setNativeVideoBounds?.(0, 0, 0, 0);
             } else {
                 videoRef.current?.pause();
             }
             setControlsVisible(true);
         }
-    }, [active, isNativeMedia3, nativeBridge]);
+    }, [active, bridgePlayback, playbackBridge, isNativeMedia3, nativeBridge]);
 
     const seekTo = useCallback((time) => {
-        if (isNativeMedia3) {
+        if (bridgePlayback) {
             if (!Number.isFinite(duration) || duration <= 0) return false;
             const next = Math.max(0, Math.min(duration, time));
-            nativeBridge.seekNativeVideo?.(next);
+            playbackBridge.seekNativeVideo?.(next);
             setCurrentTime(next);
             return true;
         }
@@ -1018,7 +1032,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         setCurrentTime(video.currentTime);
         updateBuffered();
         return true;
-    }, [duration, isNativeMedia3, nativeBridge, updateBuffered]);
+    }, [duration, bridgePlayback, playbackBridge, updateBuffered]);
 
     const resumeAppliedRef = useRef(false);
     const lastQueuedPositionRef = useRef(null);
@@ -1035,12 +1049,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (Number.isFinite(resumeAt) && resumeAt > 0 && resumeAt < duration) {
             // A new Android bridge starts at the saved position before prepare.
             // Older APKs and browsers seek once the real duration is available.
-            if (!(isNativeMedia3 && typeof nativeBridge.openNativeVideoAt === "function")) {
+            if (!useMovi && !(isNativeMedia3 && typeof nativeBridge.openNativeVideoAt === "function")) {
                 try { if (!seekTo(resumeAt)) return; } catch { return; }
             }
         }
         resumeAppliedRef.current = true;
-    }, [active, activityFileId, duration, isNativeMedia3, nativeBridge, resumeAt, seekTo]);
+    }, [active, activityFileId, duration, isNativeMedia3, nativeBridge, resumeAt, seekTo, useMovi]);
 
     const savePlayback = useCallback((finished = false, exact = false) => {
         if (finished) endedRef.current = true;
@@ -1065,7 +1079,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (!activityFileId || !active) return undefined;
         const captureBrowser = () => {
             const video = videoRef.current;
-            if (!isNativeMedia3 && video && Number.isFinite(video.duration) && video.duration > 0 && Number.isFinite(video.currentTime)) {
+            if (!bridgePlayback && video && Number.isFinite(video.duration) && video.duration > 0 && Number.isFinite(video.currentTime)) {
                 playbackSnapshotRef.current = {currentTime: video.currentTime, duration: video.duration};
             }
         };
@@ -1083,13 +1097,114 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             // delivered timeline sample (250 ms), not a reset player position.
             savePlayback(false, true);
         };
-    }, [activityFileId, active, isNativeMedia3, savePlayback]);
+    }, [activityFileId, active, bridgePlayback, savePlayback]);
+
+    const applyMoviSettings = useEffectEvent((transport) => {
+        transport.setNativeVideoVolume(volumeRef.current, muted);
+        transport.setNativeVideoPlaybackRate(playbackRate);
+    });
+    useEffect(() => {
+        if (!useMovi || !active || !moviCanvasRef.current) return undefined;
+        let cancelled = false, failed = false, player = null, transport = null, observer = null, interval = null;
+        let lastProgress = Date.now(), previousTime = -1, lastPlaying = false, trackKey = "";
+        const canvas = moviCanvasRef.current;
+        const fallback = () => {
+            if (cancelled || failed) return;
+            failed = true;
+            restorePlaybackRef.current = {time: playbackSnapshotRef.current?.currentTime ?? resumeAt, playing: Boolean(transport?.isPlaying())};
+            savePlayback(false, true);
+            transport?.close();
+            setBuffering(false); setPlaying(false); setPlaybackError("");
+            setMoviFailedFor(streamUrl);
+        };
+        const timeout = window.setTimeout(fallback, 45000);
+        setBuffering(true);
+        setNativeTracks({audio: [], video: [], text: []}); setTextTracks([]); setCaptionsOn(false);
+        const publish = (selected, intendedPlaying) => {
+            if (cancelled || failed || !player) return;
+            const state = player.getState();
+            if (state === "error") { fallback(); return; }
+            const length = Number(player.getDuration()), position = Number(player.getCurrentTime());
+            const nowPlaying = intendedPlaying && state !== "ended";
+            if (Number.isFinite(length) && length > 0 && Number.isFinite(position)) {
+                const time = Math.max(0, Math.min(position, length));
+                playbackSnapshotRef.current = {currentTime:time, duration:length};
+                setDuration(length); setCurrentTime(time);
+                setBufferedPercent(Math.max(0, Math.min(100, 100 * Number(player.getBufferedTime() || time) / length)));
+                if (Math.abs(time - previousTime) > 0.05 || !nowPlaying) lastProgress = Date.now();
+                previousTime = time;
+                if (nowPlaying && Date.now() - lastProgress > 45000) { fallback(); return; }
+            }
+            nativeStateRef.current = {playWhenReady:intendedPlaying};
+            if (nowPlaying) { playbackWasStartedRef.current = true; endedRef.current = false; }
+            setPlaying(nowPlaying);
+            setBuffering(state === "buffering" || state === "seeking" || state === "loading");
+            if (lastPlaying && !nowPlaying) savePlayback(state === "ended", true);
+            lastPlaying = nowPlaying;
+            const groups = moviTrackGroups(player, selected), key = JSON.stringify(groups);
+            if (key !== trackKey) {
+                trackKey = key; setNativeTracks(groups); setTextTracks(groups.text);
+                setCaptionsOn(groups.text.some(track => track.selected));
+            }
+        };
+        void (async () => {
+            try {
+                const MoviPlayer = await loadMovi();
+                if (cancelled || failed) return;
+                player = new MoviPlayer({source:{type:"url", url:streamUrl}, canvas, renderer:"canvas", decoder:"auto", cache:{type:"lru", maxSizeMB:32}});
+                moviPlayerRef.current = player;
+                transport = createMoviTransport(player, fallback, publish);
+                moviTransportRef.current = transport;
+                player.on("error", fallback);
+                player.on("ended", () => {
+                    if (cancelled || failed) return;
+                    transport.ended(); savePlayback(true, true); setControlsVisible(true);
+                });
+                await player.load();
+                if (cancelled || failed) return;
+                const videos = player.getVideoTracks();
+                if (videos.length !== 1) { fallback(); return; }
+                const track = videos[0];
+                if (track.width > 0 && track.height > 0) setVideoAspect(track.width / track.height);
+                player.setSubtitleOverlay(moviSubtitleRef.current);
+                const resize = () => {
+                    if (cancelled || failed) return;
+                    const ratio = Math.min(2, window.devicePixelRatio || 1);
+                    player.resizeCanvas(Math.max(1, Math.round(canvas.clientWidth * ratio)), Math.max(1, Math.round(canvas.clientHeight * ratio)));
+                };
+                if (typeof ResizeObserver !== "undefined") { observer = new ResizeObserver(resize); observer.observe(canvas); }
+                resize();
+                applyMoviSettings(transport);
+                player.setSubtitleControlsPadding(controlsRef.current?.offsetHeight || 0);
+                const length = Number(player.getDuration());
+                if (resumeAt > 0 && resumeAt < length) await player.seek(resumeAt);
+                if (cancelled || failed) return;
+                resumeAppliedRef.current = true;
+                transport.setReady({audio:player.getAudioTracks()[0]?.id, video:track.id, text:null});
+                window.clearTimeout(timeout); setBuffering(false);
+                interval = window.setInterval(() => transport.refresh(), 250);
+            } catch { fallback(); }
+        })();
+        return () => {
+            cancelled = true;
+            window.clearTimeout(timeout); window.clearInterval(interval); observer?.disconnect();
+            if (transport?.isReady()) savePlayback(false, true);
+            transport?.close();
+            if (moviTransportRef.current === transport) moviTransportRef.current = null;
+            if (moviPlayerRef.current === player) moviPlayerRef.current = null;
+            nativeStateRef.current = null;
+            try { Promise.resolve(player?.destroy()).catch(() => {}); } catch { /* Release on fallback. */ }
+        };
+    }, [useMovi, active, streamUrl, resumeAt, setVideoAspect, savePlayback]);
+    useEffect(() => {
+        if (useMovi) moviPlayerRef.current?.setSubtitleControlsPadding(controlsVisible ? controlsRef.current?.offsetHeight || 0 : 0);
+    }, [useMovi, controlsVisible, captionScale]);
 
     const seekBy = useCallback((seconds, feedback = true) => {
-        if (isNativeMedia3) {
+        if (bridgePlayback) {
             if (!Number.isFinite(duration) || duration <= 0) return;
             const next = Math.max(0, Math.min(duration, currentTime + seconds));
-            nativeBridge.seekNativeVideo?.(next);
+            playbackBridge.seekNativeVideo?.(next);
             setCurrentTime(next);
             if (feedback) showSeekFeedback(seconds);
             return;
@@ -1100,7 +1215,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         video.currentTime = next;
         setCurrentTime(next);
         if (feedback) showSeekFeedback(seconds);
-    }, [currentTime, duration, isNativeMedia3, nativeBridge, showSeekFeedback]);
+    }, [currentTime, duration, bridgePlayback, playbackBridge, showSeekFeedback]);
 
     const applyBrowserVolume = useCallback((
         nextVolume,
@@ -1147,7 +1262,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         volumeRef.current = next;
         setVolume(next);
         const nextMuted = next === 0;
-        if (isNativeMedia3) nativeBridge.setNativeVideoVolume?.(next, nextMuted);
+        if (bridgePlayback) playbackBridge.setNativeVideoVolume?.(next, nextMuted);
         else {
             const applied = applyBrowserVolume(next, nextMuted, {allowCreate: true, allowResume: true});
             if (feedback && next > 1 && !applied) {
@@ -1158,7 +1273,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         }
         setMuted(nextMuted);
         if (feedback) showCenterFeedback("volume", Math.round(next * 100) + "%");
-    }, [applyBrowserVolume, isNativeMedia3, nativeBridge, showCenterFeedback]);
+    }, [applyBrowserVolume, bridgePlayback, playbackBridge, showCenterFeedback]);
 
     const handleVolumeWheel = useCallback((event) => {
         if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -1220,11 +1335,11 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
     const toggleMute = useCallback(() => {
         const nextMuted = !muted;
-        if (isNativeMedia3) nativeBridge.setNativeVideoVolume?.(volume, nextMuted);
+        if (bridgePlayback) playbackBridge.setNativeVideoVolume?.(volume, nextMuted);
         else applyBrowserVolume(volume, nextMuted);
         setMuted(nextMuted);
         showCenterFeedback(nextMuted ? "muted" : "volume", nextMuted ? "Muted" : Math.round(volume * 100) + "%");
-    }, [applyBrowserVolume, isNativeMedia3, muted, nativeBridge, showCenterFeedback, volume]);
+    }, [applyBrowserVolume, bridgePlayback, muted, playbackBridge, showCenterFeedback, volume]);
 
     const setPlayerFullscreen = useCallback(async (enabled, animated = false) => {
         const target = wrapRef.current;
@@ -1331,6 +1446,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [activeSource]);
 
     const turnCaptionsOff = useCallback(() => {
+        if (useMovi) {
+            void moviTransportRef.current?.selectTrack("text", null).then(ok => { if (ok) setTrackMenuType(""); });
+            return;
+        }
         if (isNativeMedia3) {
             nativeBridge.selectNativeVideoTrack?.("text", -1, -1);
             setNativeCaptionLines([]);
@@ -1355,10 +1474,14 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         setTextTracks((current) => current.map((track) => ({...track, selected: false})));
         setCaptionsOn(false);
         setTrackMenuType("");
-    }, [isNativeMedia3, nativeBridge]);
+    }, [isNativeMedia3, nativeBridge, useMovi]);
 
     const selectPlayerTrack = useCallback((kind, track) => {
         if (!track?.supported) return;
+        if (useMovi) {
+            void moviTransportRef.current?.selectTrack(kind, Number(track.trackIndex)).then(ok => { if (ok) setTrackMenuType(""); });
+            return;
+        }
 
         if (isNativeMedia3) {
             nativeBridge.selectNativeVideoTrack?.(kind, Number(track.groupIndex), Number(track.trackIndex));
@@ -1395,9 +1518,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             setNativeCaptionLines([]);
         }
         setTrackMenuType("");
-    }, [isNativeMedia3, nativeBridge]);
+    }, [isNativeMedia3, nativeBridge, useMovi]);
 
     const handleLoadedMetadata = useCallback((event) => {
+        if (useMovi) return;
         const video = event.currentTarget;
         setPlaybackError("");
         setDuration(Number.isFinite(video.duration) ? video.duration : 0);
@@ -1412,13 +1536,13 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             restorePlaybackRef.current = null;
             if (pending.playing) void video.play().catch(() => {});
         }
-    }, [applyBrowserVolume, muted, playbackRate, updateBuffered, updateTrackState, volume]);
+    }, [applyBrowserVolume, muted, playbackRate, updateBuffered, updateTrackState, volume, useMovi]);
 
     const handleVideoError = useCallback((event) => {
         // Shaka initialization can emit temporary media-element errors as
         // it attaches/detaches its MediaSource. Its own load result selects
         // the fallback and is the authoritative error during initialization.
-        if (isNativeMedia3 || (useBrowserShaka && !browserShakaRef.current)) return;
+        if (bridgePlayback || (useBrowserShaka && !browserShakaRef.current)) return;
         const video = event.currentTarget;
         const code = video.error?.code || 0;
         const failure = browserMatroskaFailureRef.current;
@@ -1441,9 +1565,15 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         setBuffering(false);
         setPlaying(false);
         setPlaybackError(message);
-    }, [activeSource, clearBufferWatchdog, isAndroidWebView, isNativeMedia3, matroskaSource, useBrowserShaka]);
+    }, [activeSource, clearBufferWatchdog, isAndroidWebView, bridgePlayback, matroskaSource, useBrowserShaka]);
 
     const retryPlayback = useCallback(() => {
+        if (useMovi) {
+            restorePlaybackRef.current = {time: playbackSnapshotRef.current?.currentTime ?? resumeAt, playing: true};
+            setMoviFailedFor(streamUrl);
+            setPlaybackError("");
+            return;
+        }
         if (isNativeMedia3) {
             setPlaybackError("");
             setBuffering(true);
@@ -1499,7 +1629,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             setBuffering(false);
             setPlaybackError(`Playback could not restart: ${error?.message || "unknown media error"}`);
         }
-    }, [armBufferWatchdog, browserShakaFailedFor, clearBufferWatchdog, currentTime, isNativeMedia3, matroskaSource, nativeBridge, streamUrl]);
+    }, [armBufferWatchdog, browserShakaFailedFor, clearBufferWatchdog, currentTime, isNativeMedia3, matroskaSource, nativeBridge, streamUrl, useMovi, resumeAt]);
 
     useEffect(() => {
         if (!active || isNativeMedia3 || !matroskaSource || !streamUrl || !playbackError) return;
@@ -1524,7 +1654,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (wasActive) {
             const video = videoRef.current;
             const originalRate = longPressOriginalRateRef.current;
-            if (isNativeMedia3 && Number.isFinite(originalRate)) nativeBridge.setNativeVideoPlaybackRate?.(originalRate);
+            if (bridgePlayback && Number.isFinite(originalRate)) playbackBridge.setNativeVideoPlaybackRate?.(originalRate);
             else if (video && Number.isFinite(originalRate)) video.playbackRate = originalRate;
             longPressActiveRef.current = false;
             longPressOriginalRateRef.current = null;
@@ -1532,7 +1662,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         }
         longPressPointerIdRef.current = null;
         return wasActive;
-    }, [isNativeMedia3, nativeBridge]);
+    }, [bridgePlayback, playbackBridge]);
 
     const handleSurfacePointerDown = useCallback((event) => {
         if (event.pointerType !== "touch" || motionRef.current.busy) return;
@@ -1558,27 +1688,27 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         longPressPointerIdRef.current = event.pointerId;
 
         longPressTimerRef.current = window.setTimeout(() => {
-            if (isNativeMedia3 && !playing) {
+            if (bridgePlayback && !playing) {
                 longPressPointerIdRef.current = null;
                 longPressTimerRef.current = null;
                 return;
             }
             const video = videoRef.current;
-            if (!isNativeMedia3 && (!video || video.paused || video.ended)) {
+            if (!bridgePlayback && (!video || video.paused || video.ended)) {
                 longPressPointerIdRef.current = null;
                 longPressTimerRef.current = null;
                 return;
             }
 
-            longPressOriginalRateRef.current = isNativeMedia3 ? playbackRate : video.playbackRate;
+            longPressOriginalRateRef.current = bridgePlayback ? playbackRate : video.playbackRate;
             longPressActiveRef.current = true;
-            if (isNativeMedia3) nativeBridge.setNativeVideoPlaybackRate?.(2);
+            if (bridgePlayback) playbackBridge.setNativeVideoPlaybackRate?.(2);
             else video.playbackRate = 2;
             setHoldSpeedActive(true);
             revealControls();
             longPressTimerRef.current = null;
         }, 500);
-    }, [fullscreen, isNativeMedia3, nativeBridge, playbackRate, playing, revealControls, restoreLongPressSpeed, stopVideoMotion]);
+    }, [fullscreen, isNativeMedia3, bridgePlayback, playbackBridge, playbackRate, playing, revealControls, restoreLongPressSpeed, stopVideoMotion]);
 
     // A release outside the video surface must still cancel the temporary speed.
     useEffect(() => {
@@ -1629,7 +1759,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         const longPressed = restoreLongPressSpeed();
         if (!start || start.id !== event.pointerId) return;
         const video = videoRef.current;
-        const surface = isNativeMedia3 ? pictureRef.current : video;
+        const surface = bridgePlayback ? pictureRef.current : video;
         if (!surface) { stopVideoMotion(); return; }
         const bounds = surface.getBoundingClientRect();
         if (!bounds.width) { stopVideoMotion(); return; }
@@ -1683,7 +1813,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             toggleSurfaceControls();
             lastTouchTapRef.current = {side, time: now};
         }
-    }, [animateVideoRect, fullscreen, isNativeMedia3, restoreLongPressSpeed, revealControls, seekBy, setPlayerFullscreen, stopVideoMotion, toggleSurfaceControls]);
+    }, [animateVideoRect, fullscreen, isNativeMedia3, bridgePlayback, restoreLongPressSpeed, revealControls, seekBy, setPlayerFullscreen, stopVideoMotion, toggleSurfaceControls]);
 
     const handleVideoClick = useCallback((event) => {
         if (isNativeMedia3 && event.target instanceof Element && event.target.closest(".ytp-controls, .ytp-modal-backdrop, button")) return;
@@ -1758,7 +1888,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (spaceHoldActiveRef.current) {
             const video = videoRef.current;
             const originalRate = spaceHoldOriginalRateRef.current;
-            if (isNativeMedia3 && Number.isFinite(originalRate)) nativeBridge.setNativeVideoPlaybackRate?.(originalRate);
+            if (bridgePlayback && Number.isFinite(originalRate)) playbackBridge.setNativeVideoPlaybackRate?.(originalRate);
             else if (video && Number.isFinite(originalRate)) video.playbackRate = originalRate;
             spaceHoldActiveRef.current = false;
             spaceHoldOriginalRateRef.current = null;
@@ -1766,7 +1896,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         } else if (toggleQuickPress && active) {
             togglePlayback();
         }
-    }, [active, isNativeMedia3, nativeBridge, togglePlayback]);
+    }, [active, bridgePlayback, playbackBridge, togglePlayback]);
 
     const handleKeyboardShortcut = useCallback((event) => {
         if (!active) return;
@@ -1783,11 +1913,11 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         revealControls();
         const lower = key.toLowerCase();
         const video = videoRef.current;
-        if (!video && !isNativeMedia3) return;
-        const liveDuration = isNativeMedia3 ? duration : video.duration;
-        const livePaused = isNativeMedia3 ? !playing : video.paused;
-        const liveVolume = isNativeMedia3 ? volume : video.volume;
-        const liveMuted = isNativeMedia3 ? muted : video.muted;
+        if (!video && !bridgePlayback) return;
+        const liveDuration = bridgePlayback ? duration : video.duration;
+        const livePaused = bridgePlayback ? !playing : video.paused;
+        const liveVolume = bridgePlayback ? volume : video.volume;
+        const liveMuted = bridgePlayback ? muted : video.muted;
 
         if (event.ctrlKey && !event.metaKey && !event.altKey) return;
         if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -1809,7 +1939,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             const index = PLAYER_SPEED_OPTIONS.indexOf(playbackRate);
             const next = PLAYER_SPEED_OPTIONS[Math.max(0, index - 1)];
             setPlaybackRate(next);
-            if (isNativeMedia3) nativeBridge.setNativeVideoPlaybackRate?.(next);
+            if (bridgePlayback) playbackBridge.setNativeVideoPlaybackRate?.(next);
             else video.playbackRate = next;
             showCenterFeedback("speed", next + "×");
             return;
@@ -1819,7 +1949,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             const index = PLAYER_SPEED_OPTIONS.indexOf(playbackRate);
             const next = PLAYER_SPEED_OPTIONS[Math.min(PLAYER_SPEED_OPTIONS.length - 1, index < 0 ? 0 : index + 1)];
             setPlaybackRate(next);
-            if (isNativeMedia3) nativeBridge.setNativeVideoPlaybackRate?.(next);
+            if (bridgePlayback) playbackBridge.setNativeVideoPlaybackRate?.(next);
             else video.playbackRate = next;
             showCenterFeedback("speed", next + "×");
             return;
@@ -1842,14 +1972,14 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 window.clearTimeout(spaceHoldTimerRef.current);
                 spaceHoldTimerRef.current = window.setTimeout(() => {
                     const currentVideo = videoRef.current;
-                    if (isNativeMedia3 ? !playing : !currentVideo || currentVideo.paused || currentVideo.ended) {
+                    if (bridgePlayback ? !playing : !currentVideo || currentVideo.paused || currentVideo.ended) {
                         spaceHoldTimerRef.current = null;
                         return;
                     }
 
-                    spaceHoldOriginalRateRef.current = isNativeMedia3 ? playbackRate : currentVideo.playbackRate;
+                    spaceHoldOriginalRateRef.current = bridgePlayback ? playbackRate : currentVideo.playbackRate;
                     spaceHoldActiveRef.current = true;
-                    if (isNativeMedia3) nativeBridge.setNativeVideoPlaybackRate?.(2);
+                    if (bridgePlayback) playbackBridge.setNativeVideoPlaybackRate?.(2);
                     else currentVideo.playbackRate = 2;
                     setHoldSpeedActive(true);
                     revealControls();
@@ -1885,8 +2015,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (key === "," && livePaused) { event.preventDefault(); seekBy(-1 / 30, false); return; }
         if (key === "." && livePaused) event.preventDefault(), seekBy(1 / 30, false);
     }, [
-        active, captionsOn, changeVolume, duration, fullscreen, isNativeMedia3, muted, trackMenuType,
-        nativeBridge, playbackRate, playing, revealControls, seekBy, seekTo, showShortcuts, showCenterFeedback,
+        active, captionsOn, changeVolume, duration, fullscreen, bridgePlayback, muted, trackMenuType,
+        playbackBridge, playbackRate, playing, revealControls, seekBy, seekTo, showShortcuts, showCenterFeedback,
         textTracks.length, toggleCaptions, toggleFullscreen, toggleMute, togglePlayback, volume,
     ]);
 
@@ -1967,7 +2097,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
     useEffect(() => {
         const video = videoRef.current;
-        if (!video || isNativeMedia3 || useBrowserShaka) return undefined;
+        if (!video || bridgePlayback || useBrowserShaka) return undefined;
         const collections = [video.audioTracks, video.videoTracks, video.textTracks].filter(Boolean);
         collections.forEach((tracks) => {
             tracks.addEventListener?.("addtrack", updateTrackState);
@@ -1982,7 +2112,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 tracks.removeEventListener?.("change", updateTrackState);
             });
         };
-    }, [activeSource, isNativeMedia3, updateTrackState, useBrowserShaka]);
+    }, [activeSource, bridgePlayback, updateTrackState, useBrowserShaka]);
 
 
     useEffect(() => {
@@ -2016,7 +2146,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (playing && !showShortcuts) {
             window.clearTimeout(controlsTimerRef.current);
             controlsTimerRef.current = window.setTimeout(() => {
-                const stillPlaying = isNativeMedia3 ? playing : Boolean(videoRef.current && !videoRef.current.paused);
+                const stillPlaying = bridgePlayback ? playing : Boolean(videoRef.current && !videoRef.current.paused);
                 if (stillPlaying && !showShortcuts) setControlsVisible(false);
             }, 3000);
         } else {
@@ -2024,7 +2154,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             if (!playing) setControlsVisible(true);
         }
         return () => window.clearTimeout(controlsTimerRef.current);
-    }, [isNativeMedia3, playing, showShortcuts]);
+    }, [bridgePlayback, playing, showShortcuts]);
 
     useEffect(() => {
         const videoElement = videoRef.current;
@@ -2039,11 +2169,11 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             window.clearTimeout(bufferWatchdogRef.current);
             bufferWatchdogRef.current = null;
             if (spaceHoldActiveRef.current && Number.isFinite(spaceHoldOriginalRateRef.current)) {
-                if (isNativeMedia3) nativeBridge.setNativeVideoPlaybackRate?.(spaceHoldOriginalRateRef.current);
+                if (bridgePlayback) playbackBridge.setNativeVideoPlaybackRate?.(spaceHoldOriginalRateRef.current);
                 else if (videoElement) videoElement.playbackRate = spaceHoldOriginalRateRef.current;
             }
             if (longPressActiveRef.current && Number.isFinite(longPressOriginalRateRef.current)) {
-                if (isNativeMedia3) nativeBridge.setNativeVideoPlaybackRate?.(longPressOriginalRateRef.current);
+                if (bridgePlayback) playbackBridge.setNativeVideoPlaybackRate?.(longPressOriginalRateRef.current);
                 else if (videoElement) videoElement.playbackRate = longPressOriginalRateRef.current;
             }
             spaceHoldActiveRef.current = false;
@@ -2069,7 +2199,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             audioSourceRef.current = null;
             audioContextRef.current = null;
         };
-    }, [isNativeMedia3, nativeBridge]);
+    }, [bridgePlayback, playbackBridge]);
 
 
 
@@ -2105,7 +2235,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             onMouseMove={() => { if (!pausedCleanView) revealControls(); }}
             onMouseEnter={() => { if (!pausedCleanView) revealControls(); }}
             onMouseLeave={() => {
-                const stillPlaying = isNativeMedia3 ? playing : Boolean(videoRef.current && !videoRef.current.paused);
+                const stillPlaying = bridgePlayback ? playing : Boolean(videoRef.current && !videoRef.current.paused);
                 if (stillPlaying) {
                     window.clearTimeout(controlsTimerRef.current);
                     controlsTimerRef.current = window.setTimeout(() => {
@@ -2114,12 +2244,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 }
                 setHoverProgress((state) => ({...state, visible: false}));
             }}
-            onPointerDown={isNativeMedia3 ? handleSurfacePointerDown : undefined}
-            onPointerUp={isNativeMedia3 ? handleSurfacePointerUp : undefined}
-            onPointerMove={isNativeMedia3 ? handleSurfacePointerMove : undefined}
-            onPointerCancel={isNativeMedia3 ? cancelSurfacePointer : undefined}
-            onClick={isNativeMedia3 ? handleVideoClick : undefined}
-            onDoubleClick={isNativeMedia3 ? handleVideoDoubleClick : undefined}
+            onPointerDown={bridgePlayback ? handleSurfacePointerDown : undefined}
+            onPointerUp={bridgePlayback ? handleSurfacePointerUp : undefined}
+            onPointerMove={bridgePlayback ? handleSurfacePointerMove : undefined}
+            onPointerCancel={bridgePlayback ? cancelSurfacePointer : undefined}
+            onClick={bridgePlayback ? handleVideoClick : undefined}
+            onDoubleClick={bridgePlayback ? handleVideoDoubleClick : undefined}
             onTouchStart={() => { if (playing) revealControls(); }}
             onKeyDown={revealControls}
         >
@@ -2135,11 +2265,13 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                     : "")}</style>
             <div ref={stageRef} className="ytp-stage">
             <div ref={pictureRef} className="ytp-picture">
+            {useMovi && <><canvas ref={moviCanvasRef} className="ytp-video" style={{width:"100%",height:"100%",display:"block"}} aria-label={file?.name || "Video preview"}/><div ref={moviSubtitleRef} className="pointer-events-none absolute inset-0" style={{zIndex:12,fontSize:"var(--caption-size,18px)"}}/></>}
             <video
                 ref={videoRef}
+                style={useMovi ? {display:"none"} : undefined}
                 className="ytp-video"
                 crossOrigin="anonymous"
-                src={isNativeMedia3 || useBrowserShaka ? undefined : activeSource}
+                src={bridgePlayback || useBrowserShaka ? undefined : activeSource}
                 preload="metadata"
                 playsInline
                 controls={false}
@@ -2153,25 +2285,25 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 onContextMenu={(event) => event.preventDefault()}
                 onLoadedMetadata={handleLoadedMetadata}
                 onError={handleVideoError}
-                onEmptied={() => { clearBufferWatchdog(); setBuffering(false); setPlaybackError(""); }}
-                onDurationChange={(event) => {
+                onEmptied={useMovi ? undefined : () => { clearBufferWatchdog(); setBuffering(false); setPlaybackError(""); }}
+                onDurationChange={useMovi ? undefined : (event) => {
                     if (Number.isFinite(event.currentTarget.duration)) setDuration(event.currentTarget.duration);
                     updateBuffered();
                 }}
-                onTimeUpdate={(event) => {
+                onTimeUpdate={useMovi ? undefined : (event) => {
                     const video = event.currentTarget;
                     const position = video.currentTime || 0;
                     if (Number.isFinite(video.duration) && video.duration > 0) playbackSnapshotRef.current = {currentTime: position, duration: video.duration};
                     setCurrentTime(position); updateBuffered();
                 }}
-                onSeeked={(event) => {
+                onSeeked={useMovi ? undefined : (event) => {
                     const video = event.currentTarget;
                     if (Number.isFinite(video.duration) && video.duration > 0) playbackSnapshotRef.current = {currentTime: video.currentTime, duration: video.duration};
                     if (video.paused) savePlayback(false, true);
                 }}
                 onProgress={updateBuffered}
-                onPlay={() => { playbackWasStartedRef.current = true; endedRef.current = false; setPlaying(true); setBuffering(false); clearBufferWatchdog(); revealControls(); }}
-                onPause={(event) => {
+                onPlay={useMovi ? undefined : () => { playbackWasStartedRef.current = true; endedRef.current = false; setPlaying(true); setBuffering(false); clearBufferWatchdog(); revealControls(); }}
+                onPause={useMovi ? undefined : (event) => {
                     const video = event.currentTarget;
                     if (Number.isFinite(video.duration) && video.duration > 0) playbackSnapshotRef.current = {currentTime: video.currentTime, duration: video.duration};
                     savePlayback(video.ended, true);
@@ -2181,24 +2313,24 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                     setControlsVisible(true);
                     window.clearTimeout(controlsTimerRef.current);
                 }}
-                onWaiting={() => { setBuffering(true); armBufferWatchdog(); }}
-                onStalled={() => { setBuffering(true); armBufferWatchdog(); }}
-                onCanPlay={() => { setBuffering(false); clearBufferWatchdog(); }}
-                onPlaying={() => { setBuffering(false); clearBufferWatchdog(); }}
-                onEnded={(event) => {
+                onWaiting={useMovi ? undefined : () => { setBuffering(true); armBufferWatchdog(); }}
+                onStalled={useMovi ? undefined : () => { setBuffering(true); armBufferWatchdog(); }}
+                onCanPlay={useMovi ? undefined : () => { setBuffering(false); clearBufferWatchdog(); }}
+                onPlaying={useMovi ? undefined : () => { setBuffering(false); clearBufferWatchdog(); }}
+                onEnded={useMovi ? undefined : (event) => {
                     const video = event.currentTarget;
                     if (Number.isFinite(video.duration) && video.duration > 0) playbackSnapshotRef.current = {currentTime: video.duration, duration: video.duration};
                     savePlayback(true, true);
                     setPlaying(false); setBuffering(false); clearBufferWatchdog(); setControlsVisible(true);
                 }}
-                onVolumeChange={(event) => {
+                onVolumeChange={useMovi ? undefined : (event) => {
                     if (!audioGainRef.current) {
                         volumeRef.current = event.currentTarget.volume;
                         setVolume(event.currentTarget.volume);
                         setMuted(event.currentTarget.muted);
                     }
                 }}
-                onRateChange={(event) => {
+                onRateChange={useMovi ? undefined : (event) => {
                     // The temporary 2× hold must not overwrite the user's saved speed.
                     if (!longPressActiveRef.current && !spaceHoldActiveRef.current) {
                         setPlaybackRate(event.currentTarget.playbackRate);

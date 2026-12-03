@@ -281,6 +281,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-04:** Added Movi-Player 0.4.1 as preferred desktop-browser decoding engine using a pinned lazy CDN import, with original Shaka/native fallback. Preserve existing control UI and native Android Media3; map transport, volume, speed, tracks, timeline and playback checkpoints to the canvas engine. Fallback on load/decoder errors, stalls and multi-video tracks. Live codec/visual validation pending.
+
 - **2026-12-04:** All private video opens now read the saved PostgreSQL playback position before starting the player; Library and normal folder navigation behave identically. Media3 receives its initial seek position through a backwards-compatible bridge, browser seeks after metadata; checkpoints serialize per login/file and save on pause, page hide, viewer exit and periodically. Finished video resets to zero. Lookup failures allow playback without overwriting saved history. No schema change. Live browser/APK validation pending.
 
 - **2026-12-04:** Library includes All files, individual removal of Recent and Continue watching records, and timeout-bounded activity updates. Playback writes require actual playback. Serialize session revocations through the account row lock and suppress drawer gestures while library/session dialogs are open.

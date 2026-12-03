@@ -29,7 +29,7 @@ class Storage:
     CACHE_LIMIT: int = 2 * 1024 * 1024 * 1024
 
     @staticmethod
-    async def cache_part(fid: str, part: int, data: bytes) -> Path:
+    async def cache_part(fid: str, part: int, data: bytes) -> Path | None:
         """Atomically write a downloaded part and account for it in the LRU cache."""
 
         path: Path = part_path(Storage.CACHE_DIR, fid, part)
@@ -37,16 +37,31 @@ class Storage:
 
         # Clearing reusable chunks must not remove the parent directory between
         # the temporary write and its final atomic replacement.
+        from core.ingestion.queue import cache_disk_space, drain_task
+        from core.cache import evict, lock
+        from asyncio import create_task, shield, CancelledError
         async with CACHE_IO_LOCK:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                await to_thread(temp.write_bytes, data)
-                os.replace(temp, path)
-            finally:
-                temp.unlink(missing_ok=True)
-
-            await update_cache_entry(str(path), len(data), Storage.CACHE_LIMIT)
-        return path
+            for attempt in range(2):
+                async with cache_disk_space(len(data)) as allowed:
+                    if allowed:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        try:
+                            worker = create_task(to_thread(temp.write_bytes, data))
+                            try:
+                                await shield(worker)
+                            except CancelledError:
+                                await drain_task(worker)
+                                raise
+                            os.replace(temp, path)
+                        finally:
+                            temp.unlink(missing_ok=True)
+                        await update_cache_entry(str(path), len(data), Storage.CACHE_LIMIT)
+                        return path
+                if attempt == 0:
+                    async with lock():
+                        await evict(0)
+            # Streaming callers already own the downloaded bytes; the cache is optional.
+            return None
 
     @staticmethod
     async def get_cached_part(fid: str, part: int) -> bytes | None:

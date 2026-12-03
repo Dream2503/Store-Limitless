@@ -29,7 +29,8 @@ except ImportError:
     # Android uses the embedded local API without the desktop Python extension.
     # Torrent routes fail explicitly until an Android-native engine is installed.
     libtorrent = None  # type: ignore[assignment]
-from requests import Response, get
+from requests import Response
+from core.ingestion.public_http import get
 from requests.exceptions import RequestException
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError

@@ -8,7 +8,7 @@ from __future__ import annotations
 from asyncio import to_thread
 from urllib.parse import urlparse, parse_qs, urlencode
 
-from requests import head, get
+from core.ingestion.public_http import head, get, validate_public_url
 from yt_dlp import YoutubeDL
 
 from core.config import IS_ANDROID
@@ -89,6 +89,7 @@ async def estimate_link_space(link: str, username: str,
         total = sum(int(files.file_size(i)) for i in range(count))
         selected = sum(int(files.file_size(i)) for i in indices)
         return min(total, selected + 2 * int(info.piece_length()) * len(indices))
+    await to_thread(validate_public_url, link)
     if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
         return await to_thread(_youtube_size, link, username, selected_videos)
     if is_google_drive_folder_url(link):

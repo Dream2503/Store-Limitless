@@ -389,7 +389,11 @@ class Stream:
                     )
                     if len(data) != expected_size:
                         raise OSError("Stored chunk has an unexpected size")
-                    await Storage.cache_part(file_id, index, data)
+                    try:
+                        await Storage.cache_part(file_id, index, data)
+                    except OSError:
+                        # A cache failure must never invalidate downloaded bytes.
+                        pass
                     return data
 
                 collected = bytearray()

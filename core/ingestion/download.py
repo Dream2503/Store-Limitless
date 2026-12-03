@@ -13,7 +13,8 @@ from collections.abc import AsyncGenerator
 from urllib.parse import parse_qs, unquote, urlparse, ParseResult
 from uuid import uuid4
 
-from requests import Response, get
+from requests import Response
+from core.ingestion.public_http import get
 
 from backend.database.models import File
 from core.config import IS_ANDROID, TRANSFER_PATH

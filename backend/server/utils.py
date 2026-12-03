@@ -29,7 +29,8 @@ def perform_validation(value: str, value_type: ValueType) -> str:
         case "link":
             parsed: ParseResult = urlparse(value)
 
-            if not value or parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            if (not value or parsed.scheme not in {"http", "https"} or not parsed.hostname
+                    or parsed.username is not None or parsed.password is not None):
                 raise HTTPException(status_code=400, detail="Invalid link")
 
     return value

@@ -220,6 +220,19 @@ async def _capacity(active: list[tuple[str, dict]]) -> tuple[int, int]:
     return await to_thread(sample)
 
 
+@asynccontextmanager
+async def cache_disk_space(size: int):
+    """Hold admission during a bounded cache write, without claiming upload capacity."""
+    async with _admission:
+        if _unknown_active:
+            yield False
+            return
+        active = [(tid, {"root": str(lease.root), "budget": lease.budget})
+                  for tid, lease in _active_leases.items()]
+        available, _ = await _capacity(active)
+        yield size <= available
+
+
 async def is_active_ticket(ticket_id: str) -> bool:
     lease = _active_leases.get(ticket_id)
     return lease is not None and not lease.stop.is_set()

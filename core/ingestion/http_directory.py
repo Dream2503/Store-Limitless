@@ -16,7 +16,8 @@ from time import monotonic
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 from typing import Any
 
-from requests import Response, get
+from requests import Response
+from core.ingestion.public_http import get
 
 from backend.database.models import Directory, File
 from core.discord_storage import Discord
@@ -543,8 +544,18 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
             context = browser.new_context(
                 accept_downloads=False,
                 ignore_https_errors=False,
+                service_workers="block",
                 viewport={"width": 1440, "height": 1000},
             )
+            from core.ingestion.public_http import validate_public_url
+            def filter_request(route):
+                try:
+                    validate_public_url(route.request.url)
+                except (ValueError, OSError):
+                    route.abort()
+                else:
+                    route.continue_()
+            context.route("**/*", filter_request)
             page = context.new_page()
             page.set_default_timeout(45000)
             page.set_default_navigation_timeout(60000)
@@ -565,6 +576,8 @@ def _inspect_bhadoo_html_directory_sync(link: str) -> HttpDirectoryListing:
                 if pages_scanned >= MAX_DIRECTORY_PAGES:
                     raise OSError(f"Bhadoo folder contains more than {MAX_DIRECTORY_PAGES} rendered listing pages")
 
+                from core.ingestion.public_http import validate_public_url
+                validate_public_url(directory_url)
                 response = page.goto(directory_url, wait_until="domcontentloaded", timeout=60000)
                 if response is not None and response.status >= 400:
                     raise OSError(f"Bhadoo directory page returned HTTP {response.status}: {directory_url}")

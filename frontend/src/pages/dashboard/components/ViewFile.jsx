@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useEffectEvent, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
 import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
+import {updateFileActivity} from "./LibraryModal.jsx";
 import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
 import {API_URL, publicMediaUrl, publicShareUrl} from "../../../api.js";
 import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
@@ -131,7 +132,7 @@ const readRect = (element) => {
         ? {left:rect.left, top:rect.top, width:rect.width, height:rect.height} : null;
 };
 
-export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}) {
+export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange, activityFileId = null, resumeAt = 0}) {
     const wrapRef = useRef(null);
     const stageRef = useRef(null);
     const pictureRef = useRef(null);
@@ -1001,6 +1002,47 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange}
         updateBuffered();
         return true;
     }, [duration, isNativeMedia3, nativeBridge, updateBuffered]);
+
+    const resumeAppliedRef = useRef(false);
+    const lastSavedPositionRef = useRef(null);
+    const activityTokenRef = useRef(getToken());
+    const playbackSnapshotRef = useRef(null);
+    playbackSnapshotRef.current = {currentTime, duration, active, playing};
+    const activityWritePendingRef = useRef(false);
+
+    useEffect(() => {
+        if (!active || resumeAppliedRef.current || !activityFileId || !Number.isFinite(duration) || duration <= 0) return;
+        if (Number.isFinite(resumeAt) && resumeAt >= 5 && resumeAt < duration - 5) {
+            if (!seekTo(resumeAt)) return;
+        }
+        resumeAppliedRef.current = true;
+    }, [active, activityFileId, duration, resumeAt, seekTo]);
+
+    useEffect(() => {
+        if (!activityFileId || !active) return undefined;
+        const save = () => {
+            const snapshot = playbackSnapshotRef.current;
+            if (!snapshot || activityWritePendingRef.current || !resumeAppliedRef.current || activityTokenRef.current !== getToken()) return;
+            const position = Number(snapshot.currentTime);
+            const length = Number(snapshot.duration);
+            if (!Number.isFinite(position) || !Number.isFinite(length) || length <= 0 || position < 0 || position > length) return;
+            if (lastSavedPositionRef.current === null && position < 5) return;
+            if (lastSavedPositionRef.current !== null && Math.abs(lastSavedPositionRef.current - position) < 2) return;
+            activityWritePendingRef.current = true;
+            void updateFileActivity(activityFileId, {position_seconds: position, duration_seconds: length}, activityTokenRef.current)
+                .then(() => { lastSavedPositionRef.current = position; })
+                .catch(() => { /* Retry on the next checkpoint, never interrupt playback. */ })
+                .finally(() => { activityWritePendingRef.current = false; });
+        };
+        const timer = window.setInterval(save, 15000);
+        const onHidden = () => { if (document.visibilityState === "hidden") save(); };
+        document.addEventListener("visibilitychange", onHidden);
+        return () => {
+            window.clearInterval(timer);
+            document.removeEventListener("visibilitychange", onHidden);
+            save();
+        };
+    }, [activityFileId, active]);
 
     const seekBy = useCallback((seconds, feedback = true) => {
         if (isNativeMedia3) {
@@ -2294,6 +2336,10 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
     const [privateFileMetadata, setPrivateFileMetadata] = useState(null);
     const [privateFilePending, setPrivateFilePending] = useState(true);
     const [privateFileError, setPrivateFileError] = useState("");
+    const [libraryActivity, setLibraryActivity] = useState(null);
+    const [favoriteSaving, setFavoriteSaving] = useState(false);
+    const [favoriteError, setFavoriteError] = useState("");
+    const favoriteBusyRef = useRef(false);
     const [downloadUrl, setDownloadUrl] = useState("");
     const [downloadPending, setDownloadPending] = useState(true);
     const [downloadError, setDownloadError] = useState("");
@@ -2328,6 +2374,30 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
     }, [mobileActionsOpen]);
     const privateFile = privateFileMetadata?.routeId === String(fileId) ? privateFileMetadata : null;
     const name = searchParams.get("name") || publicFile?.name || privateFile?.name || "Untitled";
+    useEffect(() => {
+        if (!active || !fileId || publicToken || !privateFile) return undefined;
+        let cancelled = false;
+        setLibraryActivity(null);
+        setFavoriteError("");
+        const token = getToken();
+        void updateFileActivity(fileId, {opened: true}, token)
+            .then(data => { if (!cancelled && token === getToken()) setLibraryActivity(data); })
+            .catch(() => { if (!cancelled) setFavoriteError("Library unavailable. Reopen the file to retry."); });
+        return () => { cancelled = true; };
+    }, [active, fileId, publicToken, privateFile]);
+
+    const toggleFavorite = async () => {
+        if (!libraryActivity || favoriteBusyRef.current || !fileId || publicToken) return;
+        favoriteBusyRef.current = true;
+        setFavoriteSaving(true);
+        setFavoriteError("");
+        const token = getToken();
+        try {
+            const result = await updateFileActivity(fileId, {favorite: !libraryActivity.favorite}, token);
+            if (token === getToken()) setLibraryActivity(result);
+        } catch (err) { setFavoriteError(err.message); }
+        finally { favoriteBusyRef.current = false; setFavoriteSaving(false); }
+    };
     const kind = searchParams.get("kind") || getFileKind(publicFile?.name || privateFile?.name || name);
     // Video previews reserve left/right arrows: they must not seek or switch files.
     // Other preview types keep the folder's previous/next-file keyboard navigation.
@@ -2814,6 +2884,10 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                 </button>
             </div>}
 
+            {fileId && !publicToken && privateFile && <button type="button" aria-label={libraryActivity?.favorite ? "Remove favorite" : "Add favorite"} aria-pressed={Boolean(libraryActivity?.favorite)} title={favoriteError || (libraryActivity?.favorite ? "Remove favorite" : "Add favorite")} disabled={!libraryActivity || favoriteSaving}
+                onClick={() => void toggleFavorite()} className={"flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-white/10 disabled:opacity-40 " + (libraryActivity?.favorite ? "text-[#eec666]" : "text-[#aaa]")}>
+                <span className="material-symbols-outlined text-[20px]" style={{fontVariationSettings: "'FILL' " + (libraryActivity?.favorite ? 1 : 0)}}>star</span>
+            </button>}
             <div className="hidden shrink-0 items-center gap-2 lg:flex">
                 {previewActions?.saveError && <span role="alert" className="max-w-56 truncate text-xs text-[#ff7278]" title={previewActions.saveError}>{previewActions.saveError}</span>}
                 <button type="button" onClick={startBrowserDownload} disabled={downloadPending || !downloadUrl}
@@ -2944,6 +3018,8 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                                 heightClass="h-full"
                                 active={active}
                                 onFullscreenChange={handleVideoFullscreenChange}
+                                activityFileId={publicToken ? null : fileId}
+                                resumeAt={publicToken ? 0 : Number(searchParams.get("resume") || 0)}
                             />
                         </div>
                     </div>)}

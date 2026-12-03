@@ -1,0 +1,113 @@
+import {useEffect, useRef, useState} from "react";
+import {API_URL} from "../../../api.js";
+import {getToken, formatFileSize} from "../utils.js";
+
+const MODES = [
+    ["favorites", "Favorites"], ["recent", "Recent"], ["continue", "Continue watching"],
+    ["tagged", "Tagged"], ["videos", "Videos"], ["music", "Music"], ["photos", "Photos"],
+];
+
+export async function updateFileActivity(fileId, patch, token = getToken()) {
+    if (!token || token !== getToken()) throw new Error("Sign in again.");
+    const response = await fetch(API_URL + "/auth/library/file/" + encodeURIComponent(fileId), {
+        method: "PATCH", headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
+        body: JSON.stringify(patch), cache: "no-store",
+    });
+    if (!response.ok) throw new Error("Could not save file activity (HTTP " + response.status + ").");
+    return response.json();
+}
+
+export default function LibraryModal({onClose, onOpen}) {
+    const [mode, setMode] = useState("favorites");
+    const [search, setSearch] = useState("");
+    const [page, setPage] = useState(0);
+    const [items, setItems] = useState([]);
+    const [more, setMore] = useState(false);
+    const [loading, setLoading] = useState(true);
+    const [error, setError] = useState("");
+    const [refresh, setRefresh] = useState(0);
+    const [editing, setEditing] = useState(null);
+    const [tags, setTags] = useState("");
+    const [saving, setSaving] = useState(false);
+    const busy = useRef(false);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        const token = getToken();
+        setLoading(true); setError(""); setItems([]); setMore(false);
+        const timer = window.setTimeout(async () => {
+            try {
+                if (!token) throw new Error("Sign in to open your library.");
+                const query = new URLSearchParams({mode, q: search, offset: String(page * 50), limit: "50"});
+                const response = await fetch(API_URL + "/auth/library?" + query, {
+                    headers: {Authorization: "Bearer " + token}, cache: "no-store", signal: controller.signal,
+                });
+                if (!response.ok) throw new Error("Could not load library (HTTP " + response.status + ").");
+                const result = await response.json();
+                if (!controller.signal.aborted && token === getToken()) {
+                    setItems(Array.isArray(result.items) ? result.items : []);
+                    setMore(Boolean(result.has_more));
+                }
+            } catch (err) {
+                if (!controller.signal.aborted) setError(err.message || "Could not load library.");
+            } finally {
+                if (!controller.signal.aborted) setLoading(false);
+            }
+        }, 180);
+        return () => { window.clearTimeout(timer); controller.abort(); };
+    }, [mode, search, page, refresh]);
+
+    useEffect(() => {
+        const key = event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } };
+        window.addEventListener("keydown", key, true);
+        return () => window.removeEventListener("keydown", key, true);
+    }, [onClose]);
+
+    async function save(id, patch) {
+        if (busy.current) return;
+        busy.current = true; setSaving(true); setError("");
+        try {
+            await updateFileActivity(id, patch);
+            setEditing(null); setRefresh(value => value + 1);
+        } catch (err) { setError(err.message); }
+        finally { busy.current = false; setSaving(false); }
+    }
+
+    return <div className="fixed inset-0 z-[240] flex items-center justify-center bg-black/70 p-3" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+        <section role="dialog" aria-modal="true" aria-label="Personal library" className="flex max-h-[90dvh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[#343434] bg-[#171717] text-[#fafafa] shadow-xl">
+            <header className="flex items-center justify-between border-b border-[#343434] p-4">
+                <h2 className="text-base font-semibold">Personal library</h2>
+                <button type="button" onClick={onClose} aria-label="Close library" className="rounded p-1 hover:bg-white/10"><span className="material-symbols-outlined">close</span></button>
+            </header>
+            <div className="flex flex-wrap gap-1 p-3">
+                {MODES.map(([id,label]) => <button type="button" key={id} onClick={() => {setMode(id); setPage(0); setEditing(null);}} aria-pressed={mode === id}
+                    className={"rounded-md px-3 py-2 text-xs " + (mode === id ? "bg-[#17643d] text-white" : "bg-white/5 text-[#b4b4b4] hover:bg-white/10")}>{label}</button>)}
+            </div>
+            <div className="px-3 pb-3"><input aria-label="Search library" value={search} onChange={e => {setSearch(e.target.value); setPage(0);}} maxLength={200} placeholder="Search names or tags" className="w-full rounded-md border border-[#363636] bg-white/5 p-2 text-sm outline-none focus:border-[#3ecf8e]"/></div>
+            {error && <div role="alert" className="px-4 pb-2 text-sm text-[#ff7278]">{error} <button type="button" className="underline" onClick={() => setRefresh(v=>v+1)}>Retry</button></div>}
+            <div className="min-h-0 flex-1 overflow-y-auto px-3" aria-busy={loading}>
+                {loading ? <p className="p-6 text-center text-sm text-[#898989]">Loading library…</p> : !items.length ? <p className="p-6 text-center text-sm text-[#898989]">{error ? "Library unavailable." : "No matching files. Open a file to add it to Recent or mark it as a favorite."}</p> : items.map(item => <div key={item.id} className="border-b border-[#303030] py-2">
+                    <div className="flex items-center gap-2">
+                        <button type="button" className="min-w-0 flex-1 text-left hover:text-[#3ecf8e]" onClick={() => onOpen(item, mode === "continue")}>
+                            <span className="block truncate text-sm font-medium" title={item.name}>{item.name}</span>
+                            <span className="block truncate text-xs text-[#898989]">{item.directory} · {formatFileSize(Number(item.size || 0))}{item.tags ? " · " + item.tags : ""}</span>
+                            {mode === "continue" && <span className="mt-1 block h-1 overflow-hidden rounded bg-white/10"><span className="block h-full bg-[#3ecf8e]" style={{width: Math.min(100, 100 * Number(item.position_seconds) / Number(item.duration_seconds)) + "%"}}/></span>}
+                        </button>
+                        <button type="button" aria-label={item.favorite ? "Remove favorite" : "Add favorite"} title={item.favorite ? "Remove favorite" : "Add favorite"} disabled={saving} onClick={() => void save(item.id, {favorite: !item.favorite})} className={"rounded p-2 hover:bg-white/10 " + (item.favorite ? "text-[#eec666]" : "text-[#aaa]")}><span className="material-symbols-outlined" style={{fontVariationSettings: "'FILL' " + (item.favorite ? 1 : 0)}}>star</span></button>
+                        <button type="button" aria-label="Edit tags" title="Edit tags" disabled={saving} onClick={() => {setEditing(item.id); setTags(item.tags || "");}} className="rounded p-2 text-[#aaa] hover:bg-white/10"><span className="material-symbols-outlined">sell</span></button>
+                    </div>
+                    {editing === item.id && <form className="mt-2 flex flex-wrap gap-2" onSubmit={e => {e.preventDefault(); void save(item.id,{tags});}}>
+                        <input aria-label="Comma-separated tags" className="min-w-0 flex-1 rounded border border-[#444] bg-white/5 p-2 text-sm" maxLength={500} value={tags} onChange={e=>setTags(e.target.value)} placeholder="Tags separated by commas"/>
+                        <button disabled={saving} type="submit" className="rounded bg-[#17643d] px-3 text-xs">Save</button>
+                        <button type="button" onClick={()=>setEditing(null)} className="px-2 text-xs">Cancel</button>
+                    </form>}
+                </div>)}
+            </div>
+            <footer className="flex items-center justify-between p-3 text-xs text-[#aaa]">
+                <button type="button" disabled={!page || loading} onClick={()=>setPage(v=>v-1)} className="rounded bg-white/5 px-3 py-2 disabled:opacity-30">Previous</button>
+                <span>Page {page+1}</span>
+                <button type="button" disabled={!more || loading} onClick={()=>setPage(v=>v+1)} className="rounded bg-white/5 px-3 py-2 disabled:opacity-30">Next</button>
+            </footer>
+        </section>
+    </div>;
+}

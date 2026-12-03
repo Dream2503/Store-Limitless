@@ -320,6 +320,26 @@ try:
             """
                 )
         _ensure_session_schema(connection)
+        if not connection.execute("SELECT to_regclass('public.file_activity') IS NOT NULL AS ready").fetchone()["ready"]:
+            connection.execute("SELECT pg_advisory_xact_lock(1968347104)")
+            if not connection.execute("SELECT to_regclass('public.file_activity') IS NOT NULL AS ready").fetchone()["ready"]:
+                connection.execute("""
+                    CREATE TABLE public.file_activity (
+                        username TEXT NOT NULL REFERENCES public.users(username) ON DELETE CASCADE,
+                        file_id BIGINT NOT NULL REFERENCES public.files(id) ON DELETE CASCADE,
+                        favorite BOOLEAN NOT NULL DEFAULT FALSE,
+                        tags TEXT NOT NULL DEFAULT '',
+                        last_opened TIMESTAMPTZ,
+                        position_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        duration_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        playback_updated TIMESTAMPTZ,
+                        PRIMARY KEY (username, file_id),
+                        CHECK (length(tags) <= 500),
+                        CHECK (position_seconds >= 0 AND duration_seconds >= 0)
+                    );
+                    ALTER TABLE public.file_activity ENABLE ROW LEVEL SECURITY;
+                    REVOKE ALL ON public.file_activity FROM PUBLIC;
+                """)
         connection.commit()
 
 

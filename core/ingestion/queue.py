@@ -7,7 +7,7 @@ growth until producers and staging cleanup have finished.
 from __future__ import annotations
 
 import os
-from asyncio import Task, CancelledError, Lock, Event as AsyncEvent, Future, create_task, gather, sleep, current_task, to_thread, shield, wait_for, get_running_loop
+from asyncio import Task, CancelledError, TimeoutError as AsyncTimeoutError, Lock, Event as AsyncEvent, Future, create_task, gather, sleep, current_task, to_thread, shield, wait_for, get_running_loop
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -36,6 +36,7 @@ _process_lock = FileLock(str(TRANSFER_PATH.parent / 'disk-scheduler.lock'))
 _admission = Lock()
 _wakeup = AsyncEvent()
 _scheduler: Task | None = None
+_scheduler_stopping = False
 _waiting: dict[str, IngestionUploadTicket] = {}
 _active_leases: dict[str, DiskLease] = {}
 # Optional fairness policy; None preserves unrestricted smaller-job bypass.
@@ -298,7 +299,7 @@ async def _schedule() -> None:
                       f"Admission deferred ({type(error).__name__})")
         try:
             await wait_for(_wakeup.wait(), timeout=1.0)
-        except TimeoutError:
+        except AsyncTimeoutError:
             pass
         _wakeup.clear()
 
@@ -311,13 +312,14 @@ def disk_scheduler_running() -> bool:
     return (
         _scheduler is not None
         and not _scheduler.done()
-        and not _scheduler.cancelling()
+        and not _scheduler_stopping
+        and not getattr(_scheduler, "cancelling", lambda: 0)()
         and _scheduler.get_loop() is get_running_loop()
     )
 
 
 async def start_disk_scheduler() -> None:
-    global _scheduler, _admission, _wakeup
+    global _scheduler, _scheduler_stopping, _admission, _wakeup
     if disk_scheduler_running():
         return
     if _scheduler is not None or _active_leases or _waiting:
@@ -339,6 +341,7 @@ async def start_disk_scheduler() -> None:
             for tid in await Redis.redis.zrange(key, 0, -1):
                 await Redis.delete_key(_PREFIX + str(tid))
             await Redis.delete_key(key)
+        _scheduler_stopping = False
         _scheduler = create_task(_schedule(), name="disk-admission-scheduler")
         write_log("INFO", Database, "UPLOAD QUEUE", "server",
                   "Disk scheduler initialized; global capacity admission ready")
@@ -353,9 +356,10 @@ async def start_disk_scheduler() -> None:
 
 
 async def stop_disk_scheduler() -> None:
-    global _scheduler
+    global _scheduler, _scheduler_stopping
     if _scheduler is None:
         return
+    _scheduler_stopping = True
     _scheduler.cancel()
     await gather(_scheduler, return_exceptions=True)
     # Caller must first drain all background jobs. Keep the scheduler reference
@@ -367,6 +371,7 @@ async def stop_disk_scheduler() -> None:
     for ticket in list(_waiting.values()):
         await _release(ticket)
     _scheduler = None
+    _scheduler_stopping = False
     if not IS_ANDROID:
         _process_lock.release()
 
@@ -381,7 +386,7 @@ async def _heartbeat(ticket: IngestionUploadTicket, owner: Task, lease: DiskLeas
         raise
     except Exception:
         lease.stop.set()
-        if not owner.done() and not owner.cancelling():
+        if not owner.done() and not getattr(owner, "cancelling", lambda: 0)():
             owner.cancel()
 
 

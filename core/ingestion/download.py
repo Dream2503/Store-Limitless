@@ -231,7 +231,7 @@ async def download_unprocessed_link(
                 if output is None:
                     raise RuntimeError("Google Drive download path was not initialized")
                 if verify_reserved_size:
-                    require_staging_size(total_size)
+                    await require_staging_size(total_size)
                 output.touch()
                 download_task = create_task(run_staging_thread(download_google_drive_file, link, output))
             else:
@@ -286,9 +286,10 @@ async def download_unprocessed_link(
                     raw_length = response.headers.get("Content-Length", "").strip()
                     exact_size = (int(raw_length) if response.status_code == 200
                                   and raw_length.isascii() and raw_length.isdecimal()
+                                  and "chunked" not in response.headers.get("Transfer-Encoding", "").lower()
                                   and response.headers.get("Content-Encoding", "identity").strip().lower() == "identity"
                                   else None)
-                    require_staging_size(exact_size)
+                    await require_staging_size(exact_size)
                     total_size = exact_size if exact_size is not None else 0
                 else:
                     total_size = max(total_size, response_size)

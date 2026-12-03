@@ -128,7 +128,8 @@ async def drain_group_members(tasks: list[Task]) -> None:
 
 
 @asynccontextmanager
-async def group_file_slot(group_id: str, item: dict, username: str, size: int | None):
+async def group_file_slot(group_id: str, item: dict, username: str, size: int | None,
+                          *, shared_unknown: bool = False):
     ticket = None
     try:
         item.update(status="waiting_slot", message="Waiting for disk space",
@@ -136,6 +137,7 @@ async def group_file_slot(group_id: str, item: dict, username: str, size: int | 
         ticket = await enqueue_ingestion_upload(
             str(item.get("name") or "File"), username, size=size,
             ticket_id=member_ticket_id(group_id, int(item["file_index"])),
+            shared_unknown=shared_unknown,
         )
         if ticket.inherited:
             raise RuntimeError("Grouped imports must not inherit a parent disk reservation")

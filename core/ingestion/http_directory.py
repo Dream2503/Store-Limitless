@@ -1155,7 +1155,10 @@ async def download_http_directory(
                 item.update(size=size or 0, total=size or 0, download_total=size or 0, upload_total=size or 0)
                 remote_file.size = size or 0
                 try:
-                    async with group_file_slot(group_id, item, file.username, size):
+                    async with group_file_slot(
+                        group_id, item, file.username, size,
+                        shared_unknown=(urlsplit(entry.url).hostname or "").lower().removeprefix("www.") != "drive.google.com",
+                    ):
                         async with aclosing(download_unprocessed_link(remote_file, entry.url, referer=entry.referer,
                                                                             verify_reserved_size=True)) as download_stream:
                             async for child_progress in download_stream:

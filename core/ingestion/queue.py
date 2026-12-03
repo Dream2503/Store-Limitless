@@ -58,11 +58,13 @@ def reservation_bytes(size: int) -> int:
 
 
 def choose_fitting(waiting: list[tuple[str, int | None]], available: int,
-                   active_count: int) -> str | None:
-    """Oldest job that fits; unknown-size sources require exclusive capacity."""
+                   active_count: int, *, shared_unknown_ids: set[str] | None = None,
+                   unknown_active: bool = False) -> str | None:
+    """Oldest job that fits; guarded HTTP may borrow unreserved capacity."""
     for tid, size in waiting:
         if size is None:
-            if active_count == 0 and available >= 64 * _MIB:
+            if (not unknown_active and available >= 64 * _MIB
+                    and (active_count == 0 or tid in (shared_unknown_ids or ()))):
                 return tid
         elif reservation_bytes(size) <= available:
             return tid
@@ -110,6 +112,7 @@ class IngestionUploadTicket:
     inherited: bool = False
     ready: Future | None = None
     queued_at: float = field(default_factory=time)
+    shared_unknown: bool = False
 
 
 def staging_root(fallback: Path) -> Path:
@@ -166,7 +169,7 @@ class ReservationSizeChanged(OSError):
         super().__init__(f"Source requires {'unknown' if size is None else size} bytes; reserved={budget} bytes")
 
 
-def require_staging_size(size: int | None) -> None:
+async def require_staging_size(size: int | None) -> None:
     """Validate the real response against its lease before starting the writer."""
     lease = _held.get()
     if lease is None:
@@ -176,6 +179,23 @@ def require_staging_size(size: int | None) -> None:
             raise ReservationSizeChanged(None, lease.budget)
     elif reservation_bytes(size) > lease.budget:
         raise ReservationSizeChanged(size, lease.budget)
+    elif lease.ticket_id in _unknown_active:
+        # Headers now supply a real size. No producer has started, so return
+        # unused capacity to the scheduler without releasing this file's lease.
+        async with _admission:
+            if lease.stop.is_set() or _active_leases.get(lease.ticket_id) is not lease:
+                raise OSError("Transfer cancelled")
+            budget = reservation_bytes(size)
+            await Redis.set_json(_PREFIX + lease.ticket_id, {
+                "size": size, "root": str(lease.root), "budget": budget,
+                "instance": INSTANCE_ID,
+            })
+            lease.budget = budget
+            _unknown_active.discard(lease.ticket_id)
+            _shared_unknown_active.discard(lease.ticket_id)
+        _wakeup.set()
+        write_log("INFO", Database, "UPLOAD QUEUE", "server",
+                  f"Resolved unknown size ticket={lease.ticket_id} reserved_bytes={budget}")
 
 
 def guarded_write(destination, data: bytes):
@@ -245,7 +265,7 @@ async def _capacity(active: list[tuple[str, dict]]) -> tuple[int, int]:
 async def cache_disk_space(size: int):
     """Hold admission during a bounded cache write, without claiming upload capacity."""
     async with _admission:
-        if _unknown_active:
+        if _unknown_active - _shared_unknown_active:
             yield False
             return
         active = [(tid, {"root": str(lease.root), "budget": lease.budget})
@@ -285,8 +305,9 @@ async def _schedule() -> None:
                               for tid, lease in _active_leases.items()]
                     if available is None:
                         available, _ = await _capacity(active)
-                    # Unknown-size jobs consume all available capacity.
-                    if _unknown_active:
+                    # Unguarded/native unknown sources retain exclusive admission.
+                    # Guarded HTTP uses a fixed budget drawn from unreserved space.
+                    if _unknown_active - _shared_unknown_active:
                         if time() - last_blocked_log >= 30:
                             last_blocked_log = time()
                             write_log("INFO", Database, "UPLOAD QUEUE", "server",
@@ -299,7 +320,12 @@ async def _schedule() -> None:
                     oldest = _waiting[waiting[0][0]]
                     if MAX_BYPASS_WAIT_SECONDS is not None and time() - oldest.queued_at >= MAX_BYPASS_WAIT_SECONDS and active:
                         waiting = waiting[:1]
-                    candidate = choose_fitting(waiting, available, len(active))
+                    candidate = choose_fitting(
+                        waiting, available, len(active),
+                        shared_unknown_ids={tid for tid, size in waiting
+                                            if size is None and _waiting[tid].shared_unknown},
+                        unknown_active=bool(_unknown_active),
+                    )
                     if candidate is None:
                         if time() - last_blocked_log >= 30:
                             last_blocked_log = time()
@@ -321,8 +347,8 @@ async def _schedule() -> None:
                     available -= budget
                     if ticket.size is None:
                         _unknown_active.add(candidate)
-                        break
-                    if _unknown_active:
+                        if ticket.shared_unknown:
+                            _shared_unknown_active.add(candidate)
                         break
         except CancelledError:
             raise
@@ -337,6 +363,7 @@ async def _schedule() -> None:
 
 
 _unknown_active: set[str] = set()
+_shared_unknown_active: set[str] = set()
 
 
 def disk_scheduler_running() -> bool:
@@ -424,7 +451,8 @@ async def _heartbeat(ticket: IngestionUploadTicket, owner: Task, lease: DiskLeas
 
 async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
                                    *, size: int | None = None, ticket_id: str | None = None,
-                                   root: Path | None = None) -> IngestionUploadTicket:
+                                   root: Path | None = None,
+                                   shared_unknown: bool = False) -> IngestionUploadTicket:
     inherited = _held.get()
     if inherited is not None:
         return IngestionUploadTicket(inherited.ticket_id, _PREFIX + inherited.ticket_id,
@@ -437,7 +465,8 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
         raise ValueError("Invalid transfer staging directory")
     size = None if size is None else max(0, int(size))
     ticket = IngestionUploadTicket(tid, _PREFIX + tid, label=str(label)[:160],
-                                   username=username, size=size, root=root)
+                                   username=username, size=size, root=root,
+                                   shared_unknown=shared_unknown)
     ticket.ready = get_running_loop().create_future()
     async with _admission:
         usage = disk_usage(TRANSFER_PATH)
@@ -461,6 +490,7 @@ async def _release(ticket: IngestionUploadTicket) -> None:
         _waiting.pop(ticket.ticket_id, None)
         _active_leases.pop(ticket.ticket_id, None)
         _unknown_active.discard(ticket.ticket_id)
+        _shared_unknown_active.discard(ticket.ticket_id)
         if ticket.ready is not None and not ticket.ready.done():
             ticket.ready.cancel()
         try:

@@ -1940,7 +1940,11 @@ async def upload_link(
                     return
                 message = "Waiting for disk space" if size is not None else "Waiting for disk space (source size unknown)"
                 await Redis.set(job_id, Progress(file.name, message, size or 0))
-                ticket = await enqueue_ingestion_upload(file.name, user.username, size=size, ticket_id=job_id)
+                ticket = await enqueue_ingestion_upload(
+                    file.name, user.username, size=size, ticket_id=job_id,
+                    shared_unknown=not is_magnet and not is_youtube
+                    and (parsed_link.hostname or "").lower().removeprefix("www.") != "drive.google.com",
+                )
                 try:
                     async with ingestion_upload_slot(ticket):
                         await run_import(http_checked=http_checked, verify_reserved_size=not is_magnet and not is_youtube)

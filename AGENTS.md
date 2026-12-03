@@ -281,6 +281,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-03:** Guarded HTTP imports (direct URLs and HTTP directory children) with genuinely unknown lengths can reserve currently unallocated disk capacity alongside known-size transfers. Admit at most one unknown-size lease at once; native/unguarded and Drive unknown jobs still require exclusive admission. Retain the byte-write guard and fixed capacity budget; shrink an unknown reservation immediately if the actual GET reveals a valid size, and release it on normal cleanup. Known jobs can use capacity subsequently freed by other transfers. Live transfer verification pending.
+
 - **2026-12-03:** Hosted frontend tunnel recovery shares a health-checked recovery attempt and backs off failed rediscovery up to 30 seconds. Do not replay POST/PATCH after an ambiguous network failure. Upload status polling backs off from 2 to 30 seconds on failed requests while retaining the last server snapshot, and resumes normal polling after success. Data remains direct to Quick Tunnel; no CORS policy expansion or Worker data proxy. Live outage validation pending.
 
 - **2026-12-03:** Direct HTTP size probes accept full-file 200 responses to Range requests and fall back to an ordinary streamed GET header check without reading payload. Direct HTTP/Drive imports now verify their actual response size before staging, release and requeue incorrect leases, and report unknown-size waiting explicitly. Scheduler logs distinguish remaining reservation capacity from unknown-size blocking. Truly unknown sources retain exclusive admission; known files still bypass jobs that do not fit. Live remote-source tests pending.

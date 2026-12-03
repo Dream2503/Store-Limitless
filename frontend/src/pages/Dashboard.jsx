@@ -12,6 +12,7 @@ import DashboardContextMenu from "./dashboard/components/DashboardContextMenu.js
 import DashboardWorkspace from "./dashboard/components/DashboardWorkspace.jsx";
 import StorageAnalyzer from "./dashboard/components/StorageAnalyzer.jsx";
 import LibraryModal from "./dashboard/components/LibraryModal.jsx";
+import SessionsModal from "./dashboard/components/SessionsModal.jsx";
 import UploadJobsTray from "./dashboard/components/UploadJobsTray.jsx";
 import BulkActionConfirmModal from "./dashboard/components/BulkActionConfirmModal.jsx";
 import useDashboardData, {clearDashboardTreeCache} from "./dashboard/hooks/useDashboardData.js";
@@ -134,6 +135,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     const [sidebarOpen, setSidebarOpen] = useState(false);
     const [showStorageAnalyzer, setShowStorageAnalyzer] = useState(false);
     const [showLibrary, setShowLibrary] = useState(false);
+    const [showSessions, setShowSessions] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
     // null represents the default Name ascending view. Other columns cycle
     // ascending -> descending -> default Name ascending.
@@ -2685,6 +2687,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                 onUploadClick={() => setShowUploadModal(true)}
                 onCreateFolderClick={() => setShowFolderModal(true)}
                 onLibraryClick={() => setShowLibrary(true)}
+                onSessionsClick={() => setShowSessions(true)}
                 onStorageClick={() => setShowStorageAnalyzer(true)}
                 storageUsed={storageUsed}
             />
@@ -2710,6 +2713,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                         setSidebarOpen(false);
                     }}
                     onLibraryClick={() => { setSidebarOpen(false); setShowLibrary(true); }}
+                    onSessionsClick={() => { setSidebarOpen(false); setShowSessions(true); }}
                     onStorageClick={() => {
                         setShowStorageAnalyzer(true);
                         setSidebarOpen(false);
@@ -3039,6 +3043,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             onClose={() => setMoveDialogItems(null)}
             onMove={(items, destinationPath) => moveItemsToDirectory(items, destinationPath)}
         />)}
+        {showSessions && <SessionsModal onClose={() => setShowSessions(false)}/>}
         {showLibrary && <LibraryModal onClose={() => setShowLibrary(false)} onOpen={(item, resume) => {
             setShowLibrary(false);
             const path = folderPathToRoute(item.directory || "/home");

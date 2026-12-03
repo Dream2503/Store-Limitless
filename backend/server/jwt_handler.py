@@ -51,7 +51,7 @@ def get_session_hash(token: str) -> str:
     return sha256(token.encode("utf-8")).hexdigest()
 
 
-def _issue_session(username: str) -> tuple[str, str]:
+def _issue_session(username: str, user_agent: str = "") -> tuple[str, str]:
     # Row-level serialization makes simultaneous first logins reuse one UUID.
     with POOL.connection() as connection:
         row = connection.execute(
@@ -68,17 +68,17 @@ def _issue_session(username: str) -> tuple[str, str]:
         token = create_access_token({"sub": username, "sid": sid})
         connection.execute(
             """
-            INSERT INTO public.device_sessions (token_hash, username, session_id)
-            VALUES (%s, %s, CAST(%s AS uuid));
-            """, (get_session_hash(token), username, sid),
+            INSERT INTO public.device_sessions (token_hash, username, session_id, user_agent)
+            VALUES (%s, %s, CAST(%s AS uuid), %s);
+            """, (get_session_hash(token), username, sid, user_agent[:300]),
         )
         connection.commit()
     return token, sid
 
 
-async def issue_session(username: str) -> tuple[str, str]:
+async def issue_session(username: str, user_agent: str = "") -> tuple[str, str]:
     try:
-        return await to_thread(_issue_session, username)
+        return await to_thread(_issue_session, username, user_agent)
     except Exception as error:
         raise HTTPException(status_code=503, detail="Could not create a login session. Retry shortly.") from error
 

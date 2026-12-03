@@ -320,6 +320,19 @@ try:
             """
                 )
         _ensure_session_schema(connection)
+        session_agent_ready = """
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_attribute a
+                JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public' AND c.relname = 'device_sessions'
+                AND a.attname = 'user_agent' AND a.attnum > 0 AND NOT a.attisdropped
+            ) AS ready
+        """
+        if not connection.execute(session_agent_ready).fetchone()["ready"]:
+            connection.execute("SELECT pg_advisory_xact_lock(1968347105)")
+            if not connection.execute(session_agent_ready).fetchone()["ready"]:
+                connection.execute("ALTER TABLE public.device_sessions ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''")
         if not connection.execute("SELECT to_regclass('public.file_activity') IS NOT NULL AS ready").fetchone()["ready"]:
             connection.execute("SELECT pg_advisory_xact_lock(1968347104)")
             if not connection.execute("SELECT to_regclass('public.file_activity') IS NOT NULL AS ready").fetchone()["ready"]:

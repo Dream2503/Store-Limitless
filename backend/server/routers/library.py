@@ -25,6 +25,7 @@ _FROM = """
     LEFT JOIN public.file_activity a ON a.file_id = f.id AND a.username = f.username
     WHERE f.username = %s AND d.username = f.username
       AND f.deleted_at IS NULL AND d.deleted_at IS NULL
+      AND f.name NOT IN ('.clipboard.json', '.__folder__')
 """
 _MODES = {
     "favorites": ("a.favorite IS TRUE", "lower(f.name), f.id"),
@@ -97,7 +98,8 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
         owned = connection.execute(
             """SELECT f.id FROM public.files f JOIN public.directories d ON d.id = f.directory_id
                WHERE f.id = %s AND f.username = %s AND d.username = f.username
-                 AND f.deleted_at IS NULL AND d.deleted_at IS NULL FOR SHARE OF f""",
+                 AND f.deleted_at IS NULL AND d.deleted_at IS NULL
+                 AND f.name NOT IN ('.clipboard.json', '.__folder__') FOR SHARE OF f""",
             (fid, username),
         ).fetchone()
         if owned is None:

@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 
 import aiofiles
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -22,7 +22,9 @@ from backend.database.models import Directory, File, User
 from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
 from backend.database.models.user import UserAlreadyExistsError
 from backend.database.redis_server import Redis
-from backend.server.jwt_handler import OAuth2_scheme, get_current_user, issue_session, revoke_session, verify_token
+from backend.server.jwt_handler import OAuth2_scheme, get_current_user, get_current_username, get_session_hash, issue_session, revoke_session, verify_token
+from hashlib import sha256
+from hmac import compare_digest
 from backend.server.security import hash_password, verify_password
 from core.config import TRANSFER_PATH
 from core.storage import Database, Storage
@@ -82,7 +84,7 @@ async def register(user: User) -> JSONResponse:
 
 
 @router.post("/login")
-async def login(credentials: LoginRequest) -> tuple[dict[str, str], dict[str, str], Directory]:
+async def login(credentials: LoginRequest, request: Request) -> tuple[dict[str, str], dict[str, str], Directory]:
     """Authenticate a user and return its token, profile, and home directory."""
 
     username = credentials.username
@@ -99,7 +101,7 @@ async def login(credentials: LoginRequest) -> tuple[dict[str, str], dict[str, st
     await Redis.set(f"user:{user.username}", user)
     await File.purge_expired(user.username)
 
-    access_token, session_id = await issue_session(user.username)
+    access_token, session_id = await issue_session(user.username, request.headers.get("user-agent", ""))
 
     write_log("INFO", Database, "AUTH", user.username, "Login successful; durable device session created")
     return (
@@ -128,6 +130,73 @@ async def logout(token: str = Depends(OAuth2_scheme)) -> JSONResponse:
     await revoke_session(token, username)
     write_log("INFO", Database, "AUTH", username, "Session revoked; signed out")
     return JSONResponse({"message": "Signed out"})
+
+
+def _session_public_id(token_hash: str) -> str:
+    # Separate display identifiers from stored authentication hashes.
+    return sha256(("storelimitless-session:" + token_hash).encode("utf-8")).hexdigest()
+
+
+def _list_device_sessions(username: str, current_hash: str):
+    with POOL.connection() as connection:
+        rows = connection.execute(
+            "SELECT token_hash, created_at, user_agent FROM public.device_sessions WHERE username = %s ORDER BY created_at DESC",
+            (username,),
+        ).fetchall()
+    return [
+        {"id": _session_public_id(str(row["token_hash"])),
+         "current": compare_digest(str(row["token_hash"]), current_hash),
+         "created_at": row["created_at"], "user_agent": row["user_agent"] or ""}
+        for row in rows
+    ]
+
+
+@router.get("/sessions")
+async def list_device_sessions(username: str = Depends(get_current_username), token: str = Depends(OAuth2_scheme)):
+    return {"sessions": await to_thread(_list_device_sessions, username, get_session_hash(token))}
+
+
+def _revoke_other_devices(username: str, current_hash: str, public_id: str | None):
+    with POOL.connection() as connection:
+        # Authorize the current session again inside the transaction, then
+        # restrict every deletion to the authenticated account and other sessions.
+        current = connection.execute(
+            "SELECT token_hash FROM public.device_sessions WHERE username = %s AND token_hash = %s FOR SHARE",
+            (username, current_hash),
+        ).fetchone()
+        if current is None:
+            raise HTTPException(401, "Session has ended")
+        if public_id is None:
+            connection.execute(
+                "DELETE FROM public.device_sessions WHERE username = %s AND token_hash <> %s",
+                (username, current_hash),
+            )
+        else:
+            rows = connection.execute(
+                "SELECT token_hash FROM public.device_sessions WHERE username = %s AND token_hash <> %s",
+                (username, current_hash),
+            ).fetchall()
+            target = next((str(row["token_hash"]) for row in rows
+                           if compare_digest(_session_public_id(str(row["token_hash"])), public_id)), None)
+            if target is None:
+                raise HTTPException(404, "Other session not found")
+            connection.execute("DELETE FROM public.device_sessions WHERE username = %s AND token_hash = %s AND token_hash <> %s",
+                               (username, target, current_hash))
+        connection.commit()
+
+
+@router.delete("/sessions/others")
+async def revoke_other_sessions(username: str = Depends(get_current_username), token: str = Depends(OAuth2_scheme)):
+    await to_thread(_revoke_other_devices, username, get_session_hash(token), None)
+    return {"message": "Other sessions signed out"}
+
+
+@router.delete("/sessions/{session_id}")
+async def revoke_device_session(session_id: str, username: str = Depends(get_current_username), token: str = Depends(OAuth2_scheme)):
+    if len(session_id) != 64 or any(char not in "0123456789abcdef" for char in session_id):
+        raise HTTPException(404, "Session not found")
+    await to_thread(_revoke_other_devices, username, get_session_hash(token), session_id)
+    return {"message": "Session signed out"}
 
 
 @router.get("/metadata")

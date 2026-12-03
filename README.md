@@ -915,6 +915,8 @@ transfer keeps its backend. The ordinary video player retains its control layout
 
 ### Authentication session storage
 
+The **Signed-in devices** sidebar dialog lists separate login sessions, identifies the current session, and allows revoking another session or all other sessions after confirmation. New logins record a bounded browser User-Agent; older sessions display an unknown device. Device labels are estimates. Tokens and stored authentication hashes are not returned by the management API.
+
 PostgreSQL stores one nullable UUID in `users.session_id`, allocated atomically on
 the first successful password login and reused on subsequent logins. Each login
 receives a separately signed HS256 bearer token containing that UUID and a random

@@ -281,6 +281,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-03:** Enter in the single-link import field now activates the existing Import button instead of inserting a newline, for both standalone and modal upload views. Retain multiline paste validation for rejecting multiple links, long magnet readability, disabled-state and key-repeat guards, and IME composition. Android keyboard action hints Go. Browser/device validation pending.
+
 - **2026-12-03:** Guarded HTTP imports (direct URLs and HTTP directory children) with genuinely unknown lengths can reserve currently unallocated disk capacity alongside known-size transfers. Admit at most one unknown-size lease at once; native/unguarded and Drive unknown jobs still require exclusive admission. Retain the byte-write guard and fixed capacity budget; shrink an unknown reservation immediately if the actual GET reveals a valid size, and release it on normal cleanup. Known jobs can use capacity subsequently freed by other transfers. Live transfer verification pending.
 
 - **2026-12-03:** Hosted frontend tunnel recovery shares a health-checked recovery attempt and backs off failed rediscovery up to 30 seconds. Do not replay POST/PATCH after an ambiguous network failure. Upload status polling backs off from 2 to 30 seconds on failed requests while retaining the last server snapshot, and resumes normal polling after success. Data remains direct to Quick Tunnel; no CORS policy expansion or Worker data proxy. Live outage validation pending.

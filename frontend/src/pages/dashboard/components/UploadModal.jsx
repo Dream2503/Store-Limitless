@@ -75,7 +75,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
     /** @type {[File[], import("react").Dispatch<import("react").SetStateAction<File[]>>]} */
     const [files, setFiles] = useState(() => sortUploadFiles(initialFiles || []));
     const [link, setLink] = useState("");
-    // One non-empty line is one import; the current upload loop processes them in order.
+    // Preserve pasted line breaks for validation; only one non-empty link is allowed.
     const links = link.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
     /** @type {["file" | "link", import("react").Dispatch<import("react").SetStateAction<"file" | "link">>]} */
     const [uploadMode, setUploadMode] = useState("file");
@@ -1127,7 +1127,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
 
     useEffect(() => {
         const handleKeyboardShortcuts = (event) => {
-            if (event.altKey || event.ctrlKey || event.metaKey) return;
+            if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
 
             const target = event.target;
             const isEditingText = target instanceof HTMLElement && (target.isContentEditable || (target instanceof HTMLInputElement && target.type !== "file") || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement);
@@ -1155,7 +1155,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             }
 
             if (event.key === "Enter") {
-                // A newline is needed when pasting or typing multiple links in the textarea.
+                // The link field handles Enter itself; do not submit twice.
                 if (target instanceof HTMLTextAreaElement) return;
 
                 // Prevent key repeat from starting the same upload more than once.
@@ -1381,7 +1381,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                         Import from Link
                                     </p>
                                     <p className="text-xs text-[#898989]">
-                                        Paste one URL or torrent magnet. Submit additional links separately.
+                                        Paste one URL or torrent magnet and press Enter to import.
                                     </p>
                                 </div>
                             </div>
@@ -1393,6 +1393,14 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                             </span>
                                 <textarea
                                     rows={3}
+                                    enterKeyHint="go"
+                                    onKeyDown={(event) => {
+                                        if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || isUploadDisabled || torrentPreviewLoading || torrentSelectionModal || uploadRunRef.current) return;
+                                        uploadButtonRef.current?.click();
+                                    }}
                                     autoComplete="off"
                                     spellCheck={false}
                                     value={link}

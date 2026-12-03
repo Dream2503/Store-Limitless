@@ -974,8 +974,8 @@ On the standalone upload page:
 
 - **Escape** returns to the dashboard route for the current directory.
 - **Backspace** returns to the dashboard when focus is not in an editable field; normal text editing is preserved.
-- **Enter** triggers the upload/import action when it is enabled, except when focus is in a text-editing control. Key repeat is ignored so the same
-  action is not accidentally started more than once.
+- **Enter** triggers the upload/import action when it is enabled, including when focus is in the link field. The link field never inserts a newline
+  on Enter; pasted multiple links remain invalid. Key repeat and IME composition are ignored to avoid accidental submissions.
 - **Folder picker:** the Choose folder control uses `window.showDirectoryPicker()` when supported, recursively gathers files and records relative paths,
   then recreates those nested paths at upload time. Browsers/security contexts without that API use a hidden `webkitdirectory` input as a fallback;
   browser-owned multi-file confirmation prompts may therefore still appear on ordinary HTTP LAN origins.

@@ -16,6 +16,14 @@ from time import time
 from typing import Any, Iterator, Mapping
 
 
+class LockError(RuntimeError):
+    """Local lock acquisition or ownership failure."""
+
+
+class LockNotOwnedError(LockError):
+    """The caller does not own the local lock."""
+
+
 class _SQLiteLock:
     """Async context-manager lock for request handlers in the embedded API process."""
 
@@ -39,18 +47,23 @@ class _SQLiteLock:
         if self._blocking_timeout is None:
             await self._lock.acquire()
         else:
-            await asyncio.wait_for(self._lock.acquire(), timeout=self._blocking_timeout)
+            try:
+                await asyncio.wait_for(self._lock.acquire(), timeout=self._blocking_timeout)
+            except asyncio.TimeoutError:
+                return False
 
         self._acquired = True
         return True
 
     async def release(self) -> None:
-        if self._acquired:
-            self._acquired = False
-            self._lock.release()
+        if not self._acquired:
+            raise LockNotOwnedError("Cannot release an unowned lock")
+        self._acquired = False
+        self._lock.release()
 
     async def __aenter__(self) -> "_SQLiteLock":
-        await self.acquire()
+        if not await self.acquire():
+            raise LockError("Could not acquire lock before blocking timeout")
         return self
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:

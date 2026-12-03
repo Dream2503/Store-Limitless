@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from json import dumps, loads
-from asyncio import CancelledError, Task, gather, sleep, current_task
+from asyncio import CancelledError, TimeoutError as AsyncTimeoutError, Task, gather, sleep, current_task
 from pathlib import Path
 from time import time
 from collections.abc import Iterable
@@ -13,7 +13,12 @@ from typing import cast
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
-from redis.exceptions import LockError, LockNotOwnedError
+from core.config import IS_ANDROID
+
+if IS_ANDROID:
+    from backend.database.sqlite_redis import LockError, LockNotOwnedError
+else:
+    from redis.exceptions import LockError, LockNotOwnedError
 
 from backend.database.models import File
 from backend.database.redis_server import Redis
@@ -65,7 +70,7 @@ async def drain_browser_ingress(job_id: str) -> None:
 async def shutdown_upload_workers() -> None:
     workers = list(BACKGROUND_UPLOAD_TASKS)
     for task in workers:
-        if not task.done() and not task.cancelling():
+        if not task.done() and not getattr(task, "cancelling", lambda: 0)():
             task.cancel()
     for task in workers:
         await drain_task(task)
@@ -82,14 +87,14 @@ async def upload_operation_lock(key: str):
     lock = Redis.redis.lock(key, timeout=lease, blocking_timeout=3)
     try:
         acquired = await lock.acquire()
-    except (LockError, TimeoutError):
+    except (LockError, TimeoutError, AsyncTimeoutError):
         acquired = False
     if not acquired:
         raise HTTPException(status_code=503, detail="Upload state is busy; retry in a moment",
                             headers={"Retry-After": "2"})
     try:
         yield
-    except (LockError, TimeoutError) as error:
+    except (LockError, TimeoutError, AsyncTimeoutError) as error:
         # Nested metadata locks can also contend. Do not leak a Redis traceback
         # into the HTTP response or report an unfinished operation as successful.
         raise HTTPException(status_code=503, detail="Upload state is busy; retry in a moment",
@@ -345,7 +350,7 @@ def cancel_upload_task(job_id: str) -> bool:
     if task is None or task.done():
         return False
 
-    if not task.cancelling():
+    if not getattr(task, "cancelling", lambda: 0)():
         task.cancel()
     return True
 

@@ -103,7 +103,7 @@ def _cancel(member: Member, status: str, message: str) -> str:
         return "unavailable"
     member.cancel_status = status
     member.cancel_message = message
-    if not task.cancelling():
+    if not getattr(task, "cancelling", lambda: 0)():
         task.cancel()
     return status
 
@@ -121,7 +121,7 @@ def skip_pending_members(group_id: str, message: str) -> None:
 
 async def drain_group_members(tasks: list[Task]) -> None:
     for task in tasks:
-        if not task.done() and not task.cancelling():
+        if not task.done() and not getattr(task, "cancelling", lambda: 0)():
             task.cancel()
     for task in tasks:
         await drain_task(task)

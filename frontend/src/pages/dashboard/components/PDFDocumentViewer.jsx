@@ -1,0 +1,381 @@
+import {useCallback, useEffect, useRef, useState} from "react";
+import {PreviewMessage} from "./previewShared.jsx";
+
+/**
+ * Render PDFs with PDF.js so the viewer controls and page rendering stay inside StoreLimitless.
+ * The document is loaded through the existing signed URL and supports the backend's byte ranges.
+ * @param {{streamUrl: string, fileName?: string}} props
+ */
+/**
+ * Render an individual PDF page only while it is near the scroll viewport.
+ * Page placeholders keep the document's continuous vertical layout stable,
+ * while releasing canvases outside the viewport to limit memory use.
+ */
+function PDFPageCanvas({documentProxy, pageNumber, containerWidth, fitToWidth, zoom, scrollRoot, onError}) {
+    const wrapperRef = useRef(null);
+    const canvasRef = useRef(null);
+    const [nearViewport, setNearViewport] = useState(pageNumber === 1);
+    const [pageSize, setPageSize] = useState(null);
+
+    useEffect(() => {
+        const element = wrapperRef.current;
+        if (!element) return undefined;
+
+        if (typeof IntersectionObserver === "undefined") {
+            setNearViewport(true);
+            return undefined;
+        }
+
+        const observer = new IntersectionObserver((entries) => {
+            for (const entry of entries) {
+                if (entry.target === element) setNearViewport(entry.isIntersecting);
+            }
+        }, {
+            root: scrollRoot || null,
+            rootMargin: "1000px 0px",
+            threshold: 0,
+        });
+
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [scrollRoot]);
+
+    useEffect(() => {
+        if (!nearViewport || !documentProxy) return undefined;
+
+        let cancelled = false;
+        let renderTask = null;
+        const canvas = canvasRef.current;
+
+        (async () => {
+            try {
+                const page = await documentProxy.getPage(pageNumber);
+                if (cancelled) return;
+
+                const baseViewport = page.getViewport({scale: 1});
+                const fittedScale = containerWidth > 0
+                    ? Math.min(2.5, Math.max(0.25, (containerWidth - 48) / baseViewport.width))
+                    : 1;
+                const scale = fitToWidth ? fittedScale : zoom;
+                const viewport = page.getViewport({scale});
+                const context = canvas?.getContext("2d", {alpha: false});
+
+                if (!canvas || !context) {
+                    throw new Error("Your browser could not create a PDF rendering surface.");
+                }
+
+                setPageSize({width: viewport.width, height: viewport.height});
+                const outputScale = Math.min(window.devicePixelRatio || 1, 2);
+                canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
+                canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
+                canvas.style.width = Math.floor(viewport.width) + "px";
+                canvas.style.height = Math.floor(viewport.height) + "px";
+
+                renderTask = page.render({
+                    canvasContext: context,
+                    viewport,
+                    transform: outputScale !== 1
+                        ? [outputScale, 0, 0, outputScale, 0, 0]
+                        : null,
+                });
+                await renderTask.promise;
+            } catch (error) {
+                if (!cancelled && (!error || error.name !== "RenderingCancelledException")) {
+                    onError((error && error.message) || "Could not render this PDF page.");
+                }
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+            if (renderTask) {
+                try {
+                    renderTask.cancel();
+                } catch {
+                    // A finished render task does not need further cancellation.
+                }
+            }
+            // Release the backing bitmap when a page leaves the preload window.
+            if (canvas) {
+                canvas.width = 0;
+                canvas.height = 0;
+            }
+        };
+    }, [documentProxy, pageNumber, containerWidth, fitToWidth, zoom, nearViewport, onError]);
+
+    const estimatedWidth = fitToWidth
+        ? Math.max(200, containerWidth - 48)
+        : Math.max(200, 612 * zoom);
+    const pageWidth = pageSize?.width || estimatedWidth;
+    const pageAspectRatio = pageSize
+        ? `${pageSize.width} / ${pageSize.height}`
+        : "0.707 / 1";
+
+    return <div
+        ref={wrapperRef}
+        data-pdf-page={pageNumber}
+        className="relative mx-auto flex shrink-0 justify-center bg-white shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
+        style={{
+            width: `${pageWidth}px`,
+            maxWidth: fitToWidth ? "100%" : undefined,
+            aspectRatio: pageAspectRatio,
+        }}
+    >
+        <canvas
+            ref={canvasRef}
+            role="img"
+            aria-label={`PDF page ${pageNumber}`}
+            className="block bg-white"
+        />
+    </div>;
+}
+
+export function PDFDocumentViewer({streamUrl, fileName}) {
+    const [documentProxy, setDocumentProxy] = useState(null);
+    const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState("");
+    const [pageError, setPageError] = useState("");
+    const [pageCount, setPageCount] = useState(0);
+    const [pageNumber, setPageNumber] = useState(1);
+    const [pageInput, setPageInput] = useState("1");
+    const [zoom, setZoom] = useState(1);
+    const [fitToWidth, setFitToWidth] = useState(true);
+    const [containerWidth, setContainerWidth] = useState(0);
+    const containerRef = useRef(null);
+    const documentRef = useRef(null);
+    const scrollFrameRef = useRef(null);
+
+    useEffect(() => {
+        let cancelled = false;
+        let loadingTask = null;
+        setDocumentProxy(null);
+        setLoading(true);
+        setLoadError("");
+        setPageError("");
+        setPageCount(0);
+        setPageNumber(1);
+        setPageInput("1");
+
+        (async () => {
+            try {
+                // PDF.js is intentionally loaded only when a PDF is opened. Browsing
+                // folders and opening other file types no longer downloads its parser.
+                const [pdfjsLib, workerModule] = await Promise.all([
+                    import("pdfjs-dist/build/pdf.mjs"),
+                    import("pdfjs-dist/build/pdf.worker.mjs?url"),
+                ]);
+
+                if (cancelled) return;
+
+                pdfjsLib.GlobalWorkerOptions.workerSrc = workerModule.default;
+                loadingTask = pdfjsLib.getDocument({
+                    url: streamUrl,
+                    rangeChunkSize: 256 * 1024,
+                    disableAutoFetch: false,
+                    disableStream: false,
+                });
+
+                const loadedDocument = await loadingTask.promise;
+                if (cancelled) {
+                    await loadedDocument.destroy();
+                    return;
+                }
+
+                documentRef.current = loadedDocument;
+                setPageCount(loadedDocument.numPages);
+                setDocumentProxy(loadedDocument);
+                setLoading(false);
+            } catch (error) {
+                if (cancelled) return;
+                const message = error && error.name === "PasswordException"
+                    ? "This PDF is password-protected and cannot be opened without its password."
+                    : (error && error.message) || "The PDF may be damaged or use an unsupported feature.";
+                setLoadError(message);
+                setLoading(false);
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+            const loadedDocument = documentRef.current;
+            documentRef.current = null;
+            if (loadedDocument) void loadedDocument.destroy();
+            else if (loadingTask) void loadingTask.destroy();
+        };
+    }, [streamUrl]);
+
+    useEffect(() => {
+        const container = containerRef.current;
+        if (!container) return undefined;
+
+        const updateWidth = () => setContainerWidth(container.clientWidth);
+        updateWidth();
+
+        if (typeof ResizeObserver !== "undefined") {
+            const observer = new ResizeObserver(updateWidth);
+            observer.observe(container);
+            return () => observer.disconnect();
+        }
+
+        window.addEventListener("resize", updateWidth);
+        return () => window.removeEventListener("resize", updateWidth);
+    }, []);
+
+    useEffect(() => {
+        setPageInput(String(pageNumber));
+    }, [pageNumber]);
+
+    useEffect(() => () => {
+        if (scrollFrameRef.current !== null) {
+            window.cancelAnimationFrame(scrollFrameRef.current);
+        }
+    }, []);
+
+    const updateCurrentPage = useCallback(() => {
+        const container = containerRef.current;
+        if (!container) return;
+
+        const marker = container.getBoundingClientRect().top + Math.min(180, container.clientHeight * 0.35);
+        const pages = container.querySelectorAll("[data-pdf-page]");
+        let selectedPage = 1;
+        let bestDistance = Number.POSITIVE_INFINITY;
+
+        for (const page of pages) {
+            const rect = page.getBoundingClientRect();
+            const pageNumberValue = Number(page.getAttribute("data-pdf-page"));
+            if (!Number.isFinite(pageNumberValue)) continue;
+
+            if (rect.top <= marker && rect.bottom >= marker) {
+                selectedPage = pageNumberValue;
+                break;
+            }
+
+            const distance = marker < rect.top ? rect.top - marker : marker - rect.bottom;
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                selectedPage = pageNumberValue;
+            }
+        }
+
+        setPageNumber((current) => current === selectedPage ? current : selectedPage);
+    }, []);
+
+    const handleViewerScroll = useCallback(() => {
+        if (scrollFrameRef.current !== null) {
+            window.cancelAnimationFrame(scrollFrameRef.current);
+        }
+        scrollFrameRef.current = window.requestAnimationFrame(() => {
+            scrollFrameRef.current = null;
+            updateCurrentPage();
+        });
+    }, [updateCurrentPage]);
+
+    const goToPage = useCallback((value) => {
+        const parsed = Number.parseInt(String(value), 10);
+        if (!Number.isFinite(parsed) || pageCount < 1) {
+            setPageInput(String(pageNumber));
+            return;
+        }
+
+        const nextPage = Math.max(1, Math.min(pageCount, parsed));
+        const target = containerRef.current?.querySelector(`[data-pdf-page="${nextPage}"]`);
+        target?.scrollIntoView({behavior: "auto", block: "start"});
+        setPageNumber(nextPage);
+        setPageInput(String(nextPage));
+    }, [pageCount, pageNumber]);
+
+    const changeZoom = useCallback((amount) => {
+        setFitToWidth(false);
+        setZoom((current) => Math.max(0.5, Math.min(3, Math.round((current + amount) * 100) / 100)));
+    }, []);
+
+    const handlePageError = useCallback((message) => {
+        setPageError(message);
+    }, []);
+
+    const buttonClass = "inline-flex h-8 min-w-8 items-center justify-center gap-1 rounded-md border border-[#3a493f] px-2 text-xs text-[#e7eee9] transition-colors hover:border-[#3ecf8e]/50 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]";
+    const iconButtonClass = "inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#3a493f] text-[#e7eee9] transition-colors hover:border-[#3ecf8e]/50 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]";
+
+    return <div className="flex h-full min-h-0 w-full flex-col bg-[#111111]">
+        <div className="z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#2e3a32] bg-[#171d19] px-3 py-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+                <button type="button" className={iconButtonClass} onClick={() => goToPage(pageNumber - 1)}
+                        disabled={loading || pageNumber <= 1} aria-label="Previous page" title="Previous page">
+                    <span className="material-symbols-outlined text-[19px]" aria-hidden="true">chevron_left</span>
+                </button>
+                <input
+                    type="number"
+                    min="1"
+                    max={pageCount || 1}
+                    value={pageInput}
+                    onChange={(event) => setPageInput(event.target.value)}
+                    onBlur={() => goToPage(pageInput)}
+                    onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                            goToPage(pageInput);
+                            event.currentTarget.blur();
+                        }
+                    }}
+                    disabled={loading || Boolean(loadError)}
+                    aria-label="Current PDF page"
+                    className="h-8 w-14 rounded-md border border-[#3a493f] bg-[#101410] px-1 text-center text-xs tabular-nums text-white outline-none focus:border-[#3ecf8e]"
+                />
+                <span className="whitespace-nowrap text-xs text-[#9aa79e]">of {pageCount || "—"}</span>
+                <button type="button" className={iconButtonClass} onClick={() => goToPage(pageNumber + 1)}
+                        disabled={loading || pageNumber >= pageCount} aria-label="Next page" title="Next page">
+                    <span className="material-symbols-outlined text-[19px]" aria-hidden="true">chevron_right</span>
+                </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+                <button type="button" className={iconButtonClass} onClick={() => changeZoom(-0.15)}
+                        disabled={loading || Boolean(loadError) || (!fitToWidth && zoom <= 0.5)} aria-label="Zoom out" title="Zoom out">
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">remove</span>
+                </button>
+                <span className="min-w-12 text-center text-xs tabular-nums text-[#c5d0c8]">
+                    {fitToWidth ? "Fit width" : Math.round(zoom * 100) + "%"}
+                </span>
+                <button type="button" className={iconButtonClass} onClick={() => changeZoom(0.15)}
+                        disabled={loading || Boolean(loadError) || (!fitToWidth && zoom >= 3)} aria-label="Zoom in" title="Zoom in">
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
+                </button>
+                <button type="button" className={buttonClass} onClick={() => setFitToWidth(true)}
+                        disabled={loading || Boolean(loadError) || fitToWidth} title="Fit page to viewer width">
+                    <span className="material-symbols-outlined text-[16px]" aria-hidden="true">fit_screen</span>
+                    <span className="hidden sm:inline">Fit width</span>
+                </button>
+            </div>
+        </div>
+
+        <div
+            ref={containerRef}
+            onScroll={handleViewerScroll}
+            className="relative min-h-0 flex-1 overflow-auto bg-[#0d100e] px-3 py-4 sm:px-6 sm:py-6"
+        >
+            {loading && <PreviewMessage message="Loading PDF…"/>}
+            {!loading && loadError && <PreviewMessage message={loadError}/>}
+            {!loading && !loadError && documentProxy && (
+                <div className="flex min-w-0 flex-col gap-6 pb-8">
+                    {Array.from({length: pageCount}, (_, index) => (
+                        <PDFPageCanvas
+                            key={index + 1}
+                            documentProxy={documentProxy}
+                            pageNumber={index + 1}
+                            containerWidth={containerWidth}
+                            fitToWidth={fitToWidth}
+                            zoom={zoom}
+                            scrollRoot={containerRef.current}
+                            onError={handlePageError}
+                        />
+                    ))}
+                </div>
+            )}
+            {pageError && <div role="alert" className="sticky bottom-3 mx-auto mt-3 max-w-xl rounded-lg border border-[#784448] bg-[#301d20] px-4 py-3 text-sm text-[#ffb8bc]">{pageError}</div>}
+        </div>
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#2e3a32] bg-[#171d19] px-3 py-1.5 text-[11px] text-[#849188]">
+            <span className="min-w-0 truncate" title={fileName}>{fileName || "PDF document"}</span>
+            <span className="shrink-0">{pageCount ? `Page ${pageNumber} of ${pageCount}` : "PDF viewer"}</span>
+        </div>
+    </div>;
+}
+

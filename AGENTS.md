@@ -281,6 +281,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-04:** Organization-only pass: extracted video player from ViewFile, separated PDF/media preview and shared preview helpers, split upload tray cards/pure helpers, separated HTTP directory listing from importing, consolidated resumable HTTP transport into http_stream, split upload batch and remote-link routers. Keep public exports and route registration order. Moved function bodies unchanged; full build/runtime validation pending.
+
 - **2026-12-04:** Added opt-in non-mutating PostgreSQL custom archives and verified checksum/TOC with fresh-database-only transactional restore. Preserve numeric IDs and file_activity references; exclude login sessions, keep backups outside the checkout, use libpq environment credentials. Legacy CSV compaction remains separate and is not recommended for disaster recovery. Live PostgreSQL and Discord file round-trip tests pending.
 
 - **2026-12-04:** Added Movi-Player 0.4.1 as preferred desktop-browser decoding engine using a pinned lazy CDN import, with original Shaka/native fallback. Preserve existing control UI and native Android Media3; map transport, volume, speed, tracks, timeline and playback checkpoints to the canvas engine. Fallback on load/decoder errors, stalls and multi-video tracks. Live codec/visual validation pending.

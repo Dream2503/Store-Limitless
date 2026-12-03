@@ -161,7 +161,7 @@ async def download_youtube_playlist(
         progress.download_eta = None
         progress.upload_eta = None
         progress.file_counts = {
-            "discovered": len(items), "pending": sum(item["status"] == "queued" for item in items),
+            "discovered": len(items), "pending": sum(item["status"] in {"queued", "connecting"} for item in items),
             "downloading": sum(item["status"] == "downloading" for item in items),
             "uploading": sum(item["status"] == "uploading" for item in items),
             "completed": sum(item["status"] == "completed" for item in items),
@@ -184,8 +184,10 @@ async def download_youtube_playlist(
         child = File(directory_id=folder.id, name=item["name"], type="video/mp4",
                      size=0, links=[], username=file.username)
         url = "https://www.youtube.com/watch?" + urlencode({"v": video_id})
-        item.update(status="downloading", message="Downloading video")
-        yield snapshot("Downloading " + item["name"])
+        # Metadata extraction and format selection are not byte transfers.
+        item.update(status="connecting", message="Preparing to download",
+                    download_speed=0.0, download_eta=None, upload_speed=0.0, upload_eta=None)
+        yield snapshot("Preparing to download: " + item["name"])
         phase = "YouTube download"
         write_log("INFO", Discord, "YOUTUBE PLAYLIST", file.username,
                   f"Starting video {video_id}, playlist index={item['file_index']}")
@@ -207,6 +209,15 @@ async def download_youtube_playlist(
                                     download_complete=True, upload_speed=0 if waiting else current.upload_speed,
                                     upload_eta=None if waiting else current.upload_eta,
                                     download_speed=0, download_eta=None)
+                    elif (not item["download_transfer"] and not current.download_transfer
+                          and not current.transfer and "merging" not in stage.casefold()):
+                        # The initial yt-dlp snapshot uses a download-stage name
+                        # even before the first byte arrives. Keep the row idle.
+                        item.update(status="connecting", message="Preparing to download",
+                                    download_speed=0.0, download_eta=None,
+                                    upload_speed=0.0, upload_eta=None)
+                        yield snapshot("Preparing to download: " + item["name"])
+                        continue
                     else:
                         phase = "Media processing" if "merging" in stage.casefold() else "YouTube download"
                         item.update(status="downloading",

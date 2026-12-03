@@ -228,6 +228,7 @@ function ItemRow({
     onCancel,
     canCancel = false,
     canceling = false,
+    isYouTubePlaylist = false,
     defaultDownloadSpeed = 0,
     defaultUploadSpeed = 0,
     defaultDownloadEta = null,
@@ -261,9 +262,14 @@ function ItemRow({
     const uploadSpeed = item.upload_speed == null ? num(defaultUploadSpeed) : num(item.upload_speed);
     const downloadEta = nullableMetric(item.download_eta == null ? defaultDownloadEta : item.download_eta, MAX_REASONABLE_ETA_SECONDS);
     const uploadEta = nullableMetric(item.upload_eta == null ? defaultUploadEta : item.upload_eta, MAX_REASONABLE_ETA_SECONDS);
-    const showPercent = Boolean(meta.transferring);
-    const sourceStage = downloading ? String(item.message || "").toLowerCase() : "";
-    const statusLabel = sourceStage.includes("merging") ? "Merging" :
+    const sourceStage = String(item.message || "").toLowerCase();
+    const preparingDownload = isYouTubePlaylist && !downloadComplete
+        && (status === "connecting" || (downloading && !sourceStage.includes("merging")
+            && num(item.download_transfer ?? item.transfer) === 0
+            && num(item.download_stage_transfer) === 0));
+    const showPercent = Boolean(meta.transferring) && !preparingDownload;
+    const statusLabel = preparingDownload ? "Preparing to download" :
+        downloading && sourceStage.includes("merging") ? "Merging" :
         sourceStage === "downloading audio" ? "Downloading audio" :
         sourceStage === "downloading video" ? "Downloading video" :
         uploading && uploadTotal > 0 && uploadTransfer >= uploadTotal ? "Finalizing" : concurrentTransfer ? "Downloading + uploading" : meta.label;
@@ -1103,6 +1109,11 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
         && !sourceIsYouTube;
     const torrents = job.torrentFiles || [];
     const items = Array.isArray(job.items) ? job.items : [];
+    const isYouTubePlaylist = job.ingestionType === "youtube_playlist" || torrents.some((source) => source.sourceType === "youtube-playlist");
+    const playlistDownloading = items.some((item) => item.status === "downloading"
+        && !String(item.message || "").toLowerCase().includes("merging")
+        && num(item.download_transfer ?? item.transfer) > 0);
+    const playlistUploading = items.some((item) => item.status === "uploading");
     const canPause = job.kind === "file"
         && (job.status === "uploading" || job.status === "paused")
         && (!job.isBatchItem || job.isBatchItemCurrent);
@@ -1174,7 +1185,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                                 eta={isQueued ? null : downloadEta}
                             />
                             : <p className="text-[11px] tabular-nums text-[#789083]">
-                                {downloadedCount} of {itemCount} files downloaded · {formatRate(downloadSpeed)} · {formatEta(downloadEta)}
+                                {downloadedCount} of {itemCount} files downloaded{(!isYouTubePlaylist || playlistDownloading) && ` · ${formatRate(downloadSpeed)} · ${formatEta(downloadEta)}`}
                             </p>}
                     </div>
                     <div className="space-y-1">
@@ -1197,7 +1208,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                                 eta={isQueued ? null : uploadEta}
                             />
                             : <p className="text-[11px] tabular-nums text-[#789083]">
-                                {finished} of {itemCount} files uploaded · {formatRate(uploadSpeed)} · {formatEta(uploadEta)}
+                                {finished} of {itemCount} files uploaded{(!isYouTubePlaylist || playlistUploading) && ` · ${formatRate(uploadSpeed)} · ${formatEta(uploadEta)}`}
                             </p>}
                     </div>
                 </div> : showConcurrentProgress ? <div className="mt-2.5 min-w-0 space-y-3">
@@ -1261,6 +1272,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                             key={`${getFileName(item)}-${i}`}
                             item={item}
                             status={itemStatus}
+                            isYouTubePlaylist={isYouTubePlaylist}
                             canCancel={canCancelFile}
                             canceling={Boolean(cancelingItems?.has(itemIndex))}
                             onCancel={() => onCancelItem?.(itemIndex)}

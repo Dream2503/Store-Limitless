@@ -1826,7 +1826,19 @@ Generated Android assets, Gradle output and project cache are under `build/andro
 
 ## Backups and runtime data
 
-### Database backup utility
+### PostgreSQL disaster recovery (recommended)
+
+Use the non-destructive recovery utility instead of the legacy CSV ID-compaction tool. Stop uploads/deletions and other metadata-changing work while creating a recovery point, and retain independent copies of essential file payloads. Install compatible PostgreSQL client tools and use a direct/session PostgreSQL connection with schema-owner privileges. In a private shell, set `DATABASE_URL` and (only for restore) `RESTORE_DATABASE_URL` to the source and fresh destination URIs. Do not paste credentials into command arguments or commit them.
+
+```bash
+python -m backend.database.recovery backup ~/private-storelimitless-backups/2026-12-04
+python -m backend.database.recovery verify ~/private-storelimitless-backups/2026-12-04
+python -m backend.database.recovery restore ~/private-storelimitless-backups/2026-12-04 --confirm-empty-target
+````
+
+The archive retains IDs, schema, sequences, file chunk references and library history; session rows are excluded. The restore refuses a populated destination and never drops data. Checksum verification detects accidental archive corruption, not malicious replacement. Keep backups confidential (password hashes and storage metadata are sensitive). Restore only trusted archives. Use a dedicated offline database, then review owner grants/RLS, start a separate backend with a fresh Redis/SQLite cache, sign in again, and download representative files to compare their hashes with originals. Do not switch the production database until those checks pass. A metadata archive is not a backup of Discord payload bytes. Live restore testing has not yet been completed.
+
+### Legacy database CSV utility
 
 `backend/database/backup.py` exports base tables in the PostgreSQL `public` schema to `BACKUP_DIR`. Its command-line format argument supports CSV (the
 default) and pretty-formatted terminal output.

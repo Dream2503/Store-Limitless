@@ -281,6 +281,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-04:** Added opt-in non-mutating PostgreSQL custom archives and verified checksum/TOC with fresh-database-only transactional restore. Preserve numeric IDs and file_activity references; exclude login sessions, keep backups outside the checkout, use libpq environment credentials. Legacy CSV compaction remains separate and is not recommended for disaster recovery. Live PostgreSQL and Discord file round-trip tests pending.
+
 - **2026-12-04:** Added Movi-Player 0.4.1 as preferred desktop-browser decoding engine using a pinned lazy CDN import, with original Shaka/native fallback. Preserve existing control UI and native Android Media3; map transport, volume, speed, tracks, timeline and playback checkpoints to the canvas engine. Fallback on load/decoder errors, stalls and multi-video tracks. Live codec/visual validation pending.
 
 - **2026-12-04:** All private video opens now read the saved PostgreSQL playback position before starting the player; Library and normal folder navigation behave identically. Media3 receives its initial seek position through a backwards-compatible bridge, browser seeks after metadata; checkpoints serialize per login/file and save on pause, page hide, viewer exit and periodically. Finished video resets to zero. Lookup failures allow playback without overwriting saved history. No schema change. Live browser/APK validation pending.

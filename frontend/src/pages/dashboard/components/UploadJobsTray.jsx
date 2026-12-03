@@ -76,7 +76,6 @@ const LINK_STAGES = {
     "finalizing upload": "Finalizing upload",
 };
 const STAGES_WITH_PERCENT = new Set(["Downloading video", "Downloading audio", "Uploading"]);
-const TORRENT_STATUS_POLL_MS = 100;
 const TRAY_DOCK_STORAGE_KEY = "storelimitless:upload-tray-dock";
 const TRAY_EDGE_GAP_PX = 16;
 const TRAY_DRAG_THRESHOLD_PX = 4;
@@ -566,69 +565,12 @@ async function runTorrentImport(job, selection, onStarted) {
             throw new Error(body.detail || `Could not start ${firstName}`);
         }
         const {job_id: importJobId} = await response.json();
-        await patch({current_job_id: importJobId, current_name: firstName, message: `Importing ${firstName}`});
-
-        // Keep the picker open until the backend has accepted the child job and its ID
-        // has been recorded. A failed request can then be corrected and retried without
-        // leaving an orphaned, terminal-looking batch in the tray.
+        if (!importJobId) throw new Error("The server did not return an import job ID.");
+        // Child registration persists its batch association atomically. The
+        // shared upload-batch poller owns all subsequent progress and errors.
         onStarted();
-
-        while (true) {
-            const statusResponse = await fetch(`${API_URL}/public/upload/${encodeURIComponent(importJobId)}/status`, {
-                headers: {Authorization: `Bearer ${token}`}, cache: "no-store",
-            });
-            if (!statusResponse.ok) {
-                const err = await statusResponse.json().catch(() => ({}));
-                const message = `Could not check status for ${firstName}: ${err.detail || err.message || `HTTP ${statusResponse.status}`}`;
-                const failure = new Error(message);
-                if (statusResponse.status === 401 || statusResponse.status === 403 || statusResponse.status === 404) {
-                    failure.terminalStatus = "error";
-                }
-                throw failure;
-            }
-            const jobStatus = await statusResponse.json();
-
-            // Playlist item snapshots are authoritative on the backend. Avoid
-            // racing the batch poller with a lossy client-side progress PATCH.
-            if (!isPlaylist && Array.isArray(jobStatus.torrent_items) && jobStatus.torrent_items.length) {
-                items = mergeTorrentProgress(items, owns, jobStatus.torrent_items);
-                const own = items.filter(owns);
-                const active = own.find((item) => item.status === "downloading" || item.status === "uploading") || own.find((item) => item.status === "downloaded") || own[0];
-                const activeName = active?.name || firstName;
-                const progressPatch = await patch({items, current_name: activeName, message: `${active?.message || "Processing"}: ${activeName}`});
-                if (!progressPatch.ok) {
-                    throw new Error(`${sourceLabel} is running, but its progress could not be saved (HTTP ${progressPatch.status}).`);
-                }
-            }
-
-            if (jobStatus.status === "completed") break;
-            if (jobStatus.status === "cancelled" || jobStatus.status === "error") {
-                const failure = new Error(jobStatus.message || `${firstName} failed`);
-                failure.terminalStatus = jobStatus.status;
-                throw failure;
-            }
-            await new Promise((resolve) => window.setTimeout(resolve, TORRENT_STATUS_POLL_MS));
-        }
-
-        if (isPlaylist) return; // Backend reconciles the final selected-video snapshot.
-        updateOwn((item) => {
-            const size = Number(item.size) || Number(item.total) || 0;
-            return {...item, status: "completed", message: "Completed", transfer: size, total: size,
-                upload_transfer: size, upload_total: size, download_transfer: size,
-                download_total: size, download_complete: true, download_speed: 0,
-                upload_speed: 0, download_eta: null, upload_eta: null};
-        });
-        const completedPatch = await patch({
-            items,
-            completed_items: items.filter((item) => item.status === "completed").length,
-            current_name: items.find(owns)?.name || firstName,
-            message: `Completed ${firstName}`,
-        });
-        if (!completedPatch.ok) throw new Error(`File finished, but completion state could not be saved (HTTP ${completedPatch.status}).`);
+        return;
     }
-
-    const final = await patch({status: "completed", message: `All selected ${sourceLabel} files uploaded`, completed_items: items.length});
-    if (!final.ok) throw new Error("Files finished, but task status could not be saved.");
 }
 
 /* -------------------------------------------------------------------------- */

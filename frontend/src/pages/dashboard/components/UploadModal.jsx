@@ -923,8 +923,8 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         }).catch(() => {});
                         throw new Error("Upload task was cancelled.");
                     }
-                    // Backend owns all child status after registration.
-                    await waitForBatchItemCompletion({batchId, itemIndex: 0}, cancelToken);
+                    // Backend owns all progress and terminal status after registration.
+                    // Do not turn a temporary browser polling outage into an import failure.
                 } finally {
                     batchTransfer.activeJobId = "";
                 }

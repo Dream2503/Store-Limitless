@@ -605,7 +605,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 : {};
 
             setUploadJobs((current) => current
-                .filter((job) => !removedIds.has(String(job.jobId)))
+                .filter((job) => !job.localFailure && !removedIds.has(String(job.jobId)))
                 .map((job) => {
                     const indexes = new Set(
                         Array.isArray(dismissedItems[String(job.jobId)])

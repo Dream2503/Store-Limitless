@@ -211,6 +211,10 @@ async def link_upload(
 
         await file.save()
         write_log("INFO", storage, "DOWNLOAD", user.username, f"Download and upload complete `{file.name}`")
+        progress.name = file.name
+        progress.total = progress.transfer = max(0, int(file.size or 0))
+        progress.download_total = progress.download_transfer = progress.total
+        progress.download_active = False
         progress.message = f"Upload Complete of id={file.id}"
         yield progress
 

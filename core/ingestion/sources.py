@@ -19,7 +19,7 @@ from re import fullmatch
 from time import monotonic, sleep as thread_sleep
 from traceback import format_exc
 from typing import Protocol, cast
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 from uuid import uuid4
 
 import gdown
@@ -611,6 +611,23 @@ def _download_and_mux_android_youtube_streams(
     progress_state.merge.transfer = progress_state.merge.total
 
 
+def canonical_youtube_video(link: str) -> str:
+    parsed = urlparse(link)
+    host = (parsed.hostname or "").lower()
+    if host == "youtu.be":
+        video_id = parsed.path.strip("/")
+    elif host == "youtube.com" or host.endswith(".youtube.com"):
+        parts = parsed.path.strip("/").split("/")
+        video_id = parse_qs(parsed.query).get("v", [""])[0] if parsed.path == "/watch" else (
+            parts[1] if len(parts) == 2 and parts[0] in {"shorts", "embed", "live", "v"} else ""
+        )
+    else:
+        video_id = ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        raise ValueError("Expected a valid YouTube video URL")
+    return "https://www.youtube.com/watch?v=" + video_id
+
+
 def download_youtube_file(link: str, temp_dir: Path, ffmpeg_path: Path | None, file: File, progress_state: ProcessedDownloadProgress) -> None:
     """Run yt-dlp synchronously; the caller runs this helper in a worker thread.
 
@@ -618,6 +635,7 @@ def download_youtube_file(link: str, temp_dir: Path, ffmpeg_path: Path | None, f
     progressive single-file format, then natively muxes separate AVC/AAC streams.
     """
 
+    link = canonical_youtube_video(link)
     options: JsonObject = {
         "quiet": True,
         "no_warnings": True,

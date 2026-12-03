@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from asyncio import CancelledError, Task, create_task
+from asyncio import CancelledError, Task, create_task, shield, wait_for
 from contextlib import aclosing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,7 +31,7 @@ from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
 from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot,
-                                  queue_positions, is_active_ticket, guard_disk_space)
+                                  queue_positions, is_active_ticket, guard_disk_space, drain_task)
 from core.ingestion.space_estimate import estimate_link_space
 from backend.server.services.upload_state import (
     cancel_upload_task,
@@ -1536,7 +1536,15 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
         async with aiofiles.open(file_path, "r+b") as buffer:
             await buffer.seek(offset)
 
-            async for chunk in request.stream():
+            iterator = request.stream().__aiter__()
+            while True:
+                # Bound a stalled request body while allowing slow continuous uploads.
+                try:
+                    chunk = await wait_for(anext(iterator, None), timeout=60)
+                except TimeoutError as error:
+                    raise HTTPException(status_code=408, detail="Chunk body stalled") from error
+                if chunk is None:
+                    break
                 if not chunk:
                     continue
 
@@ -1550,7 +1558,12 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
                     raise HTTPException(status_code=409, detail="Upload is paused")
                 if not latest or latest.get("cancelled") or latest.get("failed") or not await is_active_ticket(job_id):
                     raise HTTPException(status_code=409, detail="Upload is no longer accepting bytes")
-                await buffer.write(chunk)
+                writing = create_task(buffer.write(chunk))
+                try:
+                    await shield(writing)
+                except CancelledError:
+                    await drain_task(writing)
+                    raise
                 position += len(chunk)
 
                 current_time = time()
@@ -1569,7 +1582,12 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
 
             # Flush once after the complete HTTP range has arrived. In-flight progress
             # is not consumed by the storage worker; only the committed ranges are.
-            await buffer.flush()
+            flushing = create_task(buffer.flush())
+            try:
+                await shield(flushing)
+            except CancelledError:
+                await drain_task(flushing)
+                raise
     except ClientDisconnect:
         # Pause aborts in-flight XHRs. Drop their temporary display progress so a
         # partial request is not mistaken for bytes that will remain after resume.
@@ -1806,7 +1824,8 @@ async def upload_link(
         await copied_file.save()
 
         job_id = str(uuid4())
-        progress = Progress(copied_file.name, f"StoreLimitless copy complete (file id={copied_file.id})", 0)
+        progress = Progress(copied_file.name, f"StoreLimitless copy complete (file id={copied_file.id})", copied_file.size)
+        progress.transfer = copied_file.size
         await Redis.set(job_id, progress)
         await register_upload_job(
             job_id,
@@ -1814,7 +1833,7 @@ async def upload_link(
             name=copied_file.name,
             kind="link",
             directory=str(directory_obj.path),
-            total=0,
+            total=copied_file.size,
             batch_id=batch_id,
         )
         write_log(

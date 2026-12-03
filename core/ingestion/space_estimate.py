@@ -14,7 +14,7 @@ from yt_dlp import YoutubeDL
 from core.config import IS_ANDROID
 from core.utils.env import GOOGLE_API_KEY
 from core.ingestion.youtube_auth import youtube_auth_options
-from core.ingestion.sources import torrent_metadata_discovery, is_google_drive_folder_url
+from core.ingestion.sources import torrent_metadata_discovery, is_google_drive_folder_url, canonical_youtube_video
 from core.ingestion.http_directory import inspect_http_directory
 
 _HEADERS = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
@@ -28,18 +28,79 @@ def _http_size(link: str) -> int | None:
                 return max(0, int(length))
     except Exception:
         pass
+    try:
+        with get(link, headers={**_HEADERS, "Range": "bytes=0-0"}, stream=True,
+                 allow_redirects=True, timeout=(10, 20)) as response:
+            import re
+            match = re.fullmatch(r"bytes 0-0/(\d+)", response.headers.get("Content-Range", ""))
+            if response.status_code == 206 and match and response.headers.get("Content-Encoding", "identity") == "identity":
+                return int(match.group(1))
+    except Exception:
+        pass
     return None
 
 
 def _drive_size(link: str) -> int | None:
     parsed = urlparse(link)
     file_id = parsed.path.split("/file/d/", 1)[1].split("/", 1)[0] if "/file/d/" in parsed.path else parse_qs(parsed.query).get("id", [None])[0]
-    if not file_id:
+    import re
+    if not file_id or not re.fullmatch(r"[A-Za-z0-9_-]+", file_id):
         return None
     try:
         with get(f"https://www.googleapis.com/drive/v3/files/{file_id}",
                  params={"fields": "size", "key": GOOGLE_API_KEY}, timeout=20) as response:
             return max(0, int(response.json()["size"])) if response.ok else None
+    except Exception:
+        return None
+
+
+def _drive_folder_size(link: str) -> int | None:
+    """Use public Drive metadata where available, falling back safely otherwise."""
+    import re
+    from time import monotonic
+    match = re.search(r"/drive/folders/([A-Za-z0-9_-]+)", urlparse(link).path)
+    if not match:
+        return None
+    pending = [match.group(1)]
+    seen = set()
+    total = 0
+    count = 0
+    deadline = monotonic() + 30
+    try:
+        while pending:
+            folder = pending.pop()
+            if folder in seen:
+                continue
+            seen.add(folder)
+            page_token = None
+            while True:
+                if monotonic() >= deadline or count >= 1000 or len(seen) > 200:
+                    return None
+                params = {"q": f"'{folder}' in parents and trashed = false",
+                          "fields": "nextPageToken,files(id,mimeType,size)", "pageSize": 100,
+                          "key": GOOGLE_API_KEY}
+                if page_token:
+                    params["pageToken"] = page_token
+                with get("https://www.googleapis.com/drive/v3/files", params=params,
+                         timeout=(5, 10)) as response:
+                    if not response.ok:
+                        return None
+                    listing = response.json()
+                for item in listing.get("files", []):
+                    count += 1
+                    if item.get("mimeType") == "application/vnd.google-apps.folder":
+                        item_id = str(item.get("id") or "")
+                        if not re.fullmatch(r"[A-Za-z0-9_-]+", item_id):
+                            return None
+                        pending.append(item_id)
+                    elif "size" in item and not str(item.get("mimeType", "")).startswith("application/vnd.google-apps."):
+                        total += max(0, int(item["size"]))
+                    else:
+                        return None
+                page_token = listing.get("nextPageToken")
+                if not page_token:
+                    break
+        return total if count else None
     except Exception:
         return None
 
@@ -57,6 +118,7 @@ def _youtube_size(link: str, username: str, selected: dict[int, str] | None) -> 
                    "format": ("best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/best[vcodec!=none][acodec!=none]"
                               if IS_ANDROID else "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/best")}
         try:
+            url = canonical_youtube_video(url)
             options.update(youtube_auth_options(username, url))
             with YoutubeDL(options) as ydl:
                 info = ydl.extract_info(url, download=False)
@@ -93,7 +155,7 @@ async def estimate_link_space(link: str, username: str,
     if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
         return await to_thread(_youtube_size, link, username, selected_videos)
     if is_google_drive_folder_url(link):
-        return None
+        return await to_thread(_drive_folder_size, link)
     if host == "drive.google.com":
         return await to_thread(_drive_size, link)
     if parsed.path.endswith("/"):

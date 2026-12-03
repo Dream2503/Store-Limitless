@@ -717,6 +717,11 @@ async def reconcile_completed_link_batch(batch_id: str, username: str, child_job
             int(child_item.get("total") or 0) if child_item else 0,
             int(child_item.get("transfer") or 0) if child_item else 0,
         )
+        if len(items) == 1 and not child_items:
+            size = max(size, int(progress.total or 0), int(progress.transfer or 0),
+                       int(child_metadata.get("total") or 0))
+            if progress.name:
+                item["name"] = progress.name
         if size == 0:
             size = max(0, int(item.get("total") or 0), int(item.get("transfer") or 0))
 

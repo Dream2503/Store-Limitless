@@ -155,6 +155,11 @@ async def download_youtube_playlist(
         progress.download_transfer = sum(int(item["download_transfer"]) for item in items)
         progress.download_total = sum(int(item["download_total"]) for item in items)
         progress.download_active = any(item["status"] == "downloading" for item in items)
+        progress.download_speed = sum(float(item.get("download_speed") or 0) for item in items if item["status"] == "downloading")
+        progress.upload_speed = sum(float(item.get("upload_speed") or 0) for item in items if item["status"] == "uploading")
+        # The full playlist ETA is unknown until all pending video sizes are known.
+        progress.download_eta = None
+        progress.upload_eta = None
         progress.file_counts = {
             "discovered": len(items), "pending": sum(item["status"] == "queued" for item in items),
             "downloading": sum(item["status"] == "downloading" for item in items),
@@ -185,24 +190,32 @@ async def download_youtube_playlist(
         write_log("INFO", Discord, "YOUTUBE PLAYLIST", file.username,
                   f"Starting video {video_id}, playlist index={item['file_index']}")
         try:
-            async with aclosing(download_processed_link(child, url)) as stream:
+            async with aclosing(download_processed_link(child, url, playlist_metrics=True)) as stream:
                 async for current in stream:
                     stage = str(current.message)
                     uploading = stage.casefold().startswith(("upload", "finalizing"))
                     item["message"] = stage
                     item["name"] = current.name or child.name
-                    if uploading:
+                    if uploading or stage.casefold() == "waiting to upload":
                         phase = "Discord upload"
                         size = max(0, int(child.size or current.total or 0))
-                        item.update(status="uploading", size=size, total=size,
-                                    transfer=current.transfer, upload_transfer=current.transfer,
+                        waiting = not uploading
+                        item.update(status="waiting_upload" if waiting else "uploading", size=size, total=size,
+                                    transfer=0 if waiting else current.transfer,
+                                    upload_transfer=0 if waiting else current.transfer,
                                     upload_total=size, download_total=size, download_transfer=size,
-                                    download_complete=True, upload_speed=current.upload_speed,
-                                    download_speed=0)
+                                    download_complete=True, upload_speed=0 if waiting else current.upload_speed,
+                                    upload_eta=None if waiting else current.upload_eta,
+                                    download_speed=0, download_eta=None)
                     else:
                         phase = "Media processing" if "merging" in stage.casefold() else "YouTube download"
-                        item.update(status="downloading", download_transfer=current.transfer,
-                                    download_total=current.total, download_speed=current.download_speed)
+                        item.update(status="downloading",
+                                    download_transfer=current.download_transfer,
+                                    download_total=current.download_total,
+                                    download_stage_transfer=current.transfer,
+                                    download_stage_total=current.total,
+                                    download_speed=current.download_speed,
+                                    download_eta=current.download_eta, upload_speed=0, upload_eta=None)
                     yield snapshot(stage + ": " + item["name"])
             phase = "Saving file metadata"
             await child.save()
@@ -210,7 +223,8 @@ async def download_youtube_playlist(
             item.update(name=child.name, path=child.name, size=size, total=size,
                         transfer=size, upload_transfer=size, upload_total=size,
                         download_transfer=size, download_total=size, download_complete=True,
-                        status="completed", message="Completed", download_speed=0, upload_speed=0)
+                        status="completed", message="Completed", download_speed=0, upload_speed=0,
+                        download_eta=None, upload_eta=None)
             yield snapshot("Completed " + child.name)
         except Exception as error:
             detail = f"{phase}: {type(error).__name__}: {error_detail(error)}"

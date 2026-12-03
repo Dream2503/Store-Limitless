@@ -60,6 +60,8 @@ class ProcessedDownloadProgress:
     merge: Progress
     current: Progress
     rate_trackers: dict[str, TransferRateTracker] = field(default_factory=dict)
+    expected_streams: dict[str, int] = field(default_factory=dict)
+    finished_streams: set[str] = field(default_factory=set)
 
 
 def safe_filename(name: str) -> str:
@@ -445,11 +447,25 @@ def youtube_progress_hook(data: Mapping[str, object], *, file: File, progress_st
 
     progress: Progress = progress_state.current
     phase_name = "video" if progress is progress_state.video else "audio"
+    # yt-dlp may expose both stream sizes on the first hook. Keep estimates
+    # separate from actual received bytes, and never count merging as network I/O.
+    for fmt in info.get("requested_formats") or []:
+        if not isinstance(fmt, dict):
+            continue
+        stream = "audio" if fmt.get("vcodec") == "none" else "video"
+        estimate = fmt.get("filesize") or fmt.get("filesize_approx") or 0
+        if stream not in progress_state.finished_streams and estimate:
+            progress_state.expected_streams.setdefault(stream, max(0, int(estimate)))
+    if vcodec not in (None, "none") and acodec == "none":
+        progress_state.expected_streams.setdefault("audio", 0)
+    progress_state.expected_streams.setdefault(phase_name, 0)
     rate_tracker = progress_state.rate_trackers.setdefault(phase_name, TransferRateTracker())
 
     if data.get("status") == "downloading":
-        progress.total = max(0, int(data.get("total_bytes") or data.get("total_bytes_estimate") or 0))
         progress.transfer = max(0, int(data.get("downloaded_bytes", 0) or 0))
+        reported_total = int(data.get("total_bytes") or data.get("total_bytes_estimate") or progress_state.expected_streams.get(phase_name) or 0)
+        progress.total = max(progress.transfer, reported_total) if reported_total > 0 else 0
+        progress_state.expected_streams[phase_name] = progress.total
         progress.download_total = progress.total
         progress.download_transfer = progress.transfer
         progress.download_active = True
@@ -459,6 +475,10 @@ def youtube_progress_hook(data: Mapping[str, object], *, file: File, progress_st
             active=True,
             now=monotonic(),
         )
+        # Native yt-dlp speed is useful before the rolling estimator has enough samples.
+        native_speed = data.get("speed")
+        if progress.download_speed <= 0 and isinstance(native_speed, (int, float)) and math.isfinite(native_speed) and native_speed > 0:
+            progress.download_speed = float(native_speed)
         remaining = max(0, progress.download_total - progress.download_transfer)
         progress.download_eta = (
             remaining / progress.download_speed
@@ -477,6 +497,8 @@ def youtube_progress_hook(data: Mapping[str, object], *, file: File, progress_st
         progress.download_total = progress.total
         progress.download_transfer = progress.total
         progress.download_active = False
+        progress_state.expected_streams[phase_name] = progress.total
+        progress_state.finished_streams.add(phase_name)
         rate_tracker.sample(progress.download_transfer, progress.download_total, active=False, now=monotonic())
         progress.download_speed = 0.0
         progress.download_eta = None

@@ -39,7 +39,7 @@ from core.ingestion.queue import (
 )
 
 
-async def download_processed_link(file: File, link: str, selected_torrent_files: set[int] | None = None, ) -> AsyncGenerator[Progress]:
+async def download_processed_link(file: File, link: str, selected_torrent_files: set[int] | None = None, *, playlist_metrics: bool = False) -> AsyncGenerator[Progress]:
     """Download and upload a YouTube media URL or a torrent magnet URI."""
 
     from core.transfer import file_upload
@@ -78,11 +78,35 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
     merge_progress: Progress = Progress(file.name, "Merging Audio and Video", 0)
     progress_state: ProcessedDownloadProgress = ProcessedDownloadProgress(download_progress, audio_progress, merge_progress, download_progress)
 
+    def source_snapshot() -> Progress:
+        current = progress_state.current
+        if not playlist_metrics:
+            return current
+        # Keep the aggregate network counter across video, audio and merge stages.
+        # Copy values rather than changing the stage objects owned by yt-dlp.
+        snapshot = Progress(current.name, current.message, 0)
+        streams = {"video": progress_state.video, "audio": progress_state.audio}
+        estimates = dict(progress_state.expected_streams)
+        received = sum(max(0, int(p.download_transfer or 0)) for p in streams.values())
+        known = bool(estimates) and all(value > 0 for value in estimates.values())
+        total = sum(max(estimates.get(key, 0), p.download_transfer) for key, p in streams.items()) if known else 0
+        snapshot.download_transfer = received
+        snapshot.download_total = total
+        # If a separate audio stream has no estimate yet, still expose the
+        # current stage's real denominator for the individual video row.
+        snapshot.transfer = current.download_transfer
+        snapshot.total = current.download_total
+        snapshot.download_active = current is not progress_state.merge and current.download_active
+        snapshot.download_speed = current.download_speed if snapshot.download_active else 0.0
+        snapshot.download_eta = ((total - received) / snapshot.download_speed
+                                 if total > received and snapshot.download_speed > 0 else current.download_eta if not total else None)
+        return snapshot
+
     try:
         download_task: Task[None] = create_task(to_thread(download_youtube_file, link, temp_dir, ffmpeg_path, file, progress_state))
 
         while not download_task.done():
-            yield progress_state.current
+            yield source_snapshot()
             await sleep(0.1)
 
         await download_task
@@ -96,7 +120,13 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
         file.size = output.stat().st_size
         file.type = get_file_mime_type(file.name)
         file.modified_at = datetime.now(timezone.utc)
-        yield progress_state.current
+        if playlist_metrics:
+            ready = Progress(file.name, "Waiting to upload", file.size)
+            ready.download_transfer = ready.download_total = file.size
+            ready.transfer = file.size
+            yield ready
+        else:
+            yield progress_state.current
 
         async for progress_value in file_upload(file, output, intermediate=True):
             yield progress_value

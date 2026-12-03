@@ -29,7 +29,7 @@ from core.stream import Stream, get_playback_metrics
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.discord_storage import Discord
 from core.transfers.progress import Progress
-from backend.server.services.upload_state import get_upload_job_metadata
+from backend.server.services.upload_state import get_upload_job_metadata, resolve_upload_job_status
 
 router: APIRouter = APIRouter()
 
@@ -56,10 +56,10 @@ async def upload_status(job_id: str, user: User = Depends(get_current_user)) -> 
     except KeyError:
         raise HTTPException(status_code=404, detail="Upload job not found")
 
-    message_lower: str = progress.message.lower()
-    completed: bool = message_lower.startswith("upload complete") or message_lower.startswith("google drive folder import complete")
-    failed: bool = message_lower.startswith("upload failed")
-    cancelled: bool = bool(metadata.get("cancelled")) or message_lower.startswith("upload cancelled")
+    status = resolve_upload_job_status(progress.message, metadata)
+    completed = status == "completed"
+    failed = status == "error"
+    cancelled = status == "cancelled"
     file_id: int | None = None
 
     if completed and "id=" in progress.message:

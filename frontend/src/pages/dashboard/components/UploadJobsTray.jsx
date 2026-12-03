@@ -116,15 +116,16 @@ function belongsToTorrent(item, torrent, index) {
 }
 
 function getItemProgress(item, status) {
-    const size = getItemSize(item);
+    const stageOnly = status === "downloading" && !num(item.download_total) && num(item.download_stage_total) > 0;
+    const size = status === "downloading" ? num(item.download_total) || num(item.download_stage_total) || getItemSize(item) : getItemSize(item);
     const done = status === "completed";
     const currentTransfer = status === "downloading"
-        ? num(item.download_transfer ?? item.transfer)
+        ? num(stageOnly ? item.download_stage_transfer : item.download_transfer ?? item.transfer)
         : status === "uploading"
             ? num(item.upload_transfer ?? item.transfer)
             : num(item.transfer);
     const hasPublishedProgress = item.progress !== undefined && item.progress !== null;
-    const percent = done ? 100 : hasPublishedProgress
+    const percent = done ? 100 : hasPublishedProgress && status !== "downloading"
         ? Math.max(0, Math.min(100, num(item.progress)))
         : size ? Math.min(100, currentTransfer * 100 / size) : 0;
     return {size, percent, transfer: done || status === "downloaded" || status === "waiting_upload" ? size : currentTransfer};
@@ -261,7 +262,11 @@ function ItemRow({
     const downloadEta = nullableMetric(item.download_eta == null ? defaultDownloadEta : item.download_eta, MAX_REASONABLE_ETA_SECONDS);
     const uploadEta = nullableMetric(item.upload_eta == null ? defaultUploadEta : item.upload_eta, MAX_REASONABLE_ETA_SECONDS);
     const showPercent = Boolean(meta.transferring);
-    const statusLabel = uploading && uploadTotal > 0 && uploadTransfer >= uploadTotal ? "Finalizing" : concurrentTransfer ? "Downloading + uploading" : meta.label;
+    const sourceStage = downloading ? String(item.message || "").toLowerCase() : "";
+    const statusLabel = sourceStage.includes("merging") ? "Merging" :
+        sourceStage === "downloading audio" ? "Downloading audio" :
+        sourceStage === "downloading video" ? "Downloading video" :
+        uploading && uploadTotal > 0 && uploadTransfer >= uploadTotal ? "Finalizing" : concurrentTransfer ? "Downloading + uploading" : meta.label;
 
     return <div className="min-w-0 rounded-md px-2 py-2 transition-colors hover:bg-white/[0.03]">
         <div className="flex min-w-0 items-center gap-2">
@@ -577,7 +582,9 @@ async function runTorrentImport(job, selection, onStarted) {
             }
             const jobStatus = await statusResponse.json();
 
-            if (Array.isArray(jobStatus.torrent_items) && jobStatus.torrent_items.length) {
+            // Playlist item snapshots are authoritative on the backend. Avoid
+            // racing the batch poller with a lossy client-side progress PATCH.
+            if (!isPlaylist && Array.isArray(jobStatus.torrent_items) && jobStatus.torrent_items.length) {
                 items = mergeTorrentProgress(items, owns, jobStatus.torrent_items);
                 const own = items.filter(owns);
                 const active = own.find((item) => item.status === "downloading" || item.status === "uploading") || own.find((item) => item.status === "downloaded") || own[0];
@@ -597,6 +604,7 @@ async function runTorrentImport(job, selection, onStarted) {
             await new Promise((resolve) => window.setTimeout(resolve, TORRENT_STATUS_POLL_MS));
         }
 
+        if (isPlaylist) return; // Backend reconciles the final selected-video snapshot.
         updateOwn((item) => {
             const size = Number(item.size) || Number(item.total) || 0;
             return {...item, status: "completed", message: "Completed", transfer: size, total: size,
@@ -849,7 +857,7 @@ function describeJob(job) {
                 // otherwise represent an active download (including concurrent upload)
                 // as in progress rather than leaving the whole folder at 0% until it finishes.
                 const size = num(item.download_total) || num(item.total) || num(item.size);
-                if (size <= 0) return sum + 0.5;
+                if (size <= 0) return sum + (job.ingestionType === "youtube_playlist" ? 0 : 0.5);
                 const downloaded = Math.max(0, num(item.download_transfer ?? item.transfer));
                 return sum + Math.min(0.99, downloaded / size);
             }, 0) * 100 / itemCount

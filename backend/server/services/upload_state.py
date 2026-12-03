@@ -1439,8 +1439,22 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                 )
                 uploading_items = sum(value == "uploading" for value in statuses)
                 uploaded_items = sum(value == "completed" for value in statuses)
-                download_fraction = min(1.0, (downloaded_items + 0.5 * downloading_items) / discovered)
-                upload_fraction = min(1.0, (uploaded_items + 0.5 * uploading_items) / discovered)
+                if ingestion_type == "youtube_playlist":
+                    def fraction(item: dict, prefix: str) -> float:
+                        total = max(0, int(item.get(f"{prefix}_total") or 0))
+                        transferred = max(0, int(item.get(f"{prefix}_transfer") or 0))
+                        return min(0.99, transferred / total) if total else 0.0
+                    download_fraction = min(1.0, sum(
+                        1.0 if item.get("download_complete") else fraction(item, "download")
+                        for item in items
+                    ) / discovered)
+                    upload_fraction = min(1.0, sum(
+                        1.0 if item.get("status") == "completed" else fraction(item, "upload")
+                        for item in items
+                    ) / discovered)
+                else:
+                    download_fraction = min(1.0, (downloaded_items + 0.5 * downloading_items) / discovered)
+                    upload_fraction = min(1.0, (uploaded_items + 0.5 * uploading_items) / discovered)
             progress = 100.0 if status == "completed" else min(99.0, ((download_fraction + upload_fraction) / 2) * 100.0)
         else:
             progress = 100.0 if status == "completed" else min(99.0, ((completed_items + current_fraction) / total_items) * 100.0)

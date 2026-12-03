@@ -115,8 +115,10 @@ async def lifespan(application: FastAPI):
         try:
             await shutdown_upload_workers()
         finally:
-            close_torrent_metadata_discovery()
-            await stop_disk_scheduler()
+            try:
+                close_torrent_metadata_discovery()
+            finally:
+                await stop_disk_scheduler()
 
 
 app: FastAPI = FastAPI(lifespan=lifespan)
@@ -131,8 +133,11 @@ app.include_router(public)
 async def backend_health() -> dict[str, str]:
     """Unauthenticated readiness probe for hosted-first Android startup."""
     from asyncio import wait_for
+    from core.ingestion.queue import disk_scheduler_running
 
     try:
+        if not disk_scheduler_running():
+            raise RuntimeError("Disk scheduler not ready")
         if not await wait_for(Redis.redis.ping(), timeout=2):
             raise RuntimeError("State store not ready")
     except Exception:

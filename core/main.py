@@ -30,6 +30,8 @@ from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.process_env import host_process_env
 from core.runtime.binaries import start_cloudflare_tunnel, start_redis_server
 from core.discord_storage import Discord
+from core.ingestion.queue import start_disk_scheduler, stop_disk_scheduler, disk_scheduler_running
+from backend.server.services.upload_state import shutdown_upload_workers
 from core.runtime import get_local_ip, stop_process, ensure_frontend_dependencies, register_cloudflare_backend_tunnel
 
 
@@ -293,8 +295,12 @@ async def main() -> None:
 
         # Clear a stale process left behind by a previously interrupted launch.
         _release_port(8000)
+        # Initialize explicitly after Redis is ready, even in frozen builds.
+        # FastAPI lifespan also calls this idempotently for other ASGI entry points.
+        await start_disk_scheduler()
         server = Server(Config(
             app,
+            lifespan="on",
             host="0.0.0.0",
             port=8000,
             log_level="warning",
@@ -302,6 +308,22 @@ async def main() -> None:
             timeout_graceful_shutdown=2,
         ))
         server_task = create_task(server.serve(), name="storelimitless-api")
+
+        # Uvicorn can exit without raising when application startup fails.
+        # Never register a tunnel or announce readiness in that situation.
+        async def wait_for_api_startup() -> None:
+            while not server.started:
+                if server_task.done():
+                    await server_task
+                    raise RuntimeError("API exited before startup completed")
+                if server.should_exit:
+                    raise RuntimeError("API startup failed")
+                await sleep(0.05)
+            if not disk_scheduler_running():
+                raise RuntimeError("API started without an active disk scheduler")
+
+        await wait_for(wait_for_api_startup(), timeout=60)
+        write_log("INFO", Database, "LIFECYCLE", "server", "API and disk scheduler ready")
 
         if HOST == "CLOUD":
             await to_thread(register_cloudflare_backend_tunnel, api_url)
@@ -448,6 +470,13 @@ async def main() -> None:
 
         if background_tasks:
             await gather(*background_tasks, return_exceptions=True)
+
+        # Fallback for bind/startup failures that never reach ASGI shutdown.
+        # Normally the application lifespan already performed this cleanup.
+        try:
+            await shutdown_upload_workers()
+        finally:
+            await stop_disk_scheduler()
 
         if browser_setup_thread is not None and browser_setup_thread.is_alive():
             await to_thread(browser_setup_thread.join, 4)

@@ -306,10 +306,27 @@ async def _schedule() -> None:
 _unknown_active: set[str] = set()
 
 
+def disk_scheduler_running() -> bool:
+    """Check readiness on the event loop that owns disk admission."""
+    return (
+        _scheduler is not None
+        and not _scheduler.done()
+        and not _scheduler.cancelling()
+        and _scheduler.get_loop() is get_running_loop()
+    )
+
+
 async def start_disk_scheduler() -> None:
-    global _scheduler
-    if _scheduler is not None and not _scheduler.done():
+    global _scheduler, _admission, _wakeup
+    if disk_scheduler_running():
         return
+    if _scheduler is not None or _active_leases or _waiting:
+        # Never reset reservations to recover a dead scheduler while writers
+        # may still be alive. Require a clean shutdown/restart instead.
+        raise RuntimeError("Previous disk scheduler has not shut down cleanly")
+    # Android can restart its embedded server on a fresh asyncio event loop.
+    _admission = Lock()
+    _wakeup = AsyncEvent()
     if not IS_ANDROID:
         # The supported architecture is one backend process per local Redis/
         # transfer filesystem. Refuse a second writer rather than overcommit.
@@ -323,7 +340,13 @@ async def start_disk_scheduler() -> None:
                 await Redis.delete_key(_PREFIX + str(tid))
             await Redis.delete_key(key)
         _scheduler = create_task(_schedule(), name="disk-admission-scheduler")
+        write_log("INFO", Database, "UPLOAD QUEUE", "server",
+                  "Disk scheduler initialized; global capacity admission ready")
     except BaseException:
+        if _scheduler is not None:
+            _scheduler.cancel()
+            await gather(_scheduler, return_exceptions=True)
+            _scheduler = None
         if not IS_ANDROID:
             _process_lock.release()
         raise
@@ -331,13 +354,20 @@ async def start_disk_scheduler() -> None:
 
 async def stop_disk_scheduler() -> None:
     global _scheduler
-    if _scheduler is not None:
-        _scheduler.cancel()
-        await gather(_scheduler, return_exceptions=True)
-        _scheduler = None
-    # Caller must first drain all background jobs. Do not unlock while writers
-    # survive; on process exit the OS releases the lock automatically.
-    if not _active_leases and not IS_ANDROID:
+    if _scheduler is None:
+        return
+    _scheduler.cancel()
+    await gather(_scheduler, return_exceptions=True)
+    # Caller must first drain all background jobs. Keep the scheduler reference
+    # and ownership lock if a writer survives; do not allow unsafe reinitialization.
+    if _active_leases:
+        write_log("ERROR", Database, "UPLOAD QUEUE", "server",
+                  "Disk scheduler stopped with active reservations; restart required")
+        return
+    for ticket in list(_waiting.values()):
+        await _release(ticket)
+    _scheduler = None
+    if not IS_ANDROID:
         _process_lock.release()
 
 
@@ -362,8 +392,8 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
     if inherited is not None:
         return IngestionUploadTicket(inherited.ticket_id, _PREFIX + inherited.ticket_id,
                                      claimed=True, inherited=True)
-    if _scheduler is None or _scheduler.done():
-        raise RuntimeError("Disk scheduler is not running")
+    if not disk_scheduler_running():
+        raise RuntimeError("Disk scheduler is unavailable; restart the backend")
     tid = ticket_id or uuid4().hex
     root = (root or (TRANSFER_PATH / "reserved-imports" / tid)).resolve()
     if not root.is_relative_to(TRANSFER_PATH.resolve()):

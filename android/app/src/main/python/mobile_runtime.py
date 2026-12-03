@@ -219,8 +219,12 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
                     )
                     discord_thread.start()
 
+                from core.ingestion.queue import start_disk_scheduler, disk_scheduler_running
+                await start_disk_scheduler()
+
                 api_config = Config(
                     app,
+                    lifespan="on",
                     host="0.0.0.0",
                     port=8000,
                     log_level="warning",
@@ -254,6 +258,9 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
                         raise RuntimeError("A StoreLimitless localhost server stopped during startup.")
                     await asyncio.sleep(0.05)
 
+                if not disk_scheduler_running():
+                    raise RuntimeError("Local API started without an active disk scheduler")
+
                 with _LOCK:
                     _STATE = "running"
                     _ERROR = ""
@@ -281,6 +288,14 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
                 tasks = [task for task in (api_task, frontend_task) if task is not None]
                 if tasks:
                     await asyncio.gather(*tasks, return_exceptions=True)
+
+                # Also handles failure before ASGI lifespan shutdown begins.
+                from core.ingestion.queue import stop_disk_scheduler
+                from backend.server.services.upload_state import shutdown_upload_workers
+                try:
+                    await shutdown_upload_workers()
+                finally:
+                    await stop_disk_scheduler()
 
                 from core.discord_storage import Discord
 

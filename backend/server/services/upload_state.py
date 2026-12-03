@@ -1729,6 +1729,7 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
         if not producer_task.done():
             producer_task.cancel()
 
-        await gather(producer_task, return_exceptions=True)
+        await drain_task(producer_task)
+        await drain_browser_ingress(job_id)
         await cleanup_upload_artifacts(job_id)
         write_log("INFO", Database, "UPLOAD CHUNKS", file.username, f"Chunk upload cleanup completed job_id={job_id}")

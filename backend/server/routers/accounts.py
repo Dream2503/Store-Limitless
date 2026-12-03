@@ -28,6 +28,7 @@ from core.config import TRANSFER_PATH
 from core.storage import Database, Storage
 from core.discord_storage import Discord
 from core.transfer import file_upload
+from core.ingestion.queue import enqueue_ingestion_upload, ingestion_upload_slot, guard_disk_space
 from core.utils import write_log
 
 router: APIRouter = APIRouter()
@@ -414,63 +415,67 @@ async def _write_clipboard_document(username: str, items: list[dict[str, object]
     ).encode("utf-8")
 
     file_path = TRANSFER_PATH / username / "clipboard" / uuid4().hex / SYSTEM_CLIPBOARD_FILE_NAME
-    file_path.parent.mkdir(parents=True, exist_ok=True)
+    ticket = await enqueue_ingestion_upload(SYSTEM_CLIPBOARD_FILE_NAME, username,
+                                            size=len(payload), root=file_path.parent)
+    async with ingestion_upload_slot(ticket):
+        file_path.parent.mkdir(parents=True, exist_ok=True)
 
-    try:
-        async with aiofiles.open(file_path, "wb") as output:
-            await output.write(payload)
+        try:
+            async with aiofiles.open(file_path, "wb") as output:
+                guard_disk_space(len(payload))
+                await output.write(payload)
 
-        if file is None:
-            directory_id = await to_thread(_get_clipboard_home_sync, username)
-            file = File(
-                directory_id=directory_id,
-                name=SYSTEM_CLIPBOARD_FILE_NAME,
-                type="application/json",
-                size=0,
-                modified_at=datetime.now(timezone.utc),
-                links=[],
-                username=username,
-            )
-            async with aclosing(file_upload(
-                    file,
-                    file_path,
-                    bypass_queue=True,
-                    total_size=len(payload),
-            )) as upload_stream:
-                async for _ in upload_stream:
-                    pass
-        else:
-            previous_links = list(file.links)
-            previous_size = int(file.size or 0)
-            previous_modified_at = file.modified_at
-            file.links = []
-            file.size = 0
-            try:
+            if file is None:
+                directory_id = await to_thread(_get_clipboard_home_sync, username)
+                file = File(
+                    directory_id=directory_id,
+                    name=SYSTEM_CLIPBOARD_FILE_NAME,
+                    type="application/json",
+                    size=0,
+                    modified_at=datetime.now(timezone.utc),
+                    links=[],
+                    username=username,
+                )
                 async with aclosing(file_upload(
                         file,
                         file_path,
-                        intermediate=True,
-                        bypass_queue=True,
+                        queue_slot_held=True,
                         total_size=len(payload),
                 )) as upload_stream:
                     async for _ in upload_stream:
                         pass
+            else:
+                previous_links = list(file.links)
+                previous_size = int(file.size or 0)
+                previous_modified_at = file.modified_at
+                file.links = []
+                file.size = 0
+                try:
+                    async with aclosing(file_upload(
+                            file,
+                            file_path,
+                            intermediate=True,
+                            queue_slot_held=True,
+                            total_size=len(payload),
+                    )) as upload_stream:
+                        async for _ in upload_stream:
+                            pass
 
-                file.modified_at = datetime.now(timezone.utc)
-                await file.update()
-            except Exception:
-                file.links = previous_links
-                file.size = previous_size
-                file.modified_at = previous_modified_at
-                raise
+                    file.modified_at = datetime.now(timezone.utc)
+                    await file.update()
+                except Exception:
+                    file.links = previous_links
+                    file.size = previous_size
+                    file.modified_at = previous_modified_at
+                    raise
 
-        return file
-    finally:
-        file_path.unlink(missing_ok=True)
-        try:
-            file_path.parent.rmdir()
-        except OSError:
-            pass
+            return file
+        finally:
+            file_path.unlink(missing_ok=True)
+            try:
+                file_path.parent.rmdir()
+            except OSError:
+                pass
 
 
 def _clipboard_lock(username: str):

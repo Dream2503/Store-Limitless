@@ -22,6 +22,7 @@ from backend.server.utils import perform_validation
 from core.config import TRANSFER_PATH
 from core.storage import Database
 from core.transfer import file_upload
+from core.ingestion.queue import enqueue_ingestion_upload, ingestion_upload_slot, guard_disk_space, drain_task
 from core.utils import write_log
 
 router: APIRouter = APIRouter()
@@ -697,70 +698,76 @@ async def replace_text_file_content(
             declared_size = int(content_length)
         except ValueError as error:
             raise HTTPException(status_code=400, detail="Invalid Content-Length header") from error
+        if declared_size < 0:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header")
         if declared_size > MAX_EDITABLE_TEXT_SIZE:
             raise HTTPException(status_code=413, detail="Edited text files are limited to 5 MB")
 
     file_path = TRANSFER_PATH / user.username / "text-edits" / uuid4().hex / filename
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-    total_size = 0
-    previous_links = list(file.links)
-    previous_size = file.size
-    previous_modified_at = file.modified_at
+    ticket = await enqueue_ingestion_upload(filename, user.username,
+                                            size=MAX_EDITABLE_TEXT_SIZE, root=file_path.parent)
+    async with ingestion_upload_slot(ticket):
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        total_size = 0
+        previous_links = list(file.links)
+        previous_size = file.size
+        previous_modified_at = file.modified_at
 
-    try:
-        async with aiofiles.open(file_path, "wb") as output:
-            async for chunk in request.stream():
-                total_size += len(chunk)
-                if total_size > MAX_EDITABLE_TEXT_SIZE:
-                    raise HTTPException(status_code=413, detail="Edited text files are limited to 5 MB")
-                await output.write(chunk)
-
-        # Upload brand-new storage chunks but keep this file's database identity.
-        # The old links remain in PostgreSQL until every new chunk is uploaded.
-        file.links = []
-        async with aclosing(file_upload(
-                file,
-                file_path,
-                intermediate=True,
-                bypass_queue=True,
-        )) as upload_stream:
-            async for _ in upload_stream:
-                pass
-
-        file.modified_at = datetime.now(timezone.utc)
-        await file.update()
-        write_log(
-            "INFO",
-            Database,
-            "EDIT FILE",
-            user.username,
-            f"Saved edited file id={fid} name={file.name!r} size={file.size} chunks={len(file.links)}",
-        )
-        return JSONResponse({
-            "id": fid,
-            "name": file.name,
-            "size": file.size,
-            "chunks": len(file.links),
-            "modified_at": file.modified_at.isoformat(),
-        })
-
-    except HTTPException:
-        file.links = previous_links
-        file.size = previous_size
-        file.modified_at = previous_modified_at
-        raise
-    except Exception as error:
-        file.links = previous_links
-        file.size = previous_size
-        file.modified_at = previous_modified_at
-        write_log("ERROR", Database, "EDIT FILE", user.username, f"Failed to save edited file id={fid}: {error}")
-        raise HTTPException(status_code=502, detail="The edited file could not be uploaded to storage") from error
-    finally:
-        file_path.unlink(missing_ok=True)
         try:
-            file_path.parent.rmdir()
-        except OSError:
-            pass
+            async with aiofiles.open(file_path, "wb") as output:
+                async for chunk in request.stream():
+                    total_size += len(chunk)
+                    if total_size > MAX_EDITABLE_TEXT_SIZE:
+                        raise HTTPException(status_code=413, detail="Edited text files are limited to 5 MB")
+                    guard_disk_space(len(chunk))
+                    await output.write(chunk)
+
+            # Upload brand-new storage chunks but keep this file's database identity.
+            # The old links remain in PostgreSQL until every new chunk is uploaded.
+            file.links = []
+            async with aclosing(file_upload(
+                    file,
+                    file_path,
+                    intermediate=True,
+                    queue_slot_held=True,
+            )) as upload_stream:
+                async for _ in upload_stream:
+                    pass
+
+            file.modified_at = datetime.now(timezone.utc)
+            await file.update()
+            write_log(
+                "INFO",
+                Database,
+                "EDIT FILE",
+                user.username,
+                f"Saved edited file id={fid} name={file.name!r} size={file.size} chunks={len(file.links)}",
+            )
+            return JSONResponse({
+                "id": fid,
+                "name": file.name,
+                "size": file.size,
+                "chunks": len(file.links),
+                "modified_at": file.modified_at.isoformat(),
+            })
+
+        except HTTPException:
+            file.links = previous_links
+            file.size = previous_size
+            file.modified_at = previous_modified_at
+            raise
+        except Exception as error:
+            file.links = previous_links
+            file.size = previous_size
+            file.modified_at = previous_modified_at
+            write_log("ERROR", Database, "EDIT FILE", user.username, f"Failed to save edited file id={fid}: {error}")
+            raise HTTPException(status_code=502, detail="The edited file could not be uploaded to storage") from error
+        finally:
+            file_path.unlink(missing_ok=True)
+            try:
+                file_path.parent.rmdir()
+            except OSError:
+                pass
 
 
 @router.post("/file/{fid}/public-link")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from asyncio import to_thread
+from asyncio import to_thread, Lock
 from hashlib import sha256
 from datetime import datetime
 from time import monotonic, time
@@ -108,6 +108,26 @@ class Redis:
     _metadata_flights = SingleFlight[None]()
     _link_flights = SingleFlight[list[tuple[str, str | None]]]()
     FILE_LINK_TTL_SECONDS = 3600
+    _dirty_accounts: set[str] = set()
+    _account_cache_locks: dict[str, Lock] = {}
+
+    @classmethod
+    def mark_metadata_dirty(cls, username: str) -> None:
+        cls._dirty_accounts.add(username)
+
+    @classmethod
+    async def ensure_metadata(cls, username: str) -> None:
+        if username not in cls._dirty_accounts:
+            return
+        from backend.database.models import User
+        async with cls._account_cache_locks.setdefault(username, Lock()):
+            if username not in cls._dirty_accounts:
+                return
+            user = await User.get_from_database(username)
+            if user is None:
+                raise KeyError(username)
+            await cls._set(f'user:{username}', user)
+            cls._dirty_accounts.discard(username)
 
     @classmethod
     async def initialize(cls, *, android: bool = False) -> None:
@@ -277,6 +297,9 @@ class Redis:
                 return progress
 
             case "Directory" | "File":
+                if key.startswith("user:"):
+                    username = key.removeprefix("user:").split(":")[0]
+                    await cls.ensure_metadata(username)
                 single: bool = " " in key
                 values: list[str]
 
@@ -355,6 +378,7 @@ class Redis:
     ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
         """Return API-ready tree records without constructing every Pydantic model or decoding file links."""
 
+        await cls.ensure_metadata(username)
         # Android can project the listing fields directly from SQLite JSON1.
         # This avoids reading/parsing every file's potentially large links array
         # merely to display names, sizes, timestamps, and chunk counts.
@@ -442,6 +466,17 @@ class Redis:
 
     @classmethod
     async def set(cls, key: str, value: Progress | User | Directory | File) -> None:
+        from backend.database.models import User, Directory, File
+        if isinstance(value, (User, Directory, File)):
+            async with cls._account_cache_locks.setdefault(value.username, Lock()):
+                await cls._set(key, value)
+                if isinstance(value, User):
+                    cls._dirty_accounts.discard(value.username)
+        else:
+            await cls._set(key, value)
+
+    @classmethod
+    async def _set(cls, key: str, value: Progress | User | Directory | File) -> None:
         """
         Serialize a Progress, User, Directory, or File object into Redis. Saving a User also refreshes the user’s directory and file cache hashes from
         PostgreSQL.

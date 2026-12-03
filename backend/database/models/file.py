@@ -71,6 +71,14 @@ class File(StoreLimitlessModel):
             raise ValueError("Cannot save a file without its complete chunk references")
         with POOL.connection() as connection:
             try:
+                # Serialize allocation within the destination directory across
+                # concurrent uploads (including separate PostgreSQL clients).
+                owner = connection.execute(
+                    "SELECT id FROM directories WHERE id = %s AND username = %s AND deleted_at IS NULL FOR UPDATE",
+                    (self.directory_id, self.username),
+                ).fetchone()
+                if owner is None:
+                    raise ValueError("Upload destination no longer exists")
                 existing = connection.execute(
                     """
                     SELECT 1
@@ -155,7 +163,9 @@ class File(StoreLimitlessModel):
                 self.username,
                 f"File metadata committed but Redis cache update failed: {error}",
             )
-            raise
+            # PostgreSQL already committed. Retry cache hydration on the next
+            # metadata read instead of telling the caller to upload twice.
+            Redis.mark_metadata_dirty(self.username)
 
     @classmethod
     async def get(
@@ -241,6 +251,35 @@ class File(StoreLimitlessModel):
 
         with POOL.connection() as connection:
             try:
+                # The same directory lock guards rename, move and restore
+                # against simultaneous uploads. Existing duplicate rows are
+                # not destructively migrated.
+                connection.execute(
+                    "SELECT id FROM directories WHERE id = %s AND username = %s FOR UPDATE",
+                    (self.directory_id, self.username),
+                )
+                if self.deleted_at is None:
+                    conflict = connection.execute(
+                        "SELECT 1 FROM files WHERE username = %s AND directory_id = %s AND name = %s AND deleted_at IS NULL AND id <> %s LIMIT 1",
+                        (self.username, self.directory_id, self.name, self.id),
+                    ).fetchone()
+                    if conflict is not None:
+                        original = Path(self.name)
+                        suffix = 1
+                        while True:
+                            candidate = f"{original.stem}({suffix}){original.suffix}"
+                            if connection.execute(
+                                "SELECT 1 FROM files WHERE username = %s AND directory_id = %s AND name = %s AND deleted_at IS NULL AND id <> %s LIMIT 1",
+                                (self.username, self.directory_id, candidate, self.id),
+                            ).fetchone() is None:
+                                self.name = candidate
+                                break
+                            suffix += 1
+                        params = (self.directory_id, self.name, self.type, self.size,
+                                  self.modified_at, self.deleted_at)
+                        if include_links:
+                            params += (Jsonb(self.links),)
+                        params += (self.id, self.username)
                 updated = connection.execute(
                     f"""
                     UPDATE files
@@ -269,7 +308,12 @@ class File(StoreLimitlessModel):
             self.cached_part_count = int(updated["total_parts"])
             self.links_loaded = False
             self.links = []
-        await Redis.set(f"user:{self.username}:files", self)
+        try:
+            await Redis.set(f"user:{self.username}:files", self)
+        except Exception as error:
+            Redis.mark_metadata_dirty(self.username)
+            write_log("WARNING", Database, "UPDATE FILE CACHE", self.username,
+                      f"Metadata committed; cache repair deferred ({type(error).__name__})")
 
     async def replace_uploaded_content(self, staged: "File") -> None:
         """Atomically publish acknowledged replacement bytes, preserving file identity."""

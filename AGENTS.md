@@ -281,6 +281,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-03:** Direct HTTP size probes accept full-file 200 responses to Range requests and fall back to an ordinary streamed GET header check without reading payload. Direct HTTP/Drive imports now verify their actual response size before staging, release and requeue incorrect leases, and report unknown-size waiting explicitly. Scheduler logs distinguish remaining reservation capacity from unknown-size blocking. Truly unknown sources retain exclusive admission; known files still bypass jobs that do not fit. Live remote-source tests pending.
+
 - **2026-12-03:** HTTP directory children now probe exact source sizes instead of reserving rounded listing badges (IEC units use base 1024). Verify actual GET/Drive size before staging; release and requeue mismatched reservations through normal global capacity admission, use exclusive admission for unknown lengths, retain disk guards and independent file concurrency. Live source validation pending.
 
 - **2026-12-03:** Android upload-state lock exceptions now come from the SQLite adapter instead of importing desktop-only redis-py. Local lock timeout and context-manager ownership errors follow the Redis client contract. Upload-worker and group cancellation checks support Python 3.10; scheduler timeout compatibility was fixed in the preceding commit. Android still uses SQLite and desktop still uses Redis. Runtime APK verification pending.

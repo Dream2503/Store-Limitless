@@ -170,7 +170,7 @@ def require_staging_size(size: int | None) -> None:
     """Validate the real response against its lease before starting the writer."""
     lease = _held.get()
     if lease is None:
-        raise RuntimeError("HTTP directory download has no disk reservation")
+        raise RuntimeError("Download has no disk reservation")
     if size is None:
         if lease.ticket_id not in _unknown_active:
             raise ReservationSizeChanged(None, lease.budget)
@@ -275,6 +275,7 @@ async def _publish_active(ticket: IngestionUploadTicket, lease: DiskLease) -> No
 
 
 async def _schedule() -> None:
+    last_blocked_log = 0.0
     while True:
         try:
             async with _admission:
@@ -282,11 +283,15 @@ async def _schedule() -> None:
                 while _waiting:
                     active = [(tid, {"root": str(lease.root), "budget": lease.budget})
                               for tid, lease in _active_leases.items()]
-                    # Unknown-size jobs consume all available capacity.
-                    if _unknown_active:
-                        break
                     if available is None:
                         available, _ = await _capacity(active)
+                    # Unknown-size jobs consume all available capacity.
+                    if _unknown_active:
+                        if time() - last_blocked_log >= 30:
+                            last_blocked_log = time()
+                            write_log("INFO", Database, "UPLOAD QUEUE", "server",
+                                      f"Admission waiting: unknown-size active lease; available_bytes={available} waiting={len(_waiting)}")
+                        break
                     waiting = [(tid, ticket.size) for tid, ticket in _waiting.items()
                                if not ticket.closed and ticket.ready is not None and not ticket.ready.done()]
                     if not waiting:
@@ -296,6 +301,13 @@ async def _schedule() -> None:
                         waiting = waiting[:1]
                     candidate = choose_fitting(waiting, available, len(active))
                     if candidate is None:
+                        if time() - last_blocked_log >= 30:
+                            last_blocked_log = time()
+                            write_log("INFO", Database, "UPLOAD QUEUE", "server",
+                                      f"Admission waiting: available_bytes={available} active={len(active)} "
+                                      f"reserved_bytes={sum(int(data['budget']) for _, data in active)} "
+                                      f"unknown_waiting={sum(size is None for _, size in waiting)} "
+                                      f"smallest_known_required_bytes={min((reservation_bytes(size) for _, size in waiting if size is not None), default=0)}")
                         break
                     ticket = _waiting[candidate]
                     budget = available if ticket.size is None else reservation_bytes(ticket.size)

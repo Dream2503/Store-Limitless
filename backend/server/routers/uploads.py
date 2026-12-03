@@ -32,7 +32,7 @@ from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
 from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot,
-                                  queue_positions, is_active_ticket, guard_disk_space, drain_task)
+                                  queue_positions, is_active_ticket, guard_disk_space, drain_task, ReservationSizeChanged)
 from core.ingestion.space_estimate import estimate_link_space
 from backend.server.services.upload_state import (
     cancel_upload_task,
@@ -1934,10 +1934,23 @@ async def upload_link(
             latest = await get_upload_job_metadata(job_id)
             if not latest or latest.get("cancelled") or latest.get("failed"):
                 return
-            await Redis.set(job_id, Progress(file.name, "Waiting for disk space", size or 0))
-            ticket = await enqueue_ingestion_upload(file.name, user.username, size=size, ticket_id=job_id)
-            async with ingestion_upload_slot(ticket):
-                await run_import(http_checked=http_checked)
+            for attempt in range(3):
+                latest = await get_upload_job_metadata(job_id)
+                if not latest or latest.get("cancelled") or latest.get("failed"):
+                    return
+                message = "Waiting for disk space" if size is not None else "Waiting for disk space (source size unknown)"
+                await Redis.set(job_id, Progress(file.name, message, size or 0))
+                ticket = await enqueue_ingestion_upload(file.name, user.username, size=size, ticket_id=job_id)
+                try:
+                    async with ingestion_upload_slot(ticket):
+                        await run_import(http_checked=http_checked, verify_reserved_size=not is_magnet and not is_youtube)
+                    break
+                except ReservationSizeChanged as error:
+                    if attempt == 2 or error.size == size:
+                        raise
+                    size = error.size
+                    write_log("INFO", Database, "UPLOAD QUEUE", user.username,
+                              f"Requeueing direct import job_id={job_id}; {error}")
         except CancelledError:
             latest = await get_upload_job_metadata(job_id)
             if latest and not latest.get("cancelled") and not latest.get("failed"):
@@ -1951,7 +1964,7 @@ async def upload_link(
             if ticket is not None:
                 await cancel_ingestion_upload(ticket)
 
-    async def run_import(http_listing=None, http_checked: bool = False) -> None:
+    async def run_import(http_listing=None, http_checked: bool = False, verify_reserved_size: bool = False) -> None:
         """Persist progress while the source URL is imported into storage."""
 
         progress: Progress
@@ -1977,7 +1990,8 @@ async def upload_link(
             # yielded progress update. Explicitly close the stream so the torrent
             # generator's finally block pauses/removes libtorrent and cancels uploads.
             async with aclosing(link_upload(file, download_link, selected_torrent_files, selected_http_files, selected_playlist_videos,
-                                             group_id=job_id, http_listing=http_listing, http_checked=http_checked)) as link_progress:
+                                             group_id=job_id, http_listing=http_listing, http_checked=http_checked,
+                                             verify_reserved_size=verify_reserved_size)) as link_progress:
                 async for progress in link_progress:
                     latest_metadata = await get_upload_job_metadata(job_id)
 
@@ -2046,6 +2060,8 @@ async def upload_link(
             if batch_id:
                 await reconcile_completed_link_batch(batch_id, user.username, job_id)
 
+        except ReservationSizeChanged:
+            raise
         except CancelledError:
             write_log("INFO", Database, "UPLOAD JOB", user.username, f"Background import cancelled job_id={job_id}")
             raise

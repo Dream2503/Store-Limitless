@@ -21,26 +21,46 @@ _HEADERS = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
 
 
 def _http_size(link: str, referer: str | None = None) -> int | None:
+    """Probe headers only, including hosts which ignore Range or reject HEAD."""
+    import re
+
     headers = dict(_HEADERS)
     if referer:
         headers["Referer"] = referer
+
+    def full_length(response) -> int | None:
+        if response.status_code != 200 or response.headers.get("Content-Encoding", "identity").strip().lower() != "identity":
+            return None
+        if "chunked" in response.headers.get("Transfer-Encoding", "").lower():
+            return None
+        raw = response.headers.get("Content-Length", "").strip()
+        return int(raw) if raw.isascii() and raw.isdecimal() and int(raw) > 0 else None
+
     try:
         with head(link, allow_redirects=True, headers=headers, timeout=(10, 20)) as response:
-            length = response.headers.get("Content-Length")
-            if response.status_code == 200 and length is not None and response.headers.get("Content-Encoding", "identity").strip().lower() == "identity":
-                return max(0, int(length))
+            size = full_length(response)
+            if size is not None:
+                return size
     except Exception:
         pass
     try:
         with get(link, headers={**headers, "Range": "bytes=0-0"}, stream=True,
                  allow_redirects=True, timeout=(10, 20)) as response:
-            import re
-            match = re.fullmatch(r"bytes 0-0/(\d+)", response.headers.get("Content-Range", ""))
+            match = re.fullmatch(r"bytes 0-0/(\d+)", response.headers.get("Content-Range", "").strip(), re.IGNORECASE)
             if response.status_code == 206 and match and response.headers.get("Content-Encoding", "identity").strip().lower() == "identity":
-                return int(match.group(1))
+                return int(match.group(1)) or None
+            # Some servers ignore Range and return a normal full-file response.
+            # Never consume the body here; closing the streamed response is enough.
+            size = full_length(response)
+            if size is not None:
+                return size
     except Exception:
         pass
-    return None
+    try:
+        with get(link, headers=headers, stream=True, allow_redirects=True, timeout=(10, 20)) as response:
+            return full_length(response)
+    except Exception:
+        return None
 
 
 def _drive_size(link: str) -> int | None:

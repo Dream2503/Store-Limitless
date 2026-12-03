@@ -196,8 +196,11 @@ async def upload_binary_stream(
                 # structured cancellation: a failed producer or consumer
                 # must not leave its sibling blocked on the bounded queue.
                 workers = (asyncio.create_task(produce()), asyncio.create_task(consume()))
+                group = asyncio.gather(*workers)
                 try:
-                    await asyncio.gather(*workers)
+                    # Do not cascade a parent cancellation through gather
+                    # and then cancel the same worker a second time below.
+                    await asyncio.shield(group)
                 except BaseException:
                     for worker in workers:
                         if not worker.done():
@@ -211,6 +214,10 @@ async def upload_binary_stream(
                             # any shielded acknowledgement have settled.
                             continue
                     cleanup.result()
+                    # Retrieve the original gather's exception as well if
+                    # the parent was cancelled before it completed.
+                    if group.done() and not group.cancelled():
+                        group.exception()
                     raise
         finally:
             while not queue.empty():

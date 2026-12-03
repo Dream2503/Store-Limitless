@@ -186,9 +186,32 @@ async def upload_binary_stream(
     # producer/consumer pipeline even when the source is much faster than Discord.
     async with budget.reserve(5 * chunk_size + 2 * block_size):
         try:
-            async with asyncio.TaskGroup() as tasks:
-                tasks.create_task(produce())
-                tasks.create_task(consume())
+            task_group = getattr(asyncio, "TaskGroup", None)
+            if task_group is not None:
+                async with task_group() as tasks:
+                    tasks.create_task(produce())
+                    tasks.create_task(consume())
+            else:
+                # Bundled Linux builds may still run Python 3.10. Keep
+                # structured cancellation: a failed producer or consumer
+                # must not leave its sibling blocked on the bounded queue.
+                workers = (asyncio.create_task(produce()), asyncio.create_task(consume()))
+                try:
+                    await asyncio.gather(*workers)
+                except BaseException:
+                    for worker in workers:
+                        if not worker.done():
+                            worker.cancel()
+                    cleanup = asyncio.gather(*workers, return_exceptions=True)
+                    while not cleanup.done():
+                        try:
+                            await asyncio.shield(cleanup)
+                        except asyncio.CancelledError:
+                            # Keep the memory reservation until cleanup and
+                            # any shielded acknowledgement have settled.
+                            continue
+                    cleanup.result()
+                    raise
         finally:
             while not queue.empty():
                 queue.get_nowait()

@@ -705,13 +705,12 @@ async def _virtual_zip_response(
         "Referrer-Policy": "no-referrer",
         **_public_cors_headers(request),
     }
-    # Bounded byte ranges have a deterministic body length and must retain it for
-    # resume/download managers. A complete streaming GET deliberately omits this
-    # header: if a large source read or client connection ends early, the server
-    # must not turn that interruption into an ASGI Content-Length mismatch error.
-    # HEAD still advertises the exact virtual archive size without sending a body.
-    if request.method == "HEAD" or not is_full_archive_stream:
-        headers["Content-Length"] = str(response_length)
+    # The STORE-only virtual ZIP64 layout includes all headers, descriptors,
+    # central-directory records and source bytes. Its exact length is known
+    # without reading any file, so advertise it for full GETs as well as ranges.
+    # A premature source failure must leave an incomplete download, not a
+    # successful-looking truncated ZIP. Keep the existing streaming body intact.
+    headers["Content-Length"] = str(response_length)
 
     if partial:
         headers["Content-Range"] = f"bytes {range_start}-{range_end}/{archive.length}"
@@ -759,7 +758,7 @@ async def _virtual_zip_response(
                 expires_at,
             )
 
-    if range_start == 0 and range_end == archive.length - 1:
+    if is_full_archive_stream:
         # A full GET is naturally sequential. Compute CRCs during transfer rather
         # than pre-reading every source file before sending the first byte.
         body = stream_zip64(entries, on_crc32=cache_streamed_crc)

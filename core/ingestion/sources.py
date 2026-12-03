@@ -44,7 +44,6 @@ from core.transfers.progress import Progress, TransferRateTracker, chunk_payload
 from core.torrent.performance import create_torrent_session
 from core.torrent.metadata import MetadataDiscovery
 from core.ingestion.queue import (
-    UPLOAD_CONCURRENCY,
     IngestionUploadTicket,
     cancel_ingestion_upload,
     enqueue_ingestion_upload,
@@ -52,6 +51,8 @@ from core.ingestion.queue import (
     staging_root, guarded_write, GuardedWriter, guard_media_progress, guard_disk_space, guard_reserved_space,
     run_staging_thread,
 )
+from core.ingestion.groups import (new_group_id, start_group_member, group_file_slot,
+                                   drain_group_members, probe_size)
 
 
 @dataclass
@@ -1179,8 +1180,10 @@ def _download_google_drive_entry(
     return actual_path
 
 
-async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[Progress]:
-    """Run a sliding window of shared-concurrency download/upload pipelines for a public Drive folder."""
+async def download_google_drive_folder(file: File, link: str, *, group_id: str | None = None) -> AsyncGenerator[Progress]:
+    """Admit each public Drive file independently using the global disk scheduler."""
+
+    group_id = group_id or new_group_id()
 
     from core.transfer import file_upload
 
@@ -1196,8 +1199,7 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
     progress.ingestion_type = "google_drive_folder"
     progress.download_active = True
     items: list[JsonObject] = []
-    tickets: dict[int, IngestionUploadTicket] = {}
-    download_queue: Queue[tuple[int, str, tuple[str, ...], Directory, JsonObject] | None] = Queue()
+    work_items: list[tuple[int, str, tuple[str, ...], Directory, JsonObject]] = []
     download_workers: list[Task[None]] = []
     root_name = ""
 
@@ -1351,29 +1353,19 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
         if message:
             progress.message = message
 
-    async def download_worker() -> None:
-        """Run each file through a complete download/upload slot, then take the next queued file."""
+    async def download_worker(entry) -> None:
+        from core.ingestion.space_estimate import _drive_size
 
-        while True:
-            entry = await download_queue.get()
-            if entry is None:
-                download_queue.task_done()
-                return
-
-            index, file_id, relative_parts, target_directory, item = entry
-            ticket: IngestionUploadTicket | None = None
-            try:
-                relative_path = "/".join((root_name, *relative_parts))
-                ticket = await enqueue_ingestion_upload(relative_path, file.username)
-                tickets[index] = ticket
-                item["status"] = "waiting_slot"
-                item["message"] = "Waiting for transfer slot"
-
-                # Hold one shared slot for the whole file lifecycle. The worker
-                # downloads, uploads, saves, releases the slot, and only then
-                # takes another entry. This creates a sliding four-file window.
-                async with ingestion_upload_slot(ticket):
-                    staging_dir = temp_dir / "payload" / f"{index:06d}"
+        index, file_id, relative_parts, target_directory, item = entry
+        try:
+            relative_path = "/".join((root_name, *relative_parts))
+            item.update(status="connecting", message="Checking required disk space")
+            size = await probe_size(_drive_size, "https://drive.google.com/open?id=" + file_id)
+            if size is not None:
+                item.update(size=size, total=size, download_total=size, upload_total=size)
+            async with group_file_slot(group_id, item, file.username, size):
+                staging_dir = staging_root(temp_dir / "payload" / f"{index:06d}")
+                try:
                     staging_dir.mkdir(parents=True, exist_ok=True)
                     proposed_path = staging_dir / relative_parts[-1]
                     item["_staging_dir"] = str(staging_dir)
@@ -1444,6 +1436,7 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
                             })
                             await sleep(0)
 
+                    item["_finalizing"] = True
                     await remote_file.save()
                     # Match the database conflict-resolution name if a duplicate existed.
                     final_name = remote_file.name
@@ -1476,27 +1469,22 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
                         file.username,
                         f"Imported folder file index={index} path={relative_path!r} size={actual_size}",
                     )
-            except CancelledError:
-                raise
-            except Exception as error:
-                item.update({
-                    "status": "error",
-                    "message": f"Download/upload failed: {sanitize_sensitive_urls(str(error))[:180]}",
-                })
-                write_log(
-                    "ERROR",
-                    storage,
-                    "GOOGLE DRIVE",
-                    file.username,
-                    f"Failed to import folder entry {item.get('path')}: {sanitize_sensitive_urls(str(error))}",
-                )
-            finally:
-                if ticket is not None:
-                    try:
-                        await cancel_ingestion_upload(ticket)
-                    finally:
-                        tickets.pop(index, None)
-                download_queue.task_done()
+                finally:
+                    rmtree(staging_dir, ignore_errors=True)
+        except CancelledError:
+            raise
+        except Exception as error:
+            item.update({
+                "status": "error",
+                "message": f"Download/upload failed: {sanitize_sensitive_urls(str(error))[:180]}",
+            })
+            write_log(
+                "ERROR",
+                storage,
+                "GOOGLE DRIVE",
+                file.username,
+                f"Failed to import folder entry {item.get('path')}: {sanitize_sensitive_urls(str(error))}",
+            )
 
     try:
         try:
@@ -1578,21 +1566,12 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
             yield progress
             return
 
-        # Use the same limit as the shared FIFO lease manager. Each worker
-        # holds one lease from source download through storage save, and takes
-        # the next file immediately after releasing its completed file.
-        download_concurrency = min(UPLOAD_CONCURRENCY, len(descriptors))
         for index, (entry, relative_parts, target_directory) in enumerate(descriptors):
             file_id = str(getattr(entry, "id"))
-            download_queue.put_nowait((index, file_id, relative_parts, target_directory, items[index]))
+            work_items.append((index, file_id, relative_parts, target_directory, items[index]))
 
-        for _ in range(download_concurrency):
-            download_queue.put_nowait(None)
-
-        download_workers = [
-            create_task(download_worker(), name=f"gdrive-download-{i}")
-            for i in range(download_concurrency)
-        ]
+        for work in work_items:
+            download_workers.append(start_group_member(group_id, work[4], lambda work=work: download_worker(work)))
 
         while any(not worker.done() for worker in download_workers):
             downloading = any(item.get("status") == "downloading" for item in items)
@@ -1605,18 +1584,19 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
             elif uploading:
                 stage = "Uploading files"
             elif waiting:
-                stage = "Waiting for transfer slots"
+                stage = "Waiting for disk space"
             else:
                 stage = "Processing folder queue"
             refresh_snapshot(stage)
             yield progress
             await sleep(0.25)
 
-        await gather(*download_workers)
+        await gather(*download_workers, return_exceptions=True)
         failures = sum(item.get("status") == "error" for item in items)
+        all_cancelled = all(item.get("status") in {"cancelled", "skipped"} for item in items)
         refresh_snapshot(
             f"Upload failed: {failures} of {len(items)} Google Drive folder files failed"
-            if failures else "Google Drive folder import complete"
+            if failures else "Upload cancelled" if all_cancelled else "Google Drive folder import complete"
         )
         yield progress
         write_log(
@@ -1627,14 +1607,7 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
             f"Folder import finished for {root_name}: {len(items) - failures} succeeded, {failures} failed",
         )
     finally:
-        await gather(
-            *(cancel_ingestion_upload(ticket) for ticket in tickets.values()),
-            return_exceptions=True,
-        )
-        for task in download_workers:
-            if not task.done():
-                task.cancel()
-        await gather(*download_workers, return_exceptions=True)
+        await drain_group_members(download_workers)
         rmtree(temp_dir, ignore_errors=True)
 
 

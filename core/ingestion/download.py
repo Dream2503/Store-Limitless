@@ -222,7 +222,8 @@ async def download_unprocessed_link(
             f"Queued direct-link transfer name={file.name!r} "
             f"source_host={urlparse(link).hostname!r}; source download will start after a slot is acquired.",
         )
-        yield progress
+        if not ticket.inherited:
+            yield progress
 
         async with ingestion_upload_slot(ticket):
             if is_google_drive:

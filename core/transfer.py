@@ -119,6 +119,7 @@ async def link_upload(
         selected_torrent_files: set[int] | None = None,
         selected_http_files: set[int] | None = None,
         selected_playlist_videos: dict[int, str] | None = None,
+        *, group_id: str | None = None, http_listing=None, http_checked: bool = False,
 ) -> AsyncGenerator[Progress]:
     """Import a direct URL, YouTube link, or selected torrent files into Discord storage."""
 
@@ -144,7 +145,7 @@ async def link_upload(
         is_torrent: bool = parsed.scheme.lower() == "magnet"
 
         if is_google_drive_folder_url(link):
-            async with aclosing(download_google_drive_folder(file, link)) as folder_stream:
+            async with aclosing(download_google_drive_folder(file, link, group_id=group_id)) as folder_stream:
                 async for progress_value in folder_stream:
                     yield progress_value
 
@@ -175,20 +176,20 @@ async def link_upload(
             initial_response = None
             if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
                 if is_youtube_playlist(link):
-                    async with aclosing(download_youtube_playlist(file, link, selected_playlist_videos)) as playlist_stream:
+                    async with aclosing(download_youtube_playlist(file, link, selected_playlist_videos, group_id=group_id)) as playlist_stream:
                         async for progress_value in playlist_stream:
                             yield progress_value
                     return
                 downloader = download_processed_link
 
             else:
-                directory_listing = None
-                # Probe trailing-slash URLs only; normal direct-file imports keep their existing path.
-                if (parsed.path or "").endswith("/"):
+                directory_listing = http_listing
+                # The API discovers groups before admission to avoid nested leases.
+                if not http_checked and (parsed.path or "").endswith("/"):
                     directory_listing, initial_response = await inspect_http_directory(link)
 
                 if directory_listing is not None:
-                    async with aclosing(download_http_directory(file, directory_listing, selected_http_files)) as folder_stream:
+                    async with aclosing(download_http_directory(file, directory_listing, selected_http_files, group_id=group_id)) as folder_stream:
                         async for progress_value in folder_stream:
                             yield progress_value
                     # A directory import creates one database row per child file.

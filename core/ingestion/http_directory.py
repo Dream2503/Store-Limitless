@@ -24,7 +24,8 @@ from core.discord_storage import Discord
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.ingestion.sources import ensure_torrent_directory, safe_torrent_component, torrent_relative_parts
 from core.transfers.progress import Progress
-from core.ingestion.queue import UPLOAD_CONCURRENCY
+from core.ingestion.groups import (new_group_id, start_group_member, group_file_slot,
+                                   drain_group_members, probe_size)
 
 
 MAX_DIRECTORY_PAGES = 200
@@ -920,6 +921,7 @@ async def download_http_directory(
         file: File,
         listing: HttpDirectoryListing,
         selected_files: set[int] | None = None,
+        *, group_id: str | None = None,
 ) -> AsyncGenerator[Progress]:
     """Download every indexed file and store it beneath a new directory in StoreLimitless."""
 
@@ -929,10 +931,9 @@ async def download_http_directory(
     if base_directory is None or base_directory.id is None:
         raise ValueError("The destination directory no longer exists")
 
-    # Keep one worker per shared whole-file transfer slot. Each worker releases
-    # its slot only after both downloading and uploading a file, then immediately
-    # takes the next entry from the queue.
-    max_downloads = UPLOAD_CONCURRENCY
+    # No group-level capacity lease or fixed worker count: each child is admitted
+    # by the same scheduler as every other account's transfers.
+    group_id = group_id or new_group_id()
 
     progress = Progress(listing.root_name, "Creating directories", 0)
     progress.ingestion_type = "http_directory"
@@ -941,7 +942,7 @@ async def download_http_directory(
     root_directory = await ensure_torrent_directory(file.username, base_directory, (listing.root_name,))
     directory_cache: dict[tuple[str, ...], Directory] = {(): root_directory}
     items: list[JsonObject] = []
-    work_queue: Queue[tuple[int, HttpDirectoryEntry, Directory, JsonObject] | None] = Queue()
+    work_items: list[tuple[int, HttpDirectoryEntry, Directory, JsonObject]] = []
     workers: list[Task[None]] = []
 
     selected_entries = [
@@ -985,10 +986,7 @@ async def download_http_directory(
             "message": "Queued for download",
         }
         items.append(item)
-        work_queue.put_nowait((index, entry, target_directory, item))
-
-    for _ in range(min(max_downloads, len(items))):
-        work_queue.put_nowait(None)
+        work_items.append((index, entry, target_directory, item))
 
     def refresh_snapshot(message: str | None = None) -> None:
         """Publish aggregate download/storage progress and per-file details."""
@@ -1128,36 +1126,31 @@ async def download_http_directory(
         if message:
             progress.message = message
 
-    async def download_worker() -> None:
-        """Run independent HTTP downloads while the shared upload manager controls storage writes."""
-
+    async def download_worker(work) -> None:
         from core.ingestion.download import download_unprocessed_link
+        from core.ingestion.space_estimate import _http_size
 
-        while True:
-            work = await work_queue.get()
-            if work is None:
-                work_queue.task_done()
-                return
+        index, entry, target_directory, item = work
+        relative_parts = entry.relative_parts
+        target_path = "/".join((listing.root_name, *relative_parts))
+        local_file_name = relative_parts[-1]
+        remote_file = File(
+            directory_id=int(target_directory.id),
+            name=local_file_name,
+            type=entry.mime_type or get_file_mime_type(local_file_name) or "application/octet-stream",
+            size=entry.size,
+            modified_at=datetime.now(timezone.utc),
+            links=[],
+            username=file.username,
+        )
 
-            index, entry, target_directory, item = work
-            relative_parts = entry.relative_parts
-            target_path = "/".join((listing.root_name, *relative_parts))
-            local_file_name = relative_parts[-1]
-            remote_file = File(
-                directory_id=int(target_directory.id),
-                name=local_file_name,
-                type=entry.mime_type or get_file_mime_type(local_file_name) or "application/octet-stream",
-                size=entry.size,
-                modified_at=datetime.now(timezone.utc),
-                links=[],
-                username=file.username,
-            )
-
-            # The source request must not be labelled as downloading while
-            # this worker is still waiting in the shared whole-file FIFO.
-            item["status"] = "waiting_slot"
-            item["message"] = "Waiting for an available transfer slot"
-            try:
+        try:
+            item.update(status="connecting", message="Checking required disk space")
+            size = entry.size if entry.size > 0 else await probe_size(_http_size, entry.url, entry.referer)
+            if size is not None:
+                item.update(size=size, total=size, download_total=size, upload_total=size)
+                remote_file.size = size
+            async with group_file_slot(group_id, item, file.username, size):
                 async with aclosing(download_unprocessed_link(remote_file, entry.url, referer=entry.referer)) as download_stream:
                     async for child_progress in download_stream:
                         declared_download_size = max(0, int(child_progress.download_total or 0))
@@ -1235,6 +1228,7 @@ async def download_http_directory(
                         })
                         await sleep(0)
 
+                item["_finalizing"] = True
                 await remote_file.save()
                 final_path = "/".join((listing.root_name, *relative_parts[:-1], remote_file.name))
                 final_size = max(0, int(remote_file.size or 0))
@@ -1260,23 +1254,19 @@ async def download_http_directory(
                     "INFO", storage, "HTTP DIRECTORY", file.username,
                     f"Imported HTTP directory file index={index} path={final_path!r} size={final_size}",
                 )
-            except Exception as error:
-                item.update({
-                    "status": "error",
-                    "message": f"Download/upload failed: {sanitize_sensitive_urls(str(error))[:180]}",
-                })
-                write_log(
-                    "ERROR", storage, "HTTP DIRECTORY", file.username,
-                    f"Failed to import HTTP directory entry {target_path!r}: {sanitize_sensitive_urls(str(error))}",
-                )
-            finally:
-                work_queue.task_done()
+        except Exception as error:
+            item.update({
+                "status": "error",
+                "message": f"Download/upload failed: {sanitize_sensitive_urls(str(error))[:180]}",
+            })
+            write_log(
+                "ERROR", storage, "HTTP DIRECTORY", file.username,
+                f"Failed to import HTTP directory entry {target_path!r}: {sanitize_sensitive_urls(str(error))}",
+            )
 
     try:
-        workers = [
-            create_task(download_worker(), name=f"http-directory-download-{index}")
-            for index in range(min(max_downloads, len(items)))
-        ]
+        for work in work_items:
+            workers.append(start_group_member(group_id, work[3], lambda work=work: download_worker(work)))
 
         while any(not worker.done() for worker in workers):
             if any(
@@ -1290,19 +1280,20 @@ async def download_http_directory(
             elif any(item.get("status") == "connecting" for item in items):
                 stage = "Connecting to source"
             elif any(item.get("status") == "waiting_slot" for item in items):
-                stage = "Waiting for transfer slots"
+                stage = "Waiting for disk space"
             else:
                 stage = "Waiting for downloads"
             refresh_snapshot(stage)
             yield progress
             await sleep(0.25)
 
-        await gather(*workers)
+        await gather(*workers, return_exceptions=True)
         failures = sum(item.get("status") == "error" for item in items)
+        all_cancelled = all(item.get("status") in {"cancelled", "skipped"} for item in items)
         progress.download_active = False
         refresh_snapshot(
             f"Upload failed: {failures} of {len(items)} HTTP directory files failed"
-            if failures else "HTTP directory import complete"
+            if failures else "Upload cancelled" if all_cancelled else "HTTP directory import complete"
         )
         yield progress
         write_log(
@@ -1314,7 +1305,4 @@ async def download_http_directory(
             f"{len(items) - failures} succeeded, {failures} failed",
         )
     finally:
-        for worker in workers:
-            if not worker.done():
-                worker.cancel()
-        await gather(*workers, return_exceptions=True)
+        await drain_group_members(workers)

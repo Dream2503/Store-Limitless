@@ -13,23 +13,26 @@ from yt_dlp import YoutubeDL
 
 from core.config import IS_ANDROID
 from core.utils.env import GOOGLE_API_KEY
-from core.ingestion.youtube_auth import youtube_auth_options
+from core.ingestion.youtube_auth import youtube_auth_options, is_youtube_auth_challenge, YoutubeAuthenticationError
 from core.ingestion.sources import torrent_metadata_discovery, is_google_drive_folder_url, canonical_youtube_video
 from core.ingestion.http_directory import inspect_http_directory
 
 _HEADERS = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
 
 
-def _http_size(link: str) -> int | None:
+def _http_size(link: str, referer: str | None = None) -> int | None:
+    headers = dict(_HEADERS)
+    if referer:
+        headers["Referer"] = referer
     try:
-        with head(link, allow_redirects=True, headers=_HEADERS, timeout=(10, 20)) as response:
+        with head(link, allow_redirects=True, headers=headers, timeout=(10, 20)) as response:
             length = response.headers.get("Content-Length")
             if response.ok and length is not None and response.headers.get("Content-Encoding", "identity") == "identity":
                 return max(0, int(length))
     except Exception:
         pass
     try:
-        with get(link, headers={**_HEADERS, "Range": "bytes=0-0"}, stream=True,
+        with get(link, headers={**headers, "Range": "bytes=0-0"}, stream=True,
                  allow_redirects=True, timeout=(10, 20)) as response:
             import re
             match = re.fullmatch(r"bytes 0-0/(\d+)", response.headers.get("Content-Range", ""))
@@ -106,8 +109,8 @@ def _drive_folder_size(link: str) -> int | None:
 
 
 def _youtube_size(link: str, username: str, selected: dict[int, str] | None) -> int | None:
-    # Sequential playlist processing means only one video's inputs and muxed
-    # output coexist. Avoid long per-video metadata probes for large playlists.
+    # Each playlist worker calls this with its own video. The selected argument
+    # is retained for compatibility with single-source callers.
     if selected and len(selected) > 12:
         return None
     links = ["https://www.youtube.com/watch?" + urlencode({"v": vid}) for vid in selected.values()] if selected else [link]
@@ -115,7 +118,7 @@ def _youtube_size(link: str, username: str, selected: dict[int, str] | None) -> 
     for url in links:
         options = {"quiet": True, "no_warnings": True, "skip_download": True,
                    "noplaylist": True, "socket_timeout": 20,
-                   "format": ("best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/best[vcodec!=none][acodec!=none]"
+                   "format": ("best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/best[ext=mp4][vcodec!=none][acodec!=none]/best[vcodec!=none][acodec!=none]"
                               if IS_ANDROID else "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/best")}
         try:
             url = canonical_youtube_video(url)
@@ -129,7 +132,9 @@ def _youtube_size(link: str, username: str, selected: dict[int, str] | None) -> 
             # Separate streams and the final merged file can coexist. Allow
             # additional room for approximate sizes and container overhead.
             peak = max(peak, sum(int(size) for size in sizes) * 3)
-        except Exception:
+        except Exception as error:
+            if is_youtube_auth_challenge(error):
+                raise YoutubeAuthenticationError.for_challenge(username) from None
             return None
     return peak or None
 

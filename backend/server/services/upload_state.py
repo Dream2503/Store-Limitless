@@ -22,6 +22,7 @@ from core.utils import sanitize_sensitive_urls, write_log
 from core.transfer import file_upload
 from core.transfers.progress import Progress
 from core.ingestion.queue import queue_positions, is_active_ticket, INSTANCE_ID, drain_task
+from core.ingestion.groups import member_ticket_id
 
 BACKGROUND_UPLOAD_TASKS: set[Task[None]] = set()
 UPLOAD_JOB_TASKS: dict[str, Task[None]] = {}
@@ -1566,6 +1567,12 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
             current_upload_eta = None
 
         queue_position = positions.get(current_job_id)
+        if ingestion_type in {"http_directory", "google_drive_folder", "youtube_playlist"} and current_job_id:
+            items = [
+                dict(item, queue_position=positions.get(member_ticket_id(current_job_id, int(item["file_index"]))))
+                if item.get("file_index") is not None else item
+                for item in items
+            ]
         browser_ready = False
         if metadata.get("kind") == "file" and current_job_id:
             browser_ready = queue_position == 0 and bool(await Redis.redis.exists(upload_session_key(current_job_id)))

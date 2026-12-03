@@ -267,7 +267,11 @@ function ItemRow({
             && num(item.download_transfer ?? item.transfer) === 0
             && num(item.download_stage_transfer) === 0));
     const showPercent = Boolean(meta.transferring) && !preparingDownload;
-    const statusLabel = preparingDownload ? "Preparing to download" :
+    const rank = Number(item.queue_position);
+    const statusLabel = rank > 0 && ["queued", "waiting_slot", "connecting"].includes(status)
+        ? `Q${rank} · Waiting for disk space` :
+        status === "waiting_slot" ? "Waiting for disk space" :
+        preparingDownload ? "Preparing to download" :
         downloading && sourceStage.includes("merging") ? "Merging" :
         sourceStage === "downloading audio" ? "Downloading audio" :
         sourceStage === "downloading video" ? "Downloading video" :
@@ -1207,7 +1211,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                 </div>}
 
 
-                {!waitingPosition && (torrents.length > 0 || job.ingestionType === "google_drive_folder" || (job.ingestionType === "http_directory" || job.ingestionType === "youtube_playlist")) && itemCount > 1 && items.length > 0 && <div className="mt-2.5 space-y-0.5 rounded-lg border border-[#29362e] bg-black/10 p-1.5">
+                {!waitingPosition && (torrents.length > 0 || job.ingestionType === "google_drive_folder" || (job.ingestionType === "http_directory" || job.ingestionType === "youtube_playlist")) && (itemCount > 1 || ["http_directory", "google_drive_folder", "youtube_playlist"].includes(job.ingestionType)) && items.length > 0 && <div className="mt-2.5 space-y-0.5 rounded-lg border border-[#29362e] bg-black/10 p-1.5">
                     {items.map((item, i) => {
                         const itemStatus = String(item.status || "queued");
                         const terminal = ["completed", "error", "failed", "cancelled", "skipped"].includes(itemStatus);

@@ -26,7 +26,8 @@ from core.config import TRANSFER_PATH
 from core.storage import Database
 from core.transfer import file_upload, link_upload
 from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
-from core.ingestion.sources import preview_torrent_files
+from core.ingestion.sources import preview_torrent_files, is_google_drive_folder_url
+from core.ingestion.groups import request_group_cancel
 from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
@@ -907,6 +908,20 @@ async def _cancel_upload_batch_item_locked(batch_id: str, item_index: int, user:
     item = items[item_index]
     item_status = str(item.get("status") or "queued")
     current_index = int(metadata.get("current_index") or 0)
+
+    # Group members have separate backend tasks and leases. Never apply the
+    # old sequential-index cancellation rules to them.
+    group_kind = str(metadata.get("ingestion_type") or "")
+    group_job_id = str(metadata.get("current_job_id") or "")
+    if group_kind in {"http_directory", "google_drive_folder", "youtube_playlist"}:
+        if item_status in {"completed", "error", "failed", "cancelled", "skipped"}:
+            result = item_status
+        else:
+            result = request_group_cancel(group_job_id, int(item["file_index"]))
+            if result == "unavailable":
+                raise HTTPException(status_code=409, detail="File is finalizing or no longer active; refresh its status")
+        return JSONResponse({"batch_id": batch_id, "item_index": item_index,
+                             "item_status": result, "status": "uploading", "continued": True})
 
     # Future rows have no worker yet; cancelling one must not affect the active item.
     if item_index > current_index and item_status in {"queued", "available", "waiting_slot", "connecting"}:
@@ -1899,6 +1914,21 @@ async def upload_link(
     async def run_upload_job() -> None:
         ticket = None
         try:
+            if is_playlist or is_google_drive_folder_url(link):
+                await run_import()
+                return
+            # A trailing slash can be a directory index or a direct object.
+            # Discover once before reserving capacity, then pass the result down.
+            http_checked = not is_magnet and not is_youtube and parsed_link.path.endswith("/")
+            if http_checked:
+                listing, response = await inspect_http_directory(link)
+                if response is not None:
+                    response.close()
+                if listing is not None:
+                    await run_import(http_listing=listing, http_checked=True)
+                    return
+                if selected_http_files is not None:
+                    raise ValueError("The selected HTTP directory is no longer available")
             size = await estimate_link_space(link, user.username, selected_torrent_files,
                                              selected_http_files, selected_playlist_videos)
             latest = await get_upload_job_metadata(job_id)
@@ -1907,7 +1937,7 @@ async def upload_link(
             await Redis.set(job_id, Progress(file.name, "Waiting for disk space", size or 0))
             ticket = await enqueue_ingestion_upload(file.name, user.username, size=size, ticket_id=job_id)
             async with ingestion_upload_slot(ticket):
-                await run_import()
+                await run_import(http_checked=http_checked)
         except CancelledError:
             latest = await get_upload_job_metadata(job_id)
             if latest and not latest.get("cancelled") and not latest.get("failed"):
@@ -1921,7 +1951,7 @@ async def upload_link(
             if ticket is not None:
                 await cancel_ingestion_upload(ticket)
 
-    async def run_import() -> None:
+    async def run_import(http_listing=None, http_checked: bool = False) -> None:
         """Persist progress while the source URL is imported into storage."""
 
         progress: Progress
@@ -1946,7 +1976,8 @@ async def upload_link(
             # The task is cancelled while the async generator is paused at a
             # yielded progress update. Explicitly close the stream so the torrent
             # generator's finally block pauses/removes libtorrent and cancels uploads.
-            async with aclosing(link_upload(file, download_link, selected_torrent_files, selected_http_files, selected_playlist_videos)) as link_progress:
+            async with aclosing(link_upload(file, download_link, selected_torrent_files, selected_http_files, selected_playlist_videos,
+                                             group_id=job_id, http_listing=http_listing, http_checked=http_checked)) as link_progress:
                 async for progress in link_progress:
                     latest_metadata = await get_upload_job_metadata(job_id)
 

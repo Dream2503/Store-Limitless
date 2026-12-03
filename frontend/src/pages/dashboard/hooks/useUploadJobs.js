@@ -349,7 +349,6 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
 
     /** Remove one terminal task from the shared tray. */
     const dismissUploadJob = (jobId) => {
-        setUploadJobs((current) => current.filter((job) => job.jobId !== jobId));
         const token = getToken();
         if (!token) return;
         void fetch(`${API_URL}/auth/upload-batches/${encodeURIComponent(jobId)}`, {
@@ -359,6 +358,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 const data = await response.json().catch(() => ({}));
                 throw new Error(data.detail || `Could not remove task (${response.status})`);
             }
+            setUploadJobs((current) => current.filter((job) => job.jobId !== jobId));
         }).catch((error) => console.error("Could not remove upload task:", error));
     };
 

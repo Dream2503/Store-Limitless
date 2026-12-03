@@ -8,11 +8,12 @@ from asyncio import CancelledError, Task, gather, sleep
 from pathlib import Path
 from time import time
 from collections.abc import Iterable
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from typing import cast
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
+from redis.exceptions import LockError, LockNotOwnedError
 
 from backend.database.models import File
 from backend.database.redis_server import Redis
@@ -23,6 +24,47 @@ from core.transfers.progress import Progress
 
 BACKGROUND_UPLOAD_TASKS: set[Task[None]] = set()
 UPLOAD_JOB_TASKS: dict[str, Task[None]] = {}
+
+
+@asynccontextmanager
+async def upload_operation_lock(key: str):
+    """Bound lock contention for interactive upload operations on Redis or SQLite."""
+
+    # Retain the longer batch lease for the short metadata transaction, while
+    # bounding acquisition independently of lease duration.
+    lease = 300 if key.startswith("upload:batch-operation-lock:") else 60
+    lock = Redis.redis.lock(key, timeout=lease, blocking_timeout=3)
+    try:
+        acquired = await lock.acquire()
+    except (LockError, TimeoutError):
+        acquired = False
+    if not acquired:
+        raise HTTPException(status_code=503, detail="Upload state is busy; retry in a moment",
+                            headers={"Retry-After": "2"})
+    try:
+        yield
+    except (LockError, TimeoutError) as error:
+        # Nested metadata locks can also contend. Do not leak a Redis traceback
+        # into the HTTP response or report an unfinished operation as successful.
+        raise HTTPException(status_code=503, detail="Upload state is busy; retry in a moment",
+                            headers={"Retry-After": "2"}) from error
+    finally:
+        try:
+            await lock.release()
+        except LockNotOwnedError:
+            # Redis compares the ownership token atomically. Never delete a key
+            # that another request may now own. The operation has already ended.
+            write_log("WARNING", Database, "UPLOAD LOCK", "server",
+                      f"Upload operation lease expired before release: {key}")
+        except LockError:
+            write_log("WARNING", Database, "UPLOAD LOCK", "server",
+                      f"Could not release upload operation lock: {key}")
+
+
+def upload_worker_active(job_id: str) -> bool:
+    """A cancelled job can still own files until its worker finishes cleanup."""
+    task = UPLOAD_JOB_TASKS.get(job_id)
+    return task is not None and not task.done()
 
 
 def pending_upload_key(job_id: str) -> str:
@@ -249,7 +291,8 @@ def cancel_upload_task(job_id: str) -> bool:
     if task is None or task.done():
         return False
 
-    task.cancel()
+    if not task.cancelling():
+        task.cancel()
     return True
 
 
@@ -686,9 +729,7 @@ async def cleanup_upload_artifacts(job_id: str) -> None:
 async def cancel_upload_job_state(job_id: str, username: str) -> str:
     """Atomically cancel an owned job unless its database commit has already begun."""
 
-    lock = Redis.redis.lock(f"upload:finalize-lock:{job_id}", timeout=60, blocking_timeout=60)
-
-    async with lock:
+    async with upload_operation_lock(f"upload:finalize-lock:{job_id}"):
         metadata = await get_upload_job_metadata(job_id)
 
         if metadata is None or metadata.get("username") != username:
@@ -698,28 +739,33 @@ async def cancel_upload_job_state(job_id: str, username: str) -> str:
             current: Progress = cast("Progress", await Redis.get(job_id, "Progress"))
 
         except KeyError:
-            raise HTTPException(status_code=404, detail="Upload job not found")
+            current = Progress(str(metadata.get("name") or "Upload"), "Waiting for upload", 0)
 
         current_message = str(current.message or "")
-
-        if metadata.get("finalizing") or "complete" in current_message.lower() or current_message.lower().startswith("upload failed"):
-            raise HTTPException(status_code=409, detail="Upload is already finishing or has finished")
-
-        if metadata.get("cancelled"):
+        status = resolve_upload_job_status(current_message, metadata)
+        if status == "cancelled":
+            # Recover if an earlier request was interrupted after persisting
+            # cancellation but before signalling its local worker.
+            cancel_upload_task(job_id)
             return "cancelled"
+        if metadata.get("finalizing") or status in {"completed", "error"}:
+            raise HTTPException(status_code=409, detail="Upload is already finishing or has finished")
 
         metadata["cancelled"] = True
         metadata["cancelled_at"] = time()
         await Redis.set_json(upload_job_key(job_id), metadata)
-        await Redis.set(job_id, Progress(str(metadata.get("name") or current.name), "Upload cancelled", 0))
+        current.message = "Upload cancelled"
+        current.download_active = False
+        current.download_speed = 0.0
+        current.upload_speed = 0.0
+        current.download_eta = None
+        current.upload_eta = None
+        await Redis.set(job_id, current)
+        # Signal cancellation before releasing the finalize lock, but do not
+        # await worker shutdown under the enclosing batch-operation lock.
+        task_was_running = cancel_upload_task(job_id)
 
-    tracked_task = UPLOAD_JOB_TASKS.get(job_id)
-    task_was_running = cancel_upload_task(job_id)
-
-    if task_was_running and tracked_task is not None:
-        await gather(tracked_task, return_exceptions=True)
-
-    elif metadata.get("kind") == "file":
+    if not task_was_running and metadata.get("kind") == "file":
         await cleanup_upload_artifacts(job_id)
 
     return "cancelled"

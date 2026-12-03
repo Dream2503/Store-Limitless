@@ -34,6 +34,8 @@ from core.ingestion.queue import cancel_ingestion_upload, enqueue_ingestion_uplo
 from backend.server.services.upload_state import (
     cancel_upload_task,
     cancel_upload_job_state,
+    upload_operation_lock,
+    upload_worker_active,
     cleanup_upload_artifacts,
     get_upload_batch_metadata,
     get_upload_job_metadata,
@@ -692,12 +694,7 @@ async def pause_upload_batch(
 async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_user)) -> JSONResponse:
     """Cancel the active item and prevent remaining queued items from starting."""
 
-    operation_lock = Redis.redis.lock(
-        f"upload:batch-operation-lock:{batch_id}",
-        timeout=300,
-        blocking_timeout=60,
-    )
-    async with operation_lock:
+    async with upload_operation_lock(f"upload:batch-operation-lock:{batch_id}"):
         metadata = await get_upload_batch_metadata(batch_id)
 
         # Clear Uploads may have completed first. Cancellation is idempotent once
@@ -707,7 +704,7 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
         if metadata.get("username") != user.username:
             raise HTTPException(status_code=404, detail="Upload task not found")
 
-        if metadata.get("status") in {"completed", "error", "cancelled"}:
+        if metadata.get("status") in {"completed", "error"}:
             return JSONResponse({"batch_id": batch_id, "status": str(metadata.get("status"))})
 
         try:
@@ -744,7 +741,7 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
                 child_status = resolve_upload_job_status(str(child_progress.message or ""), child_meta)
 
             except KeyError:
-                continue
+                child_status = resolve_upload_job_status("Waiting for upload", child_meta)
 
             if child_status == "completed" and child_id == current_child:
                 # The browser queue can be between a completed child and the combined
@@ -752,6 +749,9 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
                 completed_during_cancel = True
                 break
 
+            if child_status == "cancelled":
+                cancel_upload_task(child_id)
+                continue
             if child_status != "uploading":
                 continue
 
@@ -832,12 +832,7 @@ async def cancel_upload_batch_item(
 ) -> JSONResponse:
     """Cancel a queued or active item without cancelling the remaining queue."""
 
-    operation_lock = Redis.redis.lock(
-        f"upload:batch-operation-lock:{batch_id}",
-        timeout=300,
-        blocking_timeout=60,
-    )
-    async with operation_lock:
+    async with upload_operation_lock(f"upload:batch-operation-lock:{batch_id}"):
         return await _cancel_upload_batch_item_locked(batch_id, item_index, user)
 
 
@@ -1053,12 +1048,7 @@ async def _cancel_upload_batch_item_locked(batch_id: str, item_index: int, user:
 async def _delete_upload_batch(batch_id: str, username: str, *, cancel_active: bool = False) -> None:
     """Serialize whole-batch deletion with any in-flight cancellation workflow."""
 
-    operation_lock = Redis.redis.lock(
-        f"upload:batch-operation-lock:{batch_id}",
-        timeout=300,
-        blocking_timeout=60,
-    )
-    async with operation_lock:
+    async with upload_operation_lock(f"upload:batch-operation-lock:{batch_id}"):
         await _delete_upload_batch_locked(batch_id, username, cancel_active=cancel_active)
 
 
@@ -1137,8 +1127,31 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
             message="Upload task cancelled and removed",
         )
 
+    # Do not remove staging data or job metadata while a cancelled worker is
+    # still unwinding. Clear Uploads can skip this batch and retry after cleanup.
+    current_child = str(metadata.get("current_job_id") or "")
+    if current_child and current_child not in child_ids:
+        child_ids.append(current_child)
     for child_id in child_ids:
+        child_meta = await get_upload_job_metadata(child_id)
+        if not child_meta or child_meta.get("username") != username:
+            continue
+        try:
+            child_progress = await Redis.get(child_id, "Progress")
+            child_status = resolve_upload_job_status(str(child_progress.message or ""), child_meta)
+        except KeyError:
+            child_status = resolve_upload_job_status("Waiting for upload", child_meta)
+        if child_status == "uploading":
+            # A failed cancellation request may have marked only the parent.
+            # Never delete a child that has not reached its own terminal state.
+            if metadata.get("cancelled") or metadata.get("status") == "cancelled":
+                await cancel_upload_job_state(child_id, username)
+            else:
+                raise HTTPException(status_code=409, detail="Upload is still active; cancel it before removing")
+        if upload_worker_active(child_id):
+            raise HTTPException(status_code=409, detail="Upload cleanup is still running; try removing it again shortly")
 
+    for child_id in child_ids:
         child_meta = await get_upload_job_metadata(child_id)
         if child_meta and child_meta.get("username") == username:
             await cleanup_upload_artifacts(child_id)
@@ -1176,6 +1189,17 @@ async def clear_upload_batches(user: User = Depends(get_current_user)) -> JSONRe
     batch_ids = await Redis.redis.smembers(user_upload_batches_key(user.username))
     removed_batch_ids: list[str] = []
     dismissed_items: dict[str, list[int]] = {}
+    deferred_batch_ids: list[str] = []
+
+    async def remove_terminal_batch(batch_id: str) -> None:
+        try:
+            await _delete_upload_batch(batch_id, user.username)
+        except HTTPException as error:
+            if error.status_code not in {409, 503}:
+                raise
+            deferred_batch_ids.append(batch_id)
+        else:
+            removed_batch_ids.append(batch_id)
 
     # Reconcile child-job results before deciding what is terminal. In particular,
     # a browser-file batch may still be uploading while earlier file rows completed
@@ -1188,8 +1212,7 @@ async def clear_upload_batches(user: User = Depends(get_current_user)) -> JSONRe
 
         # Clean stale account-index entries, but never touch a batch owned by another user.
         if metadata is None:
-            await _delete_upload_batch(batch_id, user.username)
-            removed_batch_ids.append(batch_id)
+            await remove_terminal_batch(batch_id)
             continue
 
         if metadata.get("username") != user.username:
@@ -1197,8 +1220,7 @@ async def clear_upload_batches(user: User = Depends(get_current_user)) -> JSONRe
 
         batch_status = str(metadata.get("status") or "queued").lower()
         if batch_status in terminal_statuses:
-            await _delete_upload_batch(batch_id, user.username)
-            removed_batch_ids.append(batch_id)
+            await remove_terminal_batch(batch_id)
             continue
 
         raw_items = metadata.get("items")
@@ -1232,6 +1254,7 @@ async def clear_upload_batches(user: User = Depends(get_current_user)) -> JSONRe
         "message": "Terminal upload history cleared",
         "removed_batch_ids": removed_batch_ids,
         "dismissed_items": dismissed_items,
+        "deferred_batch_ids": deferred_batch_ids,
     })
 
 
@@ -1315,6 +1338,8 @@ async def dismiss_upload_job(job_id: str, user: User = Depends(get_current_user)
 
     if terminal_status == "uploading":
         raise HTTPException(status_code=409, detail="Cancel the upload before dismissing it")
+    if upload_worker_active(job_id):
+        raise HTTPException(status_code=409, detail="Upload cleanup is still running; try removing it again shortly")
 
     await Redis.set_json(
         terminal_upload_job_key(job_id),

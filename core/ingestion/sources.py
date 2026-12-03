@@ -39,7 +39,7 @@ from core.config import TRANSFER_PATH
 from core.ingestion.youtube_auth import youtube_auth_options, YoutubeAuthenticationError, is_youtube_auth_challenge
 from core.discord_storage import Discord
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
-from core.transfers.progress import Progress, TransferRateTracker
+from core.transfers.progress import Progress, TransferRateTracker, chunk_payload_slot
 from core.torrent.performance import create_torrent_session
 from core.torrent.metadata import MetadataDiscovery
 from core.ingestion.queue import (
@@ -48,6 +48,8 @@ from core.ingestion.queue import (
     cancel_ingestion_upload,
     enqueue_ingestion_upload,
     ingestion_upload_slot,
+    staging_root, guarded_write, GuardedWriter, guard_media_progress, guard_disk_space, guard_reserved_space,
+    run_staging_thread,
 )
 
 
@@ -84,7 +86,7 @@ def download_google_drive_file(link: str, output: Path) -> None:
         with output.open("wb", buffering=0) as destination:
             downloaded = gdown.download(
                 url=link,
-                output=destination,
+                output=GuardedWriter(destination),
                 quiet=True,
                 use_cookies=False,
             )
@@ -312,7 +314,7 @@ def stream_response(
                 with output.open(write_mode, buffering=0) as destination:
                     for chunk in current_response.iter_content(chunk_size=1024 * 1024):
                         if chunk:
-                            destination.write(chunk)
+                            guarded_write(destination, chunk)
                             bytes_received += len(chunk)
 
                 current_response.close()
@@ -423,6 +425,7 @@ def get_download_name(data: Mapping[str, object]) -> str | None:
 def youtube_progress_hook(data: Mapping[str, object], *, file: File, progress_state: ProcessedDownloadProgress) -> None:
     """Update video/audio progress from yt-dlp's download hook."""
 
+    guard_media_progress()
     info: JsonObject = data.get("info_dict") or {}
     resolved_name: str | None = get_download_name(data)
 
@@ -508,6 +511,7 @@ def youtube_postprocessor_hook(data: Mapping[str, object], *, progress_state: Pr
     """Update progress while yt-dlp merges audio and video streams."""
 
     if data.get("status") == "started":
+        guard_media_progress(merging=True)
         progress_state.current = progress_state.merge
         progress_state.merge.message = "Merging Audio and Video"
 
@@ -570,6 +574,7 @@ def _download_and_mux_android_youtube_streams(
     output_name: str = safe_filename(Path(file.name).stem or "youtube-video")
     output_path: Path = temp_dir / f"{output_name}.mp4"
     merge_size: int = video_path.stat().st_size + audio_path.stat().st_size
+    guard_media_progress(merging=True)
 
     progress_state.current = progress_state.merge
     progress_state.merge.message = "Merging Audio and Video"
@@ -1124,7 +1129,11 @@ def _download_google_drive_entry(
 
         kwargs["progress"] = report_download
 
-    result = gdown.download(**kwargs)
+    # The listing already provides the destination name. A file-like writer
+    # allows a hard byte check even on gdown versions without progress hooks.
+    with output_path.open("wb", buffering=0) as destination:
+        kwargs["output"] = GuardedWriter(destination)
+        result = gdown.download(**kwargs)
     if not result:
         raise OSError("Google Drive did not produce a downloadable file")
 
@@ -1158,7 +1167,7 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
     if base_directory is None or base_directory.id is None:
         raise ValueError("The destination directory no longer exists")
 
-    temp_dir: Path = (TRANSFER_PATH / file.username / "google-drive-folder" / uuid4().hex).resolve()
+    temp_dir: Path = (staging_root(TRANSFER_PATH / file.username / "google-drive-folder") / uuid4().hex).resolve()
     temp_dir.mkdir(parents=True, exist_ok=True)
     progress = Progress(file.name or "Google Drive folder", "Discovering folder contents", 0)
     progress.ingestion_type = "google_drive_folder"
@@ -1348,7 +1357,7 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
                     item["status"] = "downloading"
                     item["message"] = "Downloading file"
 
-                    actual_path = await to_thread(
+                    actual_path = await run_staging_thread(
                         _download_google_drive_entry,
                         file_id,
                         proposed_path,
@@ -1626,7 +1635,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
         # Hold the single Redis FIFO slot through metadata, all payload
         # downloads, every child upload, database saves and native cleanup.
         async with ingestion_upload_slot(ticket):
-            temp_dir = (TRANSFER_PATH / "torrent-download" / uuid4().hex).resolve()
+            temp_dir = (staging_root(TRANSFER_PATH / "torrent-download") / uuid4().hex).resolve()
             session = None
             handle = None
             active: dict[Task, Part] = {}
@@ -1673,10 +1682,11 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 # checks every intersecting piece and flushes native disk IO.
                 if not path.resolve().is_relative_to(temp_dir) or path.is_symlink():
                     raise ValueError("Unsafe torrent source path")
-                payload = await to_thread(read_chunk, path, part.offset, part.size)
-                if len(payload) != part.size:
-                    raise OSError("Short read from verified torrent part")
-                reference, url = await storage.upload(payload, f"{model.name}.part{part.number:03d}", progress)
+                async with chunk_payload_slot(storage):
+                    payload = await to_thread(read_chunk, path, part.offset, part.size)
+                    if len(payload) != part.size:
+                        raise OSError("Short read from verified torrent part")
+                    reference, url = await storage.upload(payload, f"{model.name}.part{part.number:03d}", progress)
                 if not reference or not url:
                     raise RuntimeError("Incomplete storage acknowledgement")
                 return str(reference), str(url)
@@ -1724,9 +1734,9 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 progress.total = sum(int(item["size"]) for item in items)
                 progress.download_total = progress.total
                 refresh()
-                # No application disk quota or upfront free-space admission
-                # check. Libtorrent writes sparse files as data arrives; actual
-                # filesystem errors still terminate through normal cleanup.
+                # The parent reservation includes selected torrent pieces and
+                # boundary/padding overhead before the native handle starts.
+                guard_disk_space()
 
                 session = create_torrent_session(libtorrent)
                 categories = libtorrent.alert.category_t
@@ -1775,9 +1785,14 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 next_log = monotonic() + 15
                 progress.message = "Downloading + uploading torrent"
                 write_log("INFO", storage, "TORRENT", file.username,
-                          f"Torrent owns one FIFO slot; files={len(selected)}, shared chunk workers={capacity}")
+                          f"Torrent owns one disk reservation; files={len(selected)}, shared chunk workers={capacity}")
 
+                next_space_check = monotonic()
                 while True:
+                    guard_disk_space()
+                    if monotonic() >= next_space_check:
+                        guard_reserved_space()
+                        next_space_check = monotonic() + 1.0
                     status = handle.status()
                     raise_torrent_error(status)
                     # Use one native piece bitfield snapshot for scheduling

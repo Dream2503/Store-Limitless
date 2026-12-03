@@ -351,6 +351,11 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
         if (uploadMode === "link" && links.length === 0) return;
 
         if (uploadMode === "link") {
+            if (links.length !== 1) {
+                setMessage("Enter one link per upload task.");
+                setStatus("error");
+                return;
+            }
             for (const [index, value] of links.entries()) {
                 try {
                     const parsed = new URL(value);
@@ -507,37 +512,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                 }
             };
 
-            // Append newly selected files to the current queue instead of creating
-            // independent tasks. The existing worker will pick them up in order.
-            if (uploadMode === "file") {
-                const activeQueue = window.__storeLimitlessFileUploadQueue;
-                if (activeQueue?.accepting && activeQueue.token === token && activeQueue.items && activeQueue.transfer) {
-                    activeQueue.pendingAppends = Math.max(0, Number(activeQueue.pendingAppends) || 0) + 1;
-                    try {
-                        await ensureFoldersForQueueItems(queueItems);
-                        const appendResponse = await fetch(
-                            `${API_URL}/auth/upload-batches/${encodeURIComponent(activeQueue.batchId)}/append`,
-                            {
-                                method: "POST",
-                                headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
-                                body: JSON.stringify({items: queueItems.map(batchItemPayload)}),
-                            },
-                        );
-                        const appendPayload = await appendResponse.json().catch(() => ({}));
-                        if (!appendResponse.ok) {
-                            throw new Error(appendPayload.detail || `Could not append files to the upload queue (${appendResponse.status})`);
-                        }
-                        activeQueue.items.push(...queueItems);
-                        setQueueProgress({current: 0, total: activeQueue.items.length});
-                        if (modal) onClose?.(); else navigate(directoryToRoute(directory));
-                        return;
-                    } finally {
-                        activeQueue.pendingAppends = Math.max(0, Number(activeQueue.pendingAppends) - 1);
-                    }
-                }
-
-                await ensureFoldersForQueueItems(queueItems);
-            }
+            if (uploadMode === "file") await ensureFoldersForQueueItems(queueItems);
 
             const batchName = uploadMode === "link" ? "Link import" : "Upload queue";
             // File selections share one batch with every selected item. Link imports keep
@@ -591,10 +566,97 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                 }));
             };
 
+            if (uploadMode === "file") {
+                // One batch per file permits independent admission and cancellation.
+                // Register in selection order, then run each admitted transfer without
+                // waiting for a larger file ahead of it to finish.
+                if (!window.__storeLimitlessUploadTransfers) window.__storeLimitlessUploadTransfers = new Map();
+                const transfers = window.__storeLimitlessUploadTransfers;
+                const workers = [];
+                const directUploadApiUrl = await getDirectUploadApiUrl();
+                if (modal) onClose?.(); else navigate(directoryToRoute(directory));
+                for (const item of queueItems) {
+                    const payload = batchItemPayload(item);
+                    try {
+                        await createBatch(item.name, [payload]);
+                    } catch (error) {
+                        console.error("Could not register file task:", item.name, error);
+                        continue;
+                    }
+                    const task = createdTasks.at(-1);
+                    const id = task.batchId;
+                    const control = task.transfer.cancelToken;
+                    transfers.set(id, task.transfer);
+                    batchIds.push(id);
+                    let childId = "";
+                    const patchTask = async (body) => {
+                        const response = await fetch(`${API_URL}/auth/upload-batches/${encodeURIComponent(id)}`, {
+                            method: "PATCH",
+                            headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
+                            body: JSON.stringify(body),
+                        });
+                        if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || "Could not update upload task");
+                    };
+                    const cancelled = () => control.cancelled || task.transfer.cancelledItemIndexes.has(0);
+                    try {
+                        if (cancelled()) throw new Error("Upload cancelled");
+                        const response = await fetch(`${API_URL}/auth/upload`, {
+                            method: "POST", headers: {
+                                Authorization: `Bearer ${token}`, "X-File-Name": item.file.name,
+                                "X-File-Size": String(item.file.size), "X-Upload-Batch-Id": id,
+                                "X-Directory": payload.directory,
+                            },
+                        });
+                        const result = await response.json().catch(() => ({}));
+                        if (!response.ok || !result.job_id) throw new Error(result.detail || "Could not register upload");
+                        childId = String(result.job_id);
+                        task.transfer.activeJobId = childId;
+                    } catch (error) {
+                        await patchTask({status: cancelled() ? "cancelled" : "error",
+                            message: String(error.message || error), items: [{...payload, status: cancelled() ? "cancelled" : "error"}]}).catch(() => {});
+                        transfers.delete(id);
+                        continue;
+                    }
+                    workers.push((async () => {
+                        try {
+                            while (true) {
+                                if (cancelled()) throw new Error("Upload cancelled");
+                                await waitWhilePaused(control);
+                                const snapshot = window.__storeLimitlessUploadBatchesSnapshot || [];
+                                const batch = snapshot.find((entry) => String(entry.batch_id) === id);
+                                const state = batch?.items?.[0]?.status;
+                                if (["error", "cancelled", "failed"].includes(state) || ["error", "cancelled"].includes(batch?.status)) {
+                                    throw new Error(batch?.items?.[0]?.message || batch?.message || "Upload failed");
+                                }
+                                if (batch?.browser_ready) break;
+                                await sleep(250);
+                            }
+                            await uploadFileInChunks(childId, item.file, directUploadApiUrl, control, task.transfer.xhrs, cancelled);
+                            await waitForBatchItemCompletion({batchId: id, itemIndex: 0}, control);
+                        } catch (error) {
+                            const isCancelled = cancelled() || /cancelled/i.test(String(error.message || error));
+                            if (!isCancelled) {
+                                await fetch(`${API_URL}/auth/upload-jobs/${encodeURIComponent(childId)}/fail`, {
+                                    method: "POST", headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
+                                    body: JSON.stringify({message: String(error.message || error).slice(0, 900)}),
+                                }).catch(() => {});
+                            } else {
+                                await fetch(`${API_URL}/auth/upload-jobs/${encodeURIComponent(childId)}/cancel`, {
+                                    method: "POST", headers: {Authorization: `Bearer ${token}`},
+                                }).catch(() => {});
+                            }
+                            for (const xhr of task.transfer.xhrs) xhr.abort();
+                        } finally {
+                            transfers.delete(id);
+                        }
+                    })());
+                }
+                await Promise.allSettled(workers);
+                return;
+            }
+
             try {
-                if (uploadMode === "file") {
-                    await createBatch(batchName, queueItems.map(batchItemPayload));
-                } else {
+                {
                     for (const item of queueItems) {
                         const taskName = queueItems.length === 1 ? batchName : item.name;
                         await createBatch(taskName, [item]);
@@ -1388,7 +1450,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
     // ==========================================
     // CHECK IF UPLOAD BUTTON SHOULD BE DISABLED
     // ==========================================
-    const isUploadDisabled = (status === "uploading" || (uploadMode === "file" && files.length === 0) || (uploadMode === "link" && links.length === 0));
+    const isUploadDisabled = (status === "uploading" || (uploadMode === "file" && files.length === 0) || (uploadMode === "link" && links.length !== 1));
 
     // Keep the latest state available to the one-time global keyboard listener.
     keyboardActionsRef.current = {isUploadDisabled, directory, navigate, modal, onClose};
@@ -1649,7 +1711,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                         Import from Link
                                     </p>
                                     <p className="text-xs text-[#898989]">
-                                        Paste multiple URLs or torrent magnets, one per line. StoreLimitless shares can be copied without transferring the file again.
+                                        Paste one URL or torrent magnet. Submit additional links separately.
                                     </p>
                                 </div>
                             </div>
@@ -1660,7 +1722,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                 link
                             </span>
                                 <textarea
-                                    rows={Math.min(6, Math.max(3, links.length))}
+                                    rows={3}
                                     autoComplete="off"
                                     spellCheck={false}
                                     value={link}
@@ -1675,8 +1737,8 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                         setTorrentSelectionReady(false);
                                         setTorrentSelectionModal(false);
                                     }}
-                                    placeholder={"Paste one link per line\nhttps://example.com/file.zip\nhttps://example.com/download/\nmagnet:?xt=urn:btih:..."}
-                                    aria-label="Links to import, one per line"
+                                    placeholder="Paste one HTTP(S) URL or torrent magnet"
+                                    aria-label="Link to import"
                                     className={["w-full min-h-[88px] resize-y rounded-md border border-[#363636]", "bg-white/[0.026] pl-10 pr-3 py-2 text-sm text-[#fafafa]", "placeholder:text-[#707070] outline-none transition-colors", "focus:border-[#707070] focus:ring-2 focus:ring-[#4d4d4d]/50", "disabled:opacity-60",].join(" ")}
                                 />
                             </div>
@@ -1684,10 +1746,10 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                             {/* LINK DETECTED */}
                             {links.length > 0 && (<div className="mt-3 flex items-center gap-1.5 text-[#3ecf8e]">
                                 <span className="material-symbols-outlined text-[16px]" aria-hidden="true">check_circle</span>
-                                <p className="text-xs">{links.length} link{links.length === 1 ? "" : "s"} ready to import sequentially</p>
+                                <p className="text-xs">{links.length === 1 ? "Link ready to import" : "Only one link per submission"}</p>
                             </div>)}
                             <p className="mt-3 text-xs leading-relaxed text-[#707070]">
-                                Each non-empty line is added to the queue and imported one at a time, in order. HTTP(S) URLs must be publicly reachable by the server. Torrent magnets can be queued together with other links; choose torrent files when prompted. StoreLimitless share links from this same database create a separate file entry that reuses the original storage parts; links from another StoreLimitless database cannot use this direct-copy path.
+                                Each confirmed link uses one disk-space reservation. Select the files when prompted for a torrent, HTTP directory or YouTube playlist. Smaller jobs may start while larger ones wait for server space. StoreLimitless shares from this database reuse existing storage parts.
                             </p>
                         </div>
                     </div>)}

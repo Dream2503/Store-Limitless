@@ -30,7 +30,9 @@ from core.ingestion.sources import preview_torrent_files
 from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
-from core.ingestion.queue import cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot
+from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot,
+                                  queue_positions, is_active_ticket, guard_disk_space)
+from core.ingestion.space_estimate import estimate_link_space
 from backend.server.services.upload_state import (
     cancel_upload_task,
     cancel_upload_job_state,
@@ -170,7 +172,7 @@ async def upload_file(
         {"file": file.model_dump(mode="json"), "file_path": str(file_path), "username": user.username},
         ex=60 * 60,
     )
-    await Redis.set(job_id, Progress(file_name, "Waiting for upload", 0))
+    await Redis.set(job_id, Progress(file_name, "Waiting for disk space", 0))
     await register_upload_job(
         job_id,
         username=user.username,
@@ -215,6 +217,59 @@ async def upload_file(
             await Redis.delete(job_id, "Progress")
             raise HTTPException(status_code=409, detail="Upload task was cancelled or removed")
 
+    try:
+        ticket = await enqueue_ingestion_upload(file_name, user.username, size=file_size,
+                                                ticket_id=job_id, root=file_path.parent)
+    except OSError as error:
+        await Redis.set(job_id, Progress(file_name, f"Upload failed: {error}", 0))
+        await cleanup_upload_artifacts(job_id)
+        return JSONResponse({"job_id": job_id})
+
+    async def run_browser_job():
+        producer = None
+        try:
+            async with ingestion_upload_slot(ticket):
+                latest = await get_upload_job_metadata(job_id)
+                if not latest or latest.get("cancelled") or latest.get("failed"):
+                    return
+                try:
+                    file_path.parent.mkdir(parents=True, exist_ok=True)
+                    file_path.touch(exist_ok=True)
+                    new_state = {
+                        "file": file.model_dump(mode="json"), "file_path": str(file_path),
+                        "username": user.username, "total": file_size, "ranges": [],
+                        "contiguous": 0, "received_chunk": False, "last_activity": time(),
+                    }
+                    await Redis.set_json(upload_session_key(job_id), new_state, ex=60 * 60)
+                    await Redis.delete_key(pending_upload_key(job_id))
+                    initial = Progress(file_name, "Receiving and uploading", file_size)
+                    initial.download_active = True
+                    initial.download_total = file_size
+                    await Redis.set(job_id, initial)
+                    producer = create_task(wait_for_all_chunks(job_id, file))
+                    await run_chunk_upload_job(job_id, file, file_path, producer)
+                finally:
+                    if producer is not None and not producer.done():
+                        producer.cancel()
+                        from asyncio import gather
+                        await gather(producer, return_exceptions=True)
+                    await cleanup_upload_artifacts(job_id)
+        except CancelledError:
+            latest = await get_upload_job_metadata(job_id)
+            if latest and not latest.get("cancelled") and not latest.get("failed"):
+                await Redis.set(job_id, Progress(file_name, "Upload failed: disk reservation interrupted", 0))
+            raise
+        except Exception as error:
+            latest = await get_upload_job_metadata(job_id)
+            if latest and not latest.get("cancelled"):
+                await Redis.set(job_id, Progress(file_name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
+        finally:
+            await cancel_ingestion_upload(ticket)
+            await cleanup_upload_artifacts(job_id)
+
+    worker = create_task(run_browser_job())
+    track_upload_task(worker, job_id)
+    worker.add_done_callback(lambda _: create_task(cancel_ingestion_upload(ticket)))
     return JSONResponse({"job_id": job_id})
 
 
@@ -1286,6 +1341,8 @@ async def get_upload_job_status(job_id: str, user: User = Depends(get_current_us
             "job_id": job_id,
             "name": str(metadata.get("name") or progress.name or "Upload"),
             "status": resolve_upload_job_status(message, metadata),
+            "queue_position": (await queue_positions()).get(job_id),
+            "browser_ready": bool(await Redis.redis.exists(upload_session_key(job_id))),
             "message": message,
             "transfer": max(0, int(progress.transfer or 0)),
             "total": max(0, int(progress.total or metadata.get("total") or 0)),
@@ -1428,63 +1485,16 @@ async def upload_chunk(
     if metadata.get("paused"):
         raise HTTPException(status_code=409, detail="Upload is paused")
 
+    # The worker reserves capacity before creating a session. Never accept
+    # staging bytes for queued jobs or trust a client-supplied larger total.
+    if int(metadata.get("total") or 0) != total:
+        raise HTTPException(status_code=409, detail="File size changed during upload")
     session_key: str = upload_session_key(job_id)
     state: object = await Redis.get_json(session_key)
-
     if not isinstance(state, dict):
-        pending: object = await Redis.get_json(pending_upload_key(job_id))
-
-        if not isinstance(pending, dict):
-            raise HTTPException(status_code=404, detail="Upload job not found")
-
-        pending_file_data: object = pending.get("file")
-
-        if not isinstance(pending_file_data, dict):
-            raise HTTPException(status_code=404, detail="Upload job metadata is invalid")
-
-        pending_file: File = File.model_validate(pending_file_data)
-
-        if pending_file.username != user.username:
-            raise HTTPException(status_code=403, detail="Access denied")
-
-        raw_file_path: object = pending.get("file_path")
-
-        if not isinstance(raw_file_path, str) or not raw_file_path:
-            raise HTTPException(status_code=404, detail="Upload file path is missing")
-
-        file_path: Path = Path(raw_file_path)
-        file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.touch(exist_ok=True)
-        metadata["total"] = total
-        await Redis.set_json(upload_job_key(job_id), metadata)
-        new_state: dict[str, object] = {
-            "file": pending_file.model_dump(mode="json"),
-            "file_path": str(file_path),
-            "username": user.username,
-            "total": total,
-            "ranges": [],
-            "contiguous": 0,
-            "received_chunk": False,
-            "last_activity": time(),
-        }
-        created: bool = await Redis.set_json(session_key, new_state, ex=60 * 60, nx=True)
-
-        if created:
-            state = new_state
-            await Redis.delete_key(pending_upload_key(job_id))
-            initial_progress = Progress(pending_file.name, "Receiving and uploading", total)
-            initial_progress.download_active = True
-            initial_progress.download_total = total
-            await Redis.set(job_id, initial_progress)
-            producer_task: Task[None] = create_task(wait_for_all_chunks(job_id, pending_file))
-            upload_task: Task[None] = create_task(run_chunk_upload_job(job_id, pending_file, file_path, producer_task))
-            track_upload_task(upload_task, job_id)
-
-        else:
-            state = await Redis.get_json(session_key)
-
-        if not isinstance(state, dict):
-            raise HTTPException(status_code=404, detail="Upload session could not be created")
+        raise HTTPException(status_code=409, detail="Waiting for available server disk space")
+    if not await is_active_ticket(job_id):
+        raise HTTPException(status_code=409, detail="Upload has no active disk reservation")
 
     if str(state.get("username", "")) != user.username:
         raise HTTPException(status_code=403, detail="Access denied")
@@ -1525,6 +1535,13 @@ async def upload_chunk(
                 if position + len(chunk) > total:
                     raise HTTPException(status_code=413, detail="Chunk exceeds declared file size")
 
+                guard_disk_space(len(chunk))
+                # Cancellation must stop in-flight ingress, not just its Discord worker.
+                latest = await get_upload_job_metadata(job_id)
+                if latest and latest.get("paused"):
+                    raise HTTPException(status_code=409, detail="Upload is paused")
+                if not latest or latest.get("cancelled") or latest.get("failed"):
+                    raise HTTPException(status_code=409, detail="Upload is no longer accepting bytes")
                 await buffer.write(chunk)
                 position += len(chunk)
 
@@ -1552,6 +1569,9 @@ async def upload_chunk(
         latest_metadata = await get_upload_job_metadata(job_id)
         detail = "Upload is paused." if latest_metadata and latest_metadata.get("paused") else "Chunk transfer was interrupted."
         return JSONResponse({"job_id": job_id, "detail": detail, "interrupted": True}, status_code=409)
+    except OSError as error:
+        await Redis.redis.hdel(progress_key, str(offset))
+        raise HTTPException(status_code=507, detail="Server disk safety limit reached") from error
     except Exception:
         await Redis.redis.hdel(progress_key, str(offset))
         raise
@@ -1656,6 +1676,8 @@ async def upload_link(
     """Start a background job that imports an HTTP(S), YouTube, or torrent magnet link."""
 
     raw_link: str = link.strip()
+    if not raw_link or any(char.isspace() for char in raw_link):
+        raise HTTPException(status_code=422, detail="Enter exactly one URL or magnet per upload")
     storelimitless_token = _storelimitless_share_token(raw_link)
     initial_hostname: str = (urlsplit(raw_link).hostname or "").lower()
     parsed_link: SplitResult = urlsplit(raw_link)
@@ -1814,7 +1836,7 @@ async def upload_link(
         username=user.username
     )
     job_id: str = str(uuid4())
-    await Redis.set(job_id, Progress(file.name, "Starting", 0))
+    await Redis.set(job_id, Progress(file.name, "Checking required disk space", 0))
     await register_upload_job(
         job_id,
         username=user.username,
@@ -1848,6 +1870,31 @@ async def upload_link(
             raise HTTPException(status_code=409, detail="Upload task was cancelled or removed")
 
     async def run_upload_job() -> None:
+        ticket = None
+        try:
+            size = await estimate_link_space(link, user.username, selected_torrent_files,
+                                             selected_http_files, selected_playlist_videos)
+            latest = await get_upload_job_metadata(job_id)
+            if not latest or latest.get("cancelled") or latest.get("failed"):
+                return
+            await Redis.set(job_id, Progress(file.name, "Waiting for disk space", size or 0))
+            ticket = await enqueue_ingestion_upload(file.name, user.username, size=size, ticket_id=job_id)
+            async with ingestion_upload_slot(ticket):
+                await run_import()
+        except CancelledError:
+            latest = await get_upload_job_metadata(job_id)
+            if latest and not latest.get("cancelled") and not latest.get("failed"):
+                await Redis.set(job_id, Progress(file.name, "Upload failed: disk reservation interrupted", 0))
+            raise
+        except Exception as error:
+            latest = await get_upload_job_metadata(job_id)
+            if latest and not latest.get("cancelled"):
+                await Redis.set(job_id, Progress(file.name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
+        finally:
+            if ticket is not None:
+                await cancel_ingestion_upload(ticket)
+
+    async def run_import() -> None:
         """Persist progress while the source URL is imported into storage."""
 
         progress: Progress

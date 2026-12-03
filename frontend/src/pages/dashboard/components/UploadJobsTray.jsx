@@ -1013,6 +1013,7 @@ function expandBrowserFileQueue(job) {
             ? rawStatus
             : rawStatus === "failed" ? "error" : rawStatus === "skipped" ? "cancelled" : "queued";
 
+        if (Number(item.queue_position ?? job.queuePosition) > 0 && !["completed", "error", "cancelled"].includes(status)) status = "queued";
         if (status === "uploading" && job.status === "paused") status = "paused";
         if (job.status === "cancelled" && status === "queued") status = "cancelled";
 
@@ -1058,9 +1059,11 @@ function expandBrowserFileQueue(job) {
             ...job,
             displayKey: `${job.jobId}:file:${index}`,
             isBatchItem: true,
+            isIndependentFile: items.length === 1,
             isBatchItemCurrent: isCurrent,
             isBatchItemLast: displayIndex === displayItems.length - 1,
             batchItemIndex: index,
+            queuePosition: item.queue_position ?? job.queuePosition,
             name,
             status,
             message: String(item.message || (status === "completed" ? "Uploaded successfully" : status)),
@@ -1122,7 +1125,8 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
         || job.isBatchItemCurrent
         || job.isBatchItem && job.status === "queued"
     );
-    const hasPicker = torrents.length === 1 && job.status === "queued" && ["torrent", "http-directory", "youtube-playlist"].includes(String(torrents[0]?.sourceType || "torrent"));
+    const waitingPosition = Number(job.queuePosition) > 0 && !["completed", "error", "cancelled"].includes(job.status) ? Number(job.queuePosition) : 0;
+    const hasPicker = !waitingPosition && torrents.length === 1 && job.status === "queued" && ["torrent", "http-directory", "youtube-playlist"].includes(String(torrents[0]?.sourceType || "torrent"));
 
     return <article
         className="relative rounded-lg border border-[#212c25] bg-[#151d18]/50 px-3 py-2.5 transition-colors hover:border-[#2d4337] hover:bg-[#19231c]">
@@ -1133,7 +1137,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                 <div className="min-w-0 pr-20">
                     <p className="truncate text-[15px] font-medium text-[#f3f7f4]" title={title}>{title}</p>
                     <p className={`mt-0.5 truncate text-[13px] ${statusTone}`}
-                       title={job.message}>{torrents.length > 1 && job.status === "queued" ? "Multiple-link imports are disabled. Submit one link per task." : statusText}</p>
+                       title={job.message}>{waitingPosition ? `Q${waitingPosition} · Waiting for disk space` : torrents.length > 1 && job.status === "queued" ? "Multiple-link imports are disabled. Submit one link per task." : statusText}</p>
                 </div>
 
                 {hasPicker && <button type="button" onClick={() => onSelectFiles(job)}
@@ -1141,7 +1145,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                     Select files and start
                 </button>}
 
-                {job.isBatchItem ? <div className="mt-2.5 min-w-0 space-y-2.5">
+                {waitingPosition ? null : job.isBatchItem ? <div className="mt-2.5 min-w-0 space-y-2.5">
                     <div className="min-w-0 space-y-1">
                         <div className="flex items-center justify-between gap-2 text-[11px]">
                             <span className="font-medium text-[#a9d8bb]">Downloaded</span>
@@ -1261,7 +1265,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                 </div>}
 
 
-                {(torrents.length > 0 || job.ingestionType === "google_drive_folder" || (job.ingestionType === "http_directory" || job.ingestionType === "youtube_playlist")) && itemCount > 1 && items.length > 0 && <div className="mt-2.5 space-y-0.5 rounded-lg border border-[#29362e] bg-black/10 p-1.5">
+                {!waitingPosition && (torrents.length > 0 || job.ingestionType === "google_drive_folder" || (job.ingestionType === "http_directory" || job.ingestionType === "youtube_playlist")) && itemCount > 1 && items.length > 0 && <div className="mt-2.5 space-y-0.5 rounded-lg border border-[#29362e] bg-black/10 p-1.5">
                     {items.map((item, i) => {
                         const itemStatus = String(item.status || "queued");
                         const terminal = ["completed", "error", "failed", "cancelled", "skipped"].includes(itemStatus);
@@ -1302,7 +1306,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                       </button>}
             </>}
             {canCancel && <button type="button"
-                    onClick={() => onCancel(job.jobId, job.isBatchItem ? job.batchItemIndex : null)}
+                    onClick={() => onCancel(job.jobId, job.isBatchItem && !job.isIndependentFile ? job.batchItemIndex : null)}
                     className={iconBtnDanger}
                     title={job.isBatchItem ? "Cancel this file and continue the queue" : "Cancel this copy/upload task"}
                     aria-label={job.isBatchItem ? `Cancel file ${job.name} and continue queue` : `Cancel upload task ${job.name}`}>

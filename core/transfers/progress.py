@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from asyncio import FIRST_COMPLETED, Task, create_task, gather, sleep, to_thread, wait
+from asyncio import FIRST_COMPLETED, Task, Semaphore, create_task, gather, sleep, to_thread, wait, get_running_loop
+from contextlib import asynccontextmanager
 from collections import deque
 from pathlib import Path
 from time import monotonic
@@ -14,6 +15,22 @@ from core.utils import write_log, read_chunk
 if TYPE_CHECKING:
     from core.storage import Storage
     from backend.database.models.file import File
+
+
+_payload_slots: dict = {}
+
+
+@asynccontextmanager
+async def chunk_payload_slot(storage):
+    """Cap in-memory chunk payloads across all concurrent ingestion jobs."""
+    loop = get_running_loop()
+    key = (loop, storage)
+    semaphore = _payload_slots.get(key)
+    if semaphore is None:
+        semaphore = Semaphore(max(1, int(storage.MAX_PARALLEL_UPLOADS)))
+        _payload_slots[key] = semaphore
+    async with semaphore:
+        yield
 
 
 class TransferRateTracker:
@@ -198,45 +215,48 @@ async def upload_growing_file(
         """Read one chunk and retain its Discord message reference and CDN URL."""
 
         while True:
-            # Read the local staging file outside the Discord retry handler. A
-            # missing/removed source is a terminal local-file error, never a network retry.
-            offset: int = (index - start_part) * chunk_size
-            chunk: bytes = await to_thread(read_chunk, path, offset, size)
-            if len(chunk) != size:
-                raise OSError(f"Incomplete local chunk {index}: expected {size}, got {len(chunk)}")
+            async with chunk_payload_slot(storage):
+                # Read the local staging file outside the Discord retry handler. A
+                # missing/removed source is a terminal local-file error, never a network retry.
+                offset: int = (index - start_part) * chunk_size
+                chunk: bytes = await to_thread(read_chunk, path, offset, size)
+                if len(chunk) != size:
+                    raise OSError(f"Incomplete local chunk {index}: expected {size}, got {len(chunk)}")
 
-            try:
-                upload_result = await storage.upload(chunk, f"{file.name}.part{index:03d}", progress)
-                if not isinstance(upload_result, tuple) or len(upload_result) != 2:
-                    raise RuntimeError(
-                        f"{storage.NAME} must return both a message reference and CDN URL for uploaded parts"
-                    )
-                message_id, cdn_url = upload_result
-                if not message_id or not cdn_url:
-                    raise RuntimeError(
-                        f"{storage.NAME} returned an incomplete message/CDN pair "
-                        f"for {file.name}.part{index:03d}"
-                    )
-                message_id = str(message_id)
-                cdn_url = str(cdn_url)
+                try:
+                    upload_result = await storage.upload(chunk, f"{file.name}.part{index:03d}", progress)
+                    if not isinstance(upload_result, tuple) or len(upload_result) != 2:
+                        raise RuntimeError(
+                            f"{storage.NAME} must return both a message reference and CDN URL for uploaded parts"
+                        )
+                    message_id, cdn_url = upload_result
+                    if not message_id or not cdn_url:
+                        raise RuntimeError(
+                            f"{storage.NAME} returned an incomplete message/CDN pair "
+                            f"for {file.name}.part{index:03d}"
+                        )
+                    message_id = str(message_id)
+                    cdn_url = str(cdn_url)
 
-                if total_size:
-                    total_parts: int = (total_size + chunk_size - 1) // chunk_size
-                    write_log("INFO", storage, "UPLOAD", file.username, f"Uploaded part {index}/{total_parts}")
+                    if total_size:
+                        total_parts: int = (total_size + chunk_size - 1) // chunk_size
+                        write_log("INFO", storage, "UPLOAD", file.username, f"Uploaded part {index}/{total_parts}")
 
-                else:
-                    write_log("INFO", storage, "UPLOAD", file.username, f"Uploaded part {index}")
+                    else:
+                        write_log("INFO", storage, "UPLOAD", file.username, f"Uploaded part {index}")
 
-                return index, size, message_id, cdn_url
+                    return index, size, message_id, cdn_url
 
-            except OSError as error:
-                # A cancelled child job raises from pause_check(), ending this retry
-                # loop even if cancellation races with a Discord/network failure.
-                if pause_check is not None:
-                    await pause_check()
+                except OSError as error:
+                    # A cancelled child job raises from pause_check(), ending this retry
+                    # loop even if cancellation races with a Discord/network failure.
+                    if pause_check is not None:
+                        await pause_check()
 
-                write_log("ERROR", storage, "UPLOAD", file.username, f"Discord upload error for part {index}, retrying: {error}")
-                await sleep(2)
+                    write_log("ERROR", storage, "UPLOAD", file.username, f"Discord upload error for part {index}, retrying: {error}")
+                    del chunk
+
+            await sleep(2)
 
     async def collect_done() -> None:
         """Record completed uploads without changing the order of the final chunk links."""

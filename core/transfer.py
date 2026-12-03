@@ -43,12 +43,10 @@ async def file_upload(
     storage = Discord
 
     ticket: IngestionUploadTicket | None = None
-    if not queue_slot_held and not bypass_queue:
-        ticket = await enqueue_ingestion_upload(file.name, file.username)
-    elif bypass_queue:
-        write_log(
-            "INFO", storage, "UPLOAD QUEUE", file.username,
-            f"Bypassing the shared FIFO for interactive file edit name={file.name!r}.",
+    if not queue_slot_held:
+        ticket = await enqueue_ingestion_upload(
+            file.name, file.username, size=max(int(total_size or 0), file_path.stat().st_size),
+            root=file_path.parent,
         )
 
     async def upload_and_finalize() -> AsyncGenerator[Progress]:
@@ -100,9 +98,8 @@ async def file_upload(
             raise
 
     try:
-        if queue_slot_held or bypass_queue:
-            # Callers holding the slot, and explicitly opted-out interactive edits,
-            # can upload without waiting behind unrelated ingestion jobs.
+        if queue_slot_held:
+            # Callers holding the capacity reservation can skip nested admission.
             async for progress in upload_and_finalize():
                 yield progress
         else:

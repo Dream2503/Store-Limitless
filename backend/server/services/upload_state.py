@@ -21,6 +21,7 @@ from core.storage import Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.transfer import file_upload
 from core.transfers.progress import Progress
+from core.ingestion.queue import queue_positions
 
 BACKGROUND_UPLOAD_TASKS: set[Task[None]] = set()
 UPLOAD_JOB_TASKS: dict[str, Task[None]] = {}
@@ -181,6 +182,12 @@ async def register_upload_job(job_id: str, *, username: str, name: str, kind: st
                     await Redis.set_json(upload_job_key(job_id), metadata)
 
                 batch["child_job_ids"] = children
+                if not batch.get("current_job_id") and not batch.get("cancelled") and batch.get("status") not in {"completed", "error", "cancelled"}:
+                    batch["current_job_id"] = job_id
+                    batch["current_name"] = name
+                    batch["status"] = "uploading"
+                    if kind == "file" and len(batch.get("items", [])) == 1:
+                        batch["items"][0]["status"] = "uploading"
                 await Redis.set_json(upload_batch_key(batch_id), batch)
 
                 if batch.get("cancelled"):
@@ -777,6 +784,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
     index_key = user_upload_batches_key(username)
     raw_batch_ids: set[str] = await Redis.redis.smembers(index_key)
     batches: list[dict[str, object]] = []
+    positions = await queue_positions()
 
     for raw_batch_id in raw_batch_ids:
         batch_id = str(raw_batch_id)
@@ -977,6 +985,11 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
 
                 if any(item.get(key) != value for key, value in completed_values.items()):
                     item.update(completed_values)
+                    items_changed = True
+                if len(items) == 1 and child_status in {"completed", "error", "cancelled"} and metadata.get("status") != child_status:
+                    metadata["status"] = child_status
+                    metadata["message"] = str(completed_values.get("message") or child_status)
+                    metadata["completed_items"] = int(child_status == "completed")
                     items_changed = True
 
         if current_job_id:
@@ -1368,6 +1381,13 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                 metadata["completed_items"] = completed_count
                 items_changed = True
 
+        if metadata.get("kind") == "file" and len(items) == 1:
+            item_status = str(items[0].get("status") or "")
+            if item_status in {"completed", "error", "cancelled"} and metadata.get("status") not in {"completed", "error", "cancelled"}:
+                metadata["status"] = item_status
+                metadata["message"] = str(items[0].get("message") or item_status)
+                items_changed = True
+
         if items_changed:
             updates: dict[str, object] = {
                 "items": items,
@@ -1467,7 +1487,23 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
             current_download_eta = None
             current_upload_eta = None
 
+        queue_position = positions.get(current_job_id)
+        browser_ready = False
+        if metadata.get("kind") == "file" and current_job_id:
+            browser_ready = queue_position == 0 and bool(await Redis.redis.exists(upload_session_key(current_job_id)))
+            if 0 <= current_index < len(items):
+                items[current_index] = dict(items[current_index], queue_position=queue_position)
+        # This only changes the serialized view. The persisted status remains
+        # compatible with the existing cancellation and completion paths.
+        if queue_position is not None and queue_position > 0 and status not in {"completed", "error", "cancelled"}:
+            status = "queued"
+            current_message = f"Q{queue_position} · Waiting for server disk space"
+            current_download_active = False
+            current_download_speed = current_upload_speed = 0.0
+            current_download_eta = current_upload_eta = None
         batches.append({
+            "queue_position": queue_position,
+            "browser_ready": browser_ready,
             "batch_id": batch_id,
             "name": str(metadata.get("name") or "Upload task"),
             "kind": str(metadata.get("kind") or "file"),
@@ -1533,6 +1569,7 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
                 file_path,
                 producer_task,
                 intermediate=True,
+                queue_slot_held=True,
                 track_download=True,
                 download_total=download_total,
                 pause_check=pause_requested,

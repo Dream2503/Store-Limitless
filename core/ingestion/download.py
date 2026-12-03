@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from asyncio import Task, create_task, sleep, to_thread
+from asyncio import Task, create_task, sleep, to_thread, shield, gather, CancelledError
 from datetime import datetime, timezone
 from email.message import Message
 from pathlib import Path
@@ -36,6 +36,7 @@ from core.ingestion.queue import (
     cancel_ingestion_upload,
     enqueue_ingestion_upload,
     ingestion_upload_slot,
+    staging_root, stop_staging, run_staging_thread,
 )
 
 
@@ -71,7 +72,7 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
     else:
         ffmpeg_path = get_ffmpeg_path()
 
-    temp_dir: Path = TRANSFER_PATH / file.username / "yt-dlp" / uuid4().hex
+    temp_dir: Path = staging_root(TRANSFER_PATH / file.username / "yt-dlp") / uuid4().hex
     temp_dir.mkdir(parents=True, exist_ok=True)
     download_progress: Progress = Progress(file.name, "Downloading Video", 0)
     audio_progress: Progress = Progress(file.name, "Downloading Audio", 0)
@@ -102,14 +103,15 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
                                  if total > received and snapshot.download_speed > 0 else current.download_eta if not total else None)
         return snapshot
 
+    download_task: Task[None] | None = None
     try:
-        download_task: Task[None] = create_task(to_thread(download_youtube_file, link, temp_dir, ffmpeg_path, file, progress_state))
+        download_task = create_task(run_staging_thread(download_youtube_file, link, temp_dir, ffmpeg_path, file, progress_state))
 
         while not download_task.done():
             yield source_snapshot()
             await sleep(0.1)
 
-        await download_task
+        await shield(download_task)
         files: list[Path] = [path for path in temp_dir.iterdir() if path.is_file()]
 
         if not files:
@@ -132,6 +134,9 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
             yield progress_value
 
     finally:
+        if download_task is not None and not download_task.done():
+            stop_staging()
+            await gather(download_task, return_exceptions=True)
         rmtree(temp_dir, ignore_errors=True)
 
 
@@ -151,7 +156,7 @@ async def download_unprocessed_link(
         raise ValueError("Expected a valid HTTP(S) download URL")
 
     is_google_drive: bool = parsed.hostname.lower().removeprefix("www.") == "drive.google.com"
-    temp_dir: Path = TRANSFER_PATH / file.username / "link-download" / uuid4().hex
+    temp_dir: Path = staging_root(TRANSFER_PATH / file.username / "link-download") / uuid4().hex
     temp_dir.mkdir(parents=True, exist_ok=True)
     download_task: Task[None] | None = None
     response: Response | None = initial_response
@@ -316,6 +321,9 @@ async def download_unprocessed_link(
             f"Direct-link original chunks uploaded name={file.name!r} size={file.size}.",
         )
 
+    except (CancelledError, GeneratorExit):
+        stop_staging()
+        raise
     except Exception as error:
         write_log(
             "ERROR", storage, "UPLOAD", file.username,
@@ -333,7 +341,11 @@ async def download_unprocessed_link(
 
             if download_task is not None:
                 try:
-                    await download_task
+                    await shield(download_task)
+                except CancelledError:
+                    stop_staging()
+                    await gather(download_task, return_exceptions=True)
+                    raise
                 except Exception:
                     pass
         finally:

@@ -281,6 +281,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-03:** Hosted frontend tunnel recovery shares a health-checked recovery attempt and backs off failed rediscovery up to 30 seconds. Do not replay POST/PATCH after an ambiguous network failure. Upload status polling backs off from 2 to 30 seconds on failed requests while retaining the last server snapshot, and resumes normal polling after success. Data remains direct to Quick Tunnel; no CORS policy expansion or Worker data proxy. Live outage validation pending.
+
 - **2026-12-03:** Direct HTTP size probes accept full-file 200 responses to Range requests and fall back to an ordinary streamed GET header check without reading payload. Direct HTTP/Drive imports now verify their actual response size before staging, release and requeue incorrect leases, and report unknown-size waiting explicitly. Scheduler logs distinguish remaining reservation capacity from unknown-size blocking. Truly unknown sources retain exclusive admission; known files still bypass jobs that do not fit. Live remote-source tests pending.
 
 - **2026-12-03:** HTTP directory children now probe exact source sizes instead of reserving rounded listing badges (IEC units use base 1024). Verify actual GET/Drive size before staging; release and requeue mismatched reservations through normal global capacity admission, use exclusive admission for unknown lengths, retain disk guards and independent file concurrency. Live source validation pending.

@@ -53,6 +53,10 @@ const usesDynamicTunnel = getOrigin(FALLBACK_API_URL) === STABLE_API_PROXY_ORIGI
 let lastDiscoveryAttemptAt = 0;
 let discoveryPromise = null;
 let activeTunnelOrigin = "";
+let recoveryPromise = null;
+let nextRecoveryAt = 0;
+let recoveryDelay = 2000;
+const MAX_RECOVERY_DELAY_MS = 30000;
 
 /**
  * Validate a registered Quick Tunnel URL before using it as the API origin.
@@ -190,10 +194,46 @@ function isTunnelUnavailableResponse(response) {
  * @param {string} failedOrigin
  * @returns {Promise<string>}
  */
-async function recoverTunnel(failedOrigin) {
-    if (!usesDynamicTunnel || !activeTunnelOrigin) return API_URL;
+async function recoverTunnel(failedOrigin, nativeFetch) {
+    if (!usesDynamicTunnel || !activeTunnelOrigin) return "";
+    if (recoveryPromise) return recoveryPromise;
+    if (Date.now() < nextRecoveryAt) return "";
     if (activeTunnelOrigin !== failedOrigin) return activeTunnelOrigin;
-    return initializeApiUrl({force: true});
+
+    recoveryPromise = (async () => {
+        const candidate = await initializeApiUrl({force: true});
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), TUNNEL_DISCOVERY_TIMEOUT_MS);
+        try {
+            // Do not send credentials to a health probe. A valid registered URL
+            // alone is not evidence that the tunnel or its API is reachable.
+            const response = await nativeFetch(new URL("/health", candidate).href, {
+                headers: {Accept: "application/json"},
+                credentials: "omit",
+                cache: "no-store",
+                redirect: "error",
+                signal: controller.signal,
+            });
+            const health = response.ok ? await response.json() : null;
+            if (health?.service !== "StoreLimitless" || health?.status !== "ok") {
+                throw new Error("Backend health probe failed.");
+            }
+            recoveryDelay = 2000;
+            nextRecoveryAt = Date.now() + recoveryDelay;
+            return candidate;
+        } catch {
+            nextRecoveryAt = Date.now() + recoveryDelay;
+            recoveryDelay = Math.min(MAX_RECOVERY_DELAY_MS, recoveryDelay * 2);
+            return "";
+        } finally {
+            window.clearTimeout(timeout);
+        }
+    })();
+    try {
+        return await recoveryPromise;
+    } finally {
+        recoveryPromise = null;
+    }
 }
 
 /**
@@ -202,7 +242,8 @@ async function recoverTunnel(failedOrigin) {
  * Requests addressed to the active Quick Tunnel are replayed at most once when
  * the browser reports a network failure or Cloudflare returns a tunnel-gateway
  * error. Request.clone() preserves replayable JSON, FormData, Blob and other
- * request bodies. Abort/cancel signals are never retried.
+ * request bodies. Abort/cancel signals and non-replayable methods (including
+ * POST/PATCH) are never retried; their server-side outcome may be unknown.
  */
 export function installApiFetchRecovery() {
     if (!usesDynamicTunnel || window.__storeLimitlessFetchRecoveryInstalled) return;
@@ -260,11 +301,9 @@ export function installApiFetchRecovery() {
         } catch (error) {
             if (request.signal.aborted || !(error instanceof TypeError)) throw error;
 
-            const replacementOrigin = await recoverTunnel(requestOrigin);
-            const tunnelChanged = replacementOrigin && replacementOrigin !== requestOrigin;
+            const replacementOrigin = await recoverTunnel(requestOrigin, nativeFetch);
             const methodCanBeReplayed = SAFE_REPLAY_METHODS.has(request.method.toUpperCase());
-            if (!tunnelChanged && !methodCanBeReplayed) throw error;
-            if (!replacementOrigin) throw error;
+            if (request.signal.aborted || !methodCanBeReplayed || !replacementOrigin) throw error;
 
             const retryUrl = new URL(
                 `${requestUrl.pathname}${requestUrl.search}${requestUrl.hash}`,
@@ -275,10 +314,9 @@ export function installApiFetchRecovery() {
 
         if (!isTunnelUnavailableResponse(firstResponse)) return firstResponse;
 
-        const replacementOrigin = await recoverTunnel(requestOrigin);
-        const tunnelChanged = replacementOrigin && replacementOrigin !== requestOrigin;
+        const replacementOrigin = await recoverTunnel(requestOrigin, nativeFetch);
         const methodCanBeReplayed = SAFE_REPLAY_METHODS.has(request.method.toUpperCase());
-        if (!replacementOrigin || (!tunnelChanged && !methodCanBeReplayed)) return firstResponse;
+        if (request.signal.aborted || !replacementOrigin || !methodCanBeReplayed) return firstResponse;
 
         // Release the failed gateway response before opening the replacement
         // connection. The cloned request retains the original body for one retry.

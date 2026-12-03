@@ -4,6 +4,7 @@ import {endAuthSession, getToken} from "../utils.js";
 
 const ACTIVE_POLL_INTERVAL_MS = 500;
 const IDLE_POLL_INTERVAL_MS = 5000;
+const MAX_FAILURE_POLL_INTERVAL_MS = 30000;
 
 /** Polls account-scoped batch tasks and retains terminal results until the user dismisses them. */
 export default function useUploadJobs(refreshDirectory, enabled = true) {
@@ -47,6 +48,15 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         // Keep active polling at no more than two requests per second, even when
         // focus/online/optimistic events request an immediate refresh.
         let nextPollAllowedAt = 0;
+        let pollFailures = 0;
+        const deferFailedPoll = (error) => {
+            pollFailures += 1;
+            const delay = Math.min(MAX_FAILURE_POLL_INTERVAL_MS, 1000 * 2 ** Math.min(pollFailures, 5));
+            nextPollAllowedAt = Math.max(nextPollAllowedAt, Date.now() + delay);
+            // Preserve the last server snapshot; a connection failure does not
+            // establish that a transfer stopped or was cancelled.
+            if (pollFailures === 1) console.warn("Upload status connection interrupted; retrying:", error);
+        };
 
         const handleOptimisticBatch = (event) => {
             const batch = event.detail;
@@ -170,9 +180,16 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     if (!cancelled) setUploadJobs([]);
                     return;
                 }
-                if (!response.ok) return;
+                if (!response.ok) {
+                    deferFailedPoll(`HTTP ${response.status}`);
+                    return;
+                }
                 const payload = await response.json();
-                if (!Array.isArray(payload.batches)) return;
+                if (!Array.isArray(payload.batches)) {
+                    deferFailedPoll("Invalid upload status response");
+                    return;
+                }
+                pollFailures = 0;
 
                 // One authenticated request returns the entire queue. Publish the same
                 // snapshot to the browser upload worker so it never polls each child job.
@@ -304,7 +321,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     }
                 }
             } catch (error) {
-                console.error("Could not refresh upload tasks:", error);
+                if (!cancelled) deferFailedPoll(error);
             } finally {
                 polling = false;
                 if (pollAgain) {

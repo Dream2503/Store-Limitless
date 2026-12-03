@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from email.message import Message
 from pathlib import Path
 from shutil import rmtree
+import re
 from traceback import format_exc
 from typing import cast
 from collections.abc import AsyncGenerator
@@ -182,8 +183,8 @@ async def download_unprocessed_link(
             if not file_id:
                 file_id = parse_qs(parsed.query).get("id", [None])[0]
 
-            if not file_id:
-                raise ValueError("Could not determine the Google Drive file ID from the URL")
+            if not file_id or not re.fullmatch(r"[A-Za-z0-9_-]+", file_id):
+                raise ValueError("Could not determine a valid Google Drive file ID from the URL")
 
             metadata_response: Response = await to_thread(
                 get,

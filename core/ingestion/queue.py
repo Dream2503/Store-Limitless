@@ -257,13 +257,15 @@ async def _schedule() -> None:
     while True:
         try:
             async with _admission:
+                available = None
                 while _waiting:
                     active = [(tid, {"root": str(lease.root), "budget": lease.budget})
                               for tid, lease in _active_leases.items()]
                     # Unknown-size jobs consume all available capacity.
                     if _unknown_active:
                         break
-                    available, _ = await _capacity(active)
+                    if available is None:
+                        available, _ = await _capacity(active)
                     waiting = [(tid, ticket.size) for tid, ticket in _waiting.items()
                                if not ticket.closed and ticket.ready is not None and not ticket.ready.done()]
                     if not waiting:
@@ -283,6 +285,7 @@ async def _schedule() -> None:
                     _waiting.pop(candidate)
                     ticket.claimed = True
                     ticket.ready.set_result(lease)
+                    available -= budget
                     if ticket.size is None:
                         _unknown_active.add(candidate)
                         break

@@ -83,10 +83,14 @@ def download_google_drive_file(link: str, output: Path) -> None:
     # download-then-upload operation. A file-like destination disables gdown's
     # staging rename. Unbuffered writes make each received chunk visible to the
     # concurrent reader immediately.
+    parsed = urlparse(link)
+    file_id = parsed.path.split("/file/d/", 1)[1].split("/", 1)[0] if "/file/d/" in parsed.path else parse_qs(parsed.query).get("id", [""])[0]
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", file_id):
+        raise ValueError("Invalid Google Drive file ID")
     try:
         with output.open("wb", buffering=0) as destination:
             downloaded = gdown.download(
-                url=link,
+                id=file_id,
                 output=GuardedWriter(destination),
                 quiet=True,
                 use_cookies=False,
@@ -1496,9 +1500,12 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
 
     try:
         try:
+            folder_match = re.search(r"/drive/folders/([A-Za-z0-9_-]+)", urlparse(link).path)
+            if not folder_match:
+                raise ValueError("Invalid Google Drive folder ID")
             entries = await to_thread(
                 gdown.download_folder,
-                url=link,
+                url="https://drive.google.com/drive/folders/" + folder_match.group(1),
                 output=f"{temp_dir}{os.sep}",
                 quiet=True,
                 skip_download=True,
@@ -1523,8 +1530,8 @@ async def download_google_drive_folder(file: File, link: str) -> AsyncGenerator[
         for index, entry in enumerate(entries):
             file_id = str(getattr(entry, "id", "") or "")
             raw_path = str(getattr(entry, "path", "") or "")
-            if not file_id:
-                raise OSError("Google Drive returned a file without an ID")
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", file_id):
+                raise OSError("Google Drive returned an invalid file ID")
             try:
                 raw_parts = torrent_relative_parts(raw_path)
                 # Some folder listings include the root prefix, while gdown's current

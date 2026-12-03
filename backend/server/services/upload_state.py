@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from json import dumps, loads
-from asyncio import CancelledError, Task, gather, sleep
+from asyncio import CancelledError, Task, gather, sleep, current_task
 from pathlib import Path
 from time import time
 from collections.abc import Iterable
@@ -21,10 +21,54 @@ from core.storage import Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.transfer import file_upload
 from core.transfers.progress import Progress
-from core.ingestion.queue import queue_positions
+from core.ingestion.queue import queue_positions, is_active_ticket, INSTANCE_ID, drain_task
 
 BACKGROUND_UPLOAD_TASKS: set[Task[None]] = set()
 UPLOAD_JOB_TASKS: dict[str, Task[None]] = {}
+_BROWSER_INGRESS: dict[str, set[Task]] = {}
+_DRAINING_INGRESS: set[str] = set()
+
+
+@asynccontextmanager
+async def browser_ingress(job_id: str):
+    if job_id in _DRAINING_INGRESS or not await is_active_ticket(job_id):
+        raise HTTPException(status_code=409, detail='Upload is not accepting chunks')
+    task = current_task()
+    # No await between the drain check and registration.
+    if job_id in _DRAINING_INGRESS:
+        raise HTTPException(status_code=409, detail='Upload cleanup is running')
+    _BROWSER_INGRESS.setdefault(job_id, set()).add(task)
+    try:
+        yield
+    finally:
+        tasks = _BROWSER_INGRESS.get(job_id)
+        if tasks is not None:
+            tasks.discard(task)
+            if not tasks:
+                _BROWSER_INGRESS.pop(job_id, None)
+
+
+async def drain_browser_ingress(job_id: str) -> None:
+    _DRAINING_INGRESS.add(job_id)
+    try:
+        for task in list(_BROWSER_INGRESS.get(job_id, ())):
+            # Let an outstanding write finish; never cancel an aiofiles write
+            # and release its capacity while the executor can still write.
+            await drain_task(task)
+    finally:
+        # The worker is about to delete its session; keep ingress closed until
+        # the lease is released by the owner. Removed on task completion.
+        pass
+
+
+async def shutdown_upload_workers() -> None:
+    workers = list(BACKGROUND_UPLOAD_TASKS)
+    for task in workers:
+        if not task.done() and not task.cancelling():
+            task.cancel()
+    for task in workers:
+        await drain_task(task)
+
 
 
 @asynccontextmanager
@@ -158,6 +202,7 @@ async def register_upload_job(job_id: str, *, username: str, name: str, kind: st
         "total": max(0, int(total)),
         "batch_id": batch_id,
         "created_at": time(),
+        "instance": INSTANCE_ID,
         "cancelled": False,
     }
     await Redis.set_json(upload_job_key(job_id), metadata)
@@ -286,6 +331,7 @@ def track_upload_task(task: Task[None], job_id: str | None = None) -> None:
 
         if job_id and UPLOAD_JOB_TASKS.get(job_id) is done_task:
             UPLOAD_JOB_TASKS.pop(job_id, None)
+            _DRAINING_INGRESS.discard(job_id)
 
     task.add_done_callback(discard)
 
@@ -793,6 +839,25 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
         if metadata is None or metadata.get("username") != username:
             await Redis.redis.srem(index_key, batch_id)
             continue
+
+        # A previous backend cannot resume browser File handles or native
+        # producers. Preserve terminal history and unconfirmed selection tasks.
+        for child_id in metadata.get("child_job_ids", []):
+            child = await get_upload_job_metadata(str(child_id))
+            if child and child.get("instance") != INSTANCE_ID and not upload_worker_active(str(child_id)):
+                try:
+                    previous = cast("Progress", await Redis.get(str(child_id), "Progress"))
+                except KeyError:
+                    previous = Progress(str(child.get("name") or "Upload"), "Interrupted", 0)
+                if resolve_upload_job_status(previous.message, child) == "uploading":
+                    child["failed"] = True
+                    child["instance"] = INSTANCE_ID
+                    previous.message = "Upload failed: backend restarted; submit the transfer again"
+                    previous.download_active = False
+                    previous.download_speed = previous.upload_speed = 0
+                    previous.download_eta = previous.upload_eta = None
+                    await Redis.set_json(upload_job_key(str(child_id)), child)
+                    await Redis.set(str(child_id), previous)
 
         # The browser normally publishes current_job_id, but a frontend hot reload
         # can interrupt that PATCH after the backend has already registered the child.
@@ -1503,6 +1568,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
             current_download_eta = current_upload_eta = None
         batches.append({
             "queue_position": queue_position,
+            "awaiting_selection": status == "queued" and not current_job_id and bool(metadata.get("torrent_files")),
             "browser_ready": browser_ready,
             "batch_id": batch_id,
             "name": str(metadata.get("name") or "Upload task"),

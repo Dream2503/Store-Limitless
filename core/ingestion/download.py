@@ -36,7 +36,7 @@ from core.ingestion.queue import (
     cancel_ingestion_upload,
     enqueue_ingestion_upload,
     ingestion_upload_slot,
-    staging_root, stop_staging, run_staging_thread,
+    staging_root, stop_staging, run_staging_thread, drain_task,
 )
 
 
@@ -136,7 +136,7 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
     finally:
         if download_task is not None and not download_task.done():
             stop_staging()
-            await gather(download_task, return_exceptions=True)
+            await drain_task(download_task)
         rmtree(temp_dir, ignore_errors=True)
 
 
@@ -227,7 +227,7 @@ async def download_unprocessed_link(
                 if output is None:
                     raise RuntimeError("Google Drive download path was not initialized")
                 output.touch()
-                download_task = create_task(to_thread(download_google_drive_file, link, output))
+                download_task = create_task(run_staging_thread(download_google_drive_file, link, output))
             else:
                 # Distinguish connection setup from both queue waiting and active
                 # byte transfer. This avoids displaying 0 B/s as if bytes were moving.
@@ -281,7 +281,7 @@ async def download_unprocessed_link(
                 output.touch()
                 download_response = cast("Response", response)
                 download_task = create_task(
-                    to_thread(stream_response, download_response, output, link, extra_headers=request_headers)
+                    run_staging_thread(stream_response, download_response, output, link, extra_headers=request_headers)
                 )
 
             if output is None or download_task is None:
@@ -344,7 +344,7 @@ async def download_unprocessed_link(
                     await shield(download_task)
                 except CancelledError:
                     stop_staging()
-                    await gather(download_task, return_exceptions=True)
+                    await drain_task(download_task)
                     raise
                 except Exception:
                     pass

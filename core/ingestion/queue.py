@@ -7,7 +7,7 @@ growth until producers and staging cleanup have finished.
 from __future__ import annotations
 
 import os
-from asyncio import Task, CancelledError, create_task, gather, sleep, current_task, to_thread, shield
+from asyncio import Task, CancelledError, Lock, Event as AsyncEvent, Future, create_task, gather, sleep, current_task, to_thread, shield, wait_for, get_running_loop
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -19,7 +19,8 @@ from time import time
 from uuid import uuid4
 
 from backend.database.redis_server import Redis
-from core.config import TRANSFER_PATH
+from core.config import TRANSFER_PATH, IS_ANDROID
+from filelock import FileLock
 from core.storage import Database
 from core.utils import write_log
 
@@ -28,8 +29,18 @@ _ACTIVE = "ingestion:space:v2:active"
 _SEQUENCE = "ingestion:space:v2:sequence"
 _LOCK = "ingestion:space:v2:admission"
 _PREFIX = "ingestion:space:v2:ticket:"
-_TTL = 120
 _HEARTBEAT = 5.0
+# One API backend owns a transfer filesystem and its Redis registry.
+# FileLock lives outside the staging directory so cleanup cannot remove it.
+_process_lock = FileLock(str(TRANSFER_PATH.parent / 'disk-scheduler.lock'))
+_admission = Lock()
+_wakeup = AsyncEvent()
+_scheduler: Task | None = None
+_waiting: dict[str, IngestionUploadTicket] = {}
+_active_leases: dict[str, DiskLease] = {}
+# Optional fairness policy; None preserves unrestricted smaller-job bypass.
+MAX_BYPASS_WAIT_SECONDS: float | None = None
+INSTANCE_ID = uuid4().hex
 _MIB = 1024 ** 2
 _GIB = 1024 ** 3
 # Local group worker bound only. Global task admission has no fixed count.
@@ -96,6 +107,8 @@ class IngestionUploadTicket:
     claimed: bool = False
     closed: bool = False
     inherited: bool = False
+    ready: Future | None = None
+    queued_at: float = field(default_factory=time)
 
 
 def staging_root(fallback: Path) -> Path:
@@ -175,31 +188,21 @@ async def run_staging_thread(func, *args, **kwargs):
         return await shield(worker)
     except CancelledError:
         stop_staging()
-        await gather(worker, return_exceptions=True)
+        await drain_task(worker)
         raise
 
 
-async def _meta(tid: str) -> dict | None:
-    value = await Redis.get_json(_PREFIX + tid)
-    return value if isinstance(value, dict) else None
-
-
-async def _snapshot_locked():
-    waiting = []
-    active = []
-    for tid in await Redis.redis.zrange(_QUEUE, 0, -1):
-        data = await _meta(str(tid))
-        if data is None:
-            await Redis.redis.zrem(_QUEUE, tid)
-        else:
-            waiting.append((str(tid), data))
-    for tid in await Redis.redis.zrange(_ACTIVE, 0, -1):
-        data = await _meta(str(tid))
-        if data is None:
-            await Redis.redis.zrem(_ACTIVE, tid)
-        else:
-            active.append((str(tid), data))
-    return waiting, active
+async def drain_task(worker: Task) -> None:
+    """A second cancellation must not abandon a native producer."""
+    while not worker.done():
+        try:
+            await shield(worker)
+        except CancelledError:
+            continue
+        except Exception:
+            break
+    if not worker.cancelled():
+        worker.exception()
 
 
 async def _capacity(active: list[tuple[str, dict]]) -> tuple[int, int]:
@@ -218,34 +221,121 @@ async def _capacity(active: list[tuple[str, dict]]) -> tuple[int, int]:
 
 
 async def is_active_ticket(ticket_id: str) -> bool:
-    return (await Redis.redis.zscore(_ACTIVE, ticket_id)) is not None and bool(
-        await Redis.redis.exists(_PREFIX + ticket_id))
+    lease = _active_leases.get(ticket_id)
+    return lease is not None and not lease.stop.is_set()
 
 
 async def queue_positions() -> dict[str, int]:
-    """Return 1-based ranks of live waiting tickets; active jobs have rank 0."""
-    result = {}
-    for tid in await Redis.redis.zrange(_QUEUE, 0, -1):
-        if await Redis.redis.exists(_PREFIX + str(tid)):
-            result[str(tid)] = len(result) + 1
-    for tid in await Redis.redis.zrange(_ACTIVE, 0, -1):
-        if await Redis.redis.exists(_PREFIX + str(tid)):
-            result[str(tid)] = 0
-    return result
+    """Snapshot only the live scheduler state; no Redis round trip per rank."""
+    return {**{tid: i for i, tid in enumerate(_waiting, 1)},
+            **{tid: 0 for tid in _active_leases}}
 
 
-async def _heartbeat(ticket: IngestionUploadTicket, owner: Task | None = None):
+async def _publish_active(ticket: IngestionUploadTicket, lease: DiskLease) -> None:
+    # Active records deliberately have no TTL. Local ownership is retained even
+    # when Redis is unavailable, until the producer and cleanup have drained.
+    await Redis.set_json(ticket.key, {"size": ticket.size, "root": str(lease.root),
+                                     "budget": lease.budget, "instance": INSTANCE_ID})
+    await Redis.redis.zadd(_ACTIVE, {ticket.ticket_id: time()})
+    await Redis.redis.zrem(_QUEUE, ticket.ticket_id)
+
+
+async def _schedule() -> None:
+    while True:
+        try:
+            async with _admission:
+                while _waiting:
+                    active = [(tid, {"root": str(lease.root), "budget": lease.budget})
+                              for tid, lease in _active_leases.items()]
+                    # Unknown-size jobs consume all available capacity.
+                    if _unknown_active:
+                        break
+                    available, _ = await _capacity(active)
+                    waiting = [(tid, ticket.size) for tid, ticket in _waiting.items()
+                               if not ticket.closed and ticket.ready is not None and not ticket.ready.done()]
+                    if not waiting:
+                        break
+                    oldest = _waiting[waiting[0][0]]
+                    if MAX_BYPASS_WAIT_SECONDS is not None and time() - oldest.queued_at >= MAX_BYPASS_WAIT_SECONDS and active:
+                        waiting = waiting[:1]
+                    candidate = choose_fitting(waiting, available, len(active))
+                    if candidate is None:
+                        break
+                    ticket = _waiting[candidate]
+                    budget = available if ticket.size is None else reservation_bytes(ticket.size)
+                    lease = DiskLease(ticket.ticket_id, ticket.root, budget)
+                    # Track unknown status separately; its real budget remains usable.
+                    await _publish_active(ticket, lease)
+                    _active_leases[candidate] = lease
+                    _waiting.pop(candidate)
+                    ticket.claimed = True
+                    ticket.ready.set_result(lease)
+                    if ticket.size is None:
+                        _unknown_active.add(candidate)
+                        break
+                    if _unknown_active:
+                        break
+        except CancelledError:
+            raise
+        except Exception as error:
+            write_log("WARNING", Database, "UPLOAD QUEUE", "server",
+                      f"Admission deferred ({type(error).__name__})")
+        try:
+            await wait_for(_wakeup.wait(), timeout=1.0)
+        except TimeoutError:
+            pass
+        _wakeup.clear()
+
+
+_unknown_active: set[str] = set()
+
+
+async def start_disk_scheduler() -> None:
+    global _scheduler
+    if _scheduler is not None and not _scheduler.done():
+        return
+    if not IS_ANDROID:
+        # The supported architecture is one backend process per local Redis/
+        # transfer filesystem. Refuse a second writer rather than overcommit.
+        _process_lock.acquire(timeout=0)
+    try:
+        # The exclusive process lock proves the previous backend has exited.
+        # Its old reservations are no longer eligible; user job history is
+        # reconciled separately against this new instance ID.
+        for key in (_QUEUE, _ACTIVE):
+            for tid in await Redis.redis.zrange(key, 0, -1):
+                await Redis.delete_key(_PREFIX + str(tid))
+            await Redis.delete_key(key)
+        _scheduler = create_task(_schedule(), name="disk-admission-scheduler")
+    except BaseException:
+        if not IS_ANDROID:
+            _process_lock.release()
+        raise
+
+
+async def stop_disk_scheduler() -> None:
+    global _scheduler
+    if _scheduler is not None:
+        _scheduler.cancel()
+        await gather(_scheduler, return_exceptions=True)
+        _scheduler = None
+    # Caller must first drain all background jobs. Do not unlock while writers
+    # survive; on process exit the OS releases the lock automatically.
+    if not _active_leases and not IS_ANDROID:
+        _process_lock.release()
+
+
+async def _heartbeat(ticket: IngestionUploadTicket, owner: Task, lease: DiskLease):
     try:
         while not ticket.closed:
             await sleep(_HEARTBEAT)
-            if not await Redis.redis.expire(ticket.key, _TTL):
-                if owner is not None:
-                    owner.cancel()
-                return
+            if not await Redis.redis.exists(ticket.key):
+                raise RuntimeError("Disk reservation lost")
     except CancelledError:
         raise
     except Exception:
-        if owner is not None:
+        lease.stop.set()
+        if not owner.done() and not owner.cancelling():
             owner.cancel()
 
 
@@ -256,6 +346,8 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
     if inherited is not None:
         return IngestionUploadTicket(inherited.ticket_id, _PREFIX + inherited.ticket_id,
                                      claimed=True, inherited=True)
+    if _scheduler is None or _scheduler.done():
+        raise RuntimeError("Disk scheduler is not running")
     tid = ticket_id or uuid4().hex
     root = (root or (TRANSFER_PATH / "reserved-imports" / tid)).resolve()
     if not root.is_relative_to(TRANSFER_PATH.resolve()):
@@ -263,29 +355,48 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
     size = None if size is None else max(0, int(size))
     ticket = IngestionUploadTicket(tid, _PREFIX + tid, label=str(label)[:160],
                                    username=username, size=size, root=root)
-    async with Redis.redis.lock(_LOCK, timeout=60, blocking_timeout=30):
+    ticket.ready = get_running_loop().create_future()
+    async with _admission:
         usage = disk_usage(TRANSFER_PATH)
         if size is not None and reservation_bytes(size) > usage.total - safety_bytes(usage.total):
             raise OSError("Transfer is larger than this server's usable disk capacity")
-        await Redis.set_json(ticket.key, {"size": size, "root": str(root)}, ex=_TTL)
+        if tid in _waiting or tid in _active_leases:
+            raise RuntimeError("Duplicate disk reservation")
+        await Redis.set_json(ticket.key, {"size": size, "root": str(root), "instance": INSTANCE_ID})
         sequence = await Redis.redis.incr(_SEQUENCE)
         await Redis.redis.zadd(_QUEUE, {tid: sequence})
-    ticket.heartbeat = create_task(_heartbeat(ticket))
+        _waiting[tid] = ticket
+    _wakeup.set()
     write_log("INFO", Database, "UPLOAD QUEUE", username or "system",
               f"Queued ticket={tid} name={ticket.label!r} expected_bytes={size if size is not None else 'unknown'}")
     return ticket
 
 
+async def _release(ticket: IngestionUploadTicket) -> None:
+    async with _admission:
+        ticket.closed = True
+        _waiting.pop(ticket.ticket_id, None)
+        _active_leases.pop(ticket.ticket_id, None)
+        _unknown_active.discard(ticket.ticket_id)
+        if ticket.ready is not None and not ticket.ready.done():
+            ticket.ready.cancel()
+        try:
+            await Redis.redis.zrem(_QUEUE, ticket.ticket_id)
+            await Redis.redis.zrem(_ACTIVE, ticket.ticket_id)
+            await Redis.delete_key(ticket.key)
+        except Exception as error:
+            # Stale Redis entries are display-independent and removed on restart.
+            write_log("WARNING", Database, "UPLOAD QUEUE", ticket.username or "system",
+                      f"Reservation registry cleanup deferred ({type(error).__name__})")
+    _wakeup.set()
+
+
 async def cancel_ingestion_upload(ticket: IngestionUploadTicket) -> None:
-    if ticket.closed or ticket.claimed:
-        return
-    ticket.closed = True
-    if ticket.heartbeat is not None:
-        ticket.heartbeat.cancel()
-        await gather(ticket.heartbeat, return_exceptions=True)
-    async with Redis.redis.lock(_LOCK, timeout=60, blocking_timeout=30):
-        await Redis.redis.zrem(_QUEUE, ticket.ticket_id)
-        await Redis.delete_key(ticket.key)
+    if not ticket.inherited and not ticket.closed:
+        # A job can be granted before its coroutine first runs. Its done
+        # callback may release that unused grant, but never an entered lease.
+        if ticket.heartbeat is None:
+            await _release(ticket)
 
 
 @asynccontextmanager
@@ -293,32 +404,13 @@ async def ingestion_upload_slot(ticket: IngestionUploadTicket) -> AsyncIterator[
     if ticket.inherited:
         yield
         return
-    lease = None
     token = None
-    owner = current_task()
+    lease = None
     try:
-        while lease is None:
-            async with Redis.redis.lock(_LOCK, timeout=60, blocking_timeout=30):
-                waiting, active = await _snapshot_locked()
-                if ticket.closed or not any(tid == ticket.ticket_id for tid, _ in waiting):
-                    raise RuntimeError("Disk queue reservation expired or was cancelled")
-                available, _ = await _capacity(active)
-                candidate = None if any(data.get("size") is None for _, data in active) else choose_fitting(
-                    [(tid, data.get("size")) for tid, data in waiting], available, len(active))
-                if candidate == ticket.ticket_id:
-                    budget = available if ticket.size is None else reservation_bytes(ticket.size)
-                    lease = DiskLease(ticket.ticket_id, ticket.root, budget)
-                    await Redis.set_json(ticket.key, {"size": ticket.size, "root": str(ticket.root),
-                                                      "budget": budget}, ex=_TTL)
-                    await Redis.redis.zadd(_ACTIVE, {ticket.ticket_id: time()})
-                    await Redis.redis.zrem(_QUEUE, ticket.ticket_id)
-                    ticket.claimed = True
-            if lease is None:
-                await sleep(0.35)
-        if ticket.heartbeat is not None:
-            ticket.heartbeat.cancel()
-            await gather(ticket.heartbeat, return_exceptions=True)
-        ticket.heartbeat = create_task(_heartbeat(ticket, owner))
+        lease = await shield(ticket.ready)
+        if ticket.closed:
+            raise RuntimeError("Disk queue reservation cancelled")
+        ticket.heartbeat = create_task(_heartbeat(ticket, current_task(), lease))
         token = _held.set(lease)
         write_log("INFO", Database, "UPLOAD QUEUE", ticket.username or "system",
                   f"Admitted ticket={ticket.ticket_id} reserved_bytes={lease.budget}")
@@ -328,14 +420,11 @@ async def ingestion_upload_slot(ticket: IngestionUploadTicket) -> AsyncIterator[
             lease.stop.set()
         if token is not None:
             _held.reset(token)
-        ticket.closed = True
         if ticket.heartbeat is not None:
             ticket.heartbeat.cancel()
-            await gather(ticket.heartbeat, return_exceptions=True)
-        async with Redis.redis.lock(_LOCK, timeout=60, blocking_timeout=30):
-            await Redis.redis.zrem(_QUEUE, ticket.ticket_id)
-            await Redis.redis.zrem(_ACTIVE, ticket.ticket_id)
-            await Redis.delete_key(ticket.key)
+            await drain_task(ticket.heartbeat)
+        release = create_task(_release(ticket))
+        await drain_task(release)
         if lease is not None:
             write_log("INFO", Database, "UPLOAD QUEUE", ticket.username or "system",
                       f"Released disk reservation ticket={ticket.ticket_id}")

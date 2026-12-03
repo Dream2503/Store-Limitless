@@ -98,7 +98,10 @@ class RequestFlowLoggingMiddleware:
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     from core.ingestion.sources import warm_torrent_metadata_discovery, close_torrent_metadata_discovery
+    from core.ingestion.queue import start_disk_scheduler, stop_disk_scheduler
+    from backend.server.services.upload_state import shutdown_upload_workers
 
+    await start_disk_scheduler()
     try:
         # DHT bootstrap happens on native threads while the server is idle.
         # Android without libtorrent simply skips this optional initialization.
@@ -109,7 +112,11 @@ async def lifespan(application: FastAPI):
     try:
         yield
     finally:
-        close_torrent_metadata_discovery()
+        try:
+            await shutdown_upload_workers()
+        finally:
+            close_torrent_metadata_discovery()
+            await stop_disk_scheduler()
 
 
 app: FastAPI = FastAPI(lifespan=lifespan)

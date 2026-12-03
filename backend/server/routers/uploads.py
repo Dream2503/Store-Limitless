@@ -36,6 +36,8 @@ from core.ingestion.space_estimate import estimate_link_space
 from backend.server.services.upload_state import (
     cancel_upload_task,
     cancel_upload_job_state,
+    browser_ingress,
+    drain_browser_ingress,
     upload_operation_lock,
     upload_worker_active,
     cleanup_upload_artifacts,
@@ -220,8 +222,8 @@ async def upload_file(
     try:
         ticket = await enqueue_ingestion_upload(file_name, user.username, size=file_size,
                                                 ticket_id=job_id, root=file_path.parent)
-    except OSError as error:
-        await Redis.set(job_id, Progress(file_name, f"Upload failed: {error}", 0))
+    except Exception as error:
+        await Redis.set(job_id, Progress(file_name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
         await cleanup_upload_artifacts(job_id)
         return JSONResponse({"job_id": job_id})
 
@@ -253,6 +255,7 @@ async def upload_file(
                         producer.cancel()
                         from asyncio import gather
                         await gather(producer, return_exceptions=True)
+                    await drain_browser_ingress(job_id)
                     await cleanup_upload_artifacts(job_id)
         except CancelledError:
             latest = await get_upload_job_metadata(job_id)
@@ -1489,6 +1492,11 @@ async def upload_chunk(
     # staging bytes for queued jobs or trust a client-supplied larger total.
     if int(metadata.get("total") or 0) != total:
         raise HTTPException(status_code=409, detail="File size changed during upload")
+    async with browser_ingress(job_id):
+        return await _receive_upload_chunk(job_id, request, offset, total, user)
+
+
+async def _receive_upload_chunk(job_id: str, request: Request, offset: int, total: int, user: User) -> JSONResponse:
     session_key: str = upload_session_key(job_id)
     state: object = await Redis.get_json(session_key)
     if not isinstance(state, dict):
@@ -1540,7 +1548,7 @@ async def upload_chunk(
                 latest = await get_upload_job_metadata(job_id)
                 if latest and latest.get("paused"):
                     raise HTTPException(status_code=409, detail="Upload is paused")
-                if not latest or latest.get("cancelled") or latest.get("failed"):
+                if not latest or latest.get("cancelled") or latest.get("failed") or not await is_active_ticket(job_id):
                     raise HTTPException(status_code=409, detail="Upload is no longer accepting bytes")
                 await buffer.write(chunk)
                 position += len(chunk)
@@ -1990,7 +1998,7 @@ async def upload_link(
 
         except CancelledError:
             write_log("INFO", Database, "UPLOAD JOB", user.username, f"Background import cancelled job_id={job_id}")
-            return
+            raise
 
         except Exception as error:
             latest_metadata = await get_upload_job_metadata(job_id)

@@ -27,7 +27,7 @@ def _http_size(link: str, referer: str | None = None) -> int | None:
     try:
         with head(link, allow_redirects=True, headers=headers, timeout=(10, 20)) as response:
             length = response.headers.get("Content-Length")
-            if response.ok and length is not None and response.headers.get("Content-Encoding", "identity") == "identity":
+            if response.status_code == 200 and length is not None and response.headers.get("Content-Encoding", "identity").strip().lower() == "identity":
                 return max(0, int(length))
     except Exception:
         pass
@@ -36,7 +36,7 @@ def _http_size(link: str, referer: str | None = None) -> int | None:
                  allow_redirects=True, timeout=(10, 20)) as response:
             import re
             match = re.fullmatch(r"bytes 0-0/(\d+)", response.headers.get("Content-Range", ""))
-            if response.status_code == 206 and match and response.headers.get("Content-Encoding", "identity") == "identity":
+            if response.status_code == 206 and match and response.headers.get("Content-Encoding", "identity").strip().lower() == "identity":
                 return int(match.group(1))
     except Exception:
         pass

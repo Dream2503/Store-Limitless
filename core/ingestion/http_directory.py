@@ -26,6 +26,7 @@ from core.ingestion.sources import ensure_torrent_directory, safe_torrent_compon
 from core.transfers.progress import Progress
 from core.ingestion.groups import (new_group_id, start_group_member, group_file_slot,
                                    drain_group_members, probe_size)
+from core.ingestion.queue import ReservationSizeChanged
 
 
 MAX_DIRECTORY_PAGES = 200
@@ -263,7 +264,8 @@ def _parse_listing_size(value: object) -> int:
         return 0
     unit = match.group(2).casefold()
     powers = {"byte": 0, "bytes": 0, "b": 0, "kb": 1, "kib": 1, "mb": 2, "mib": 2, "gb": 3, "gib": 3, "tb": 4, "tib": 4, "pb": 5, "pib": 5, "eb": 6, "eib": 6}
-    return max(0, int(amount * (1000 ** powers.get(unit, 0))))
+    base = 1024 if unit.endswith("ib") else 1000
+    return max(0, int(amount * (base ** powers.get(unit, 0))))
 
 def _is_same_origin(left: str, right: str) -> bool:
     """Compare scheme, hostname, and effective port for two HTTP URLs."""
@@ -1146,114 +1148,129 @@ async def download_http_directory(
 
         try:
             item.update(status="connecting", message="Checking required disk space")
-            size = entry.size if entry.size > 0 else await probe_size(_http_size, entry.url, entry.referer)
-            if size is not None:
-                item.update(size=size, total=size, download_total=size, upload_total=size)
-                remote_file.size = size
-            async with group_file_slot(group_id, item, file.username, size):
-                async with aclosing(download_unprocessed_link(remote_file, entry.url, referer=entry.referer)) as download_stream:
-                    async for child_progress in download_stream:
-                        declared_download_size = max(0, int(child_progress.download_total or 0))
-                        # Only use a stable source-size declaration here. child_progress.total
-                        # can be the current growing-file size when Content-Length is absent;
-                        # treating it as the final size marks a still-running download complete.
-                        downloaded = max(0, int(child_progress.download_transfer or 0))
-                        uploaded = max(0, int(child_progress.transfer or 0))
-                        child_message = str(child_progress.message or "")
-                        waiting_for_slot = child_message.casefold().startswith(
-                            "waiting for an available transfer slot"
-                        )
-                        connecting = child_message.casefold().startswith("connecting to source")
-                        download_active = bool(child_progress.download_active)
-                        source_finished = not waiting_for_slot and not connecting and not download_active
+            # Listing badges are estimates, sometimes rounded or stale. Only
+            # source metadata can establish a bounded disk reservation.
+            size = await probe_size(_http_size, entry.url, entry.referer)
+            for attempt in range(3):
+                item.update(size=size or 0, total=size or 0, download_total=size or 0, upload_total=size or 0)
+                remote_file.size = size or 0
+                try:
+                    async with group_file_slot(group_id, item, file.username, size):
+                        async with aclosing(download_unprocessed_link(remote_file, entry.url, referer=entry.referer,
+                                                                            verify_reserved_size=True)) as download_stream:
+                            async for child_progress in download_stream:
+                                declared_download_size = max(0, int(child_progress.download_total or 0))
+                                # Only use a stable source-size declaration here. child_progress.total
+                                # can be the current growing-file size when Content-Length is absent;
+                                # treating it as the final size marks a still-running download complete.
+                                downloaded = max(0, int(child_progress.download_transfer or 0))
+                                uploaded = max(0, int(child_progress.transfer or 0))
+                                child_message = str(child_progress.message or "")
+                                waiting_for_slot = child_message.casefold().startswith(
+                                    "waiting for an available transfer slot"
+                                )
+                                connecting = child_message.casefold().startswith("connecting to source")
+                                download_active = bool(child_progress.download_active)
+                                source_finished = not waiting_for_slot and not connecting and not download_active
 
-                        # While the source is running, use its declared size or the
-                        # directory listing size. Once the producer stops, its final
-                        # download_total is authoritative even when the listing size
-                        # was stale or the server omitted Content-Length.
-                        download_size = max(entry.size, declared_download_size)
-                        if source_finished:
-                            download_size = declared_download_size or downloaded
+                                # While the source is running, use its declared size or the
+                                # directory listing size. Once the producer stops, its final
+                                # download_total is authoritative even when the listing size
+                                # was stale or the server omitted Content-Length.
+                                download_size = declared_download_size or (size or 0)
+                                if source_finished:
+                                    download_size = declared_download_size or downloaded
 
-                        download_complete = source_finished
-                        if download_size > 0:
-                            downloaded = min(downloaded, download_size)
-                            uploaded = min(uploaded, download_size)
-                        if waiting_for_slot:
-                            stage = "waiting_slot"
-                            message = "Waiting for an available transfer slot"
-                        elif connecting:
-                            stage = "connecting"
-                            message = "Connecting to source"
-                        elif uploaded > 0 and not download_complete:
-                            stage = "uploading"
-                            message = (
-                                f"Downloading + uploading · "
-                                f"{downloaded * 100 / download_size:.1f}% downloaded"
-                                if download_size else "Downloading + uploading"
-                            )
-                        elif uploaded > 0:
-                            stage = "uploading"
-                            message = (
-                                f"Uploading · {uploaded * 100 / max(1, download_size):.1f}%"
-                                if download_size else "Uploading"
-                            )
-                        elif download_complete:
-                            stage = "waiting_upload"
-                            message = "Download complete · waiting for upload"
-                        else:
-                            stage = "downloading"
-                            message = str(child_progress.message or "Downloading file")[:300]
+                                download_complete = source_finished
+                                if download_size > 0:
+                                    downloaded = min(downloaded, download_size)
+                                    uploaded = min(uploaded, download_size)
+                                if waiting_for_slot:
+                                    stage = "waiting_slot"
+                                    message = "Waiting for an available transfer slot"
+                                elif connecting:
+                                    stage = "connecting"
+                                    message = "Connecting to source"
+                                elif uploaded > 0 and not download_complete:
+                                    stage = "uploading"
+                                    message = (
+                                        f"Downloading + uploading · "
+                                        f"{downloaded * 100 / download_size:.1f}% downloaded"
+                                        if download_size else "Downloading + uploading"
+                                    )
+                                elif uploaded > 0:
+                                    stage = "uploading"
+                                    message = (
+                                        f"Uploading · {uploaded * 100 / max(1, download_size):.1f}%"
+                                        if download_size else "Uploading"
+                                    )
+                                elif download_complete:
+                                    stage = "waiting_upload"
+                                    message = "Download complete · waiting for upload"
+                                else:
+                                    stage = "downloading"
+                                    message = str(child_progress.message or "Downloading file")[:300]
 
-                        item_size = (
-                            download_size
-                            if source_finished
-                            else max(int(item.get("size") or 0), download_size)
-                        )
+                                item_size = (
+                                    download_size
+                                    if source_finished
+                                    else max(int(item.get("size") or 0), download_size)
+                                )
+                                item.update({
+                                    "name": target_path,
+                                    "path": target_path,
+                                    # While active, keep the stable advertised denominator. Once
+                                    # finished, replace it with the final size observed by the producer.
+                                    "size": item_size,
+                                    "total": item_size,
+                                    "transfer": uploaded,
+                                    "download_transfer": downloaded,
+                                    "download_total": download_size,
+                                    "download_complete": download_complete,
+                                    "upload_transfer": uploaded,
+                                    "upload_total": download_size,
+                                    "status": stage,
+                                    "message": message,
+                                })
+                                await sleep(0)
+
+                        item["_finalizing"] = True
+                        await remote_file.save()
+                        final_path = "/".join((listing.root_name, *relative_parts[:-1], remote_file.name))
+                        final_size = max(0, int(remote_file.size or 0))
                         item.update({
-                            "name": target_path,
-                            "path": target_path,
-                            # While active, keep the stable advertised denominator. Once
-                            # finished, replace it with the final size observed by the producer.
-                            "size": item_size,
-                            "total": item_size,
-                            "transfer": uploaded,
-                            "download_transfer": downloaded,
-                            "download_total": download_size,
-                            "download_complete": download_complete,
-                            "upload_transfer": uploaded,
-                            "upload_total": download_size,
-                            "status": stage,
-                            "message": message,
+                            "name": final_path,
+                            "path": final_path,
+                            "size": final_size,
+                            "total": final_size,
+                            "transfer": final_size,
+                            "download_transfer": final_size,
+                            "download_total": final_size,
+                            "download_complete": True,
+                            "upload_transfer": final_size,
+                            "upload_total": final_size,
+                            "download_speed": 0.0,
+                            "download_eta": None,
+                            "upload_speed": 0.0,
+                            "upload_eta": None,
+                            "status": "completed",
+                            "message": "Completed",
                         })
-                        await sleep(0)
-
-                item["_finalizing"] = True
-                await remote_file.save()
-                final_path = "/".join((listing.root_name, *relative_parts[:-1], remote_file.name))
-                final_size = max(0, int(remote_file.size or 0))
-                item.update({
-                    "name": final_path,
-                    "path": final_path,
-                    "size": final_size,
-                    "total": final_size,
-                    "transfer": final_size,
-                    "download_transfer": final_size,
-                    "download_total": final_size,
-                    "download_complete": True,
-                    "upload_transfer": final_size,
-                    "upload_total": final_size,
-                    "download_speed": 0.0,
-                    "download_eta": None,
-                    "upload_speed": 0.0,
-                    "upload_eta": None,
-                    "status": "completed",
-                    "message": "Completed",
-                })
-                write_log(
-                    "INFO", storage, "HTTP DIRECTORY", file.username,
-                    f"Imported HTTP directory file index={index} path={final_path!r} size={final_size}",
-                )
+                        write_log(
+                            "INFO", storage, "HTTP DIRECTORY", file.username,
+                            f"Imported HTTP directory file index={index} path={final_path!r} size={final_size}",
+                        )
+                    break
+                except ReservationSizeChanged as error:
+                    # The downloader checks response headers before writing or
+                    # uploading any bytes. Leaving the slot releases the old
+                    # reservation; the corrected size competes in the normal queue.
+                    if attempt == 2 or error.size == size:
+                        raise
+                    size = error.size
+                    item.update(status="waiting_slot", message="Rechecking disk space for actual file size")
+                    write_log("INFO", storage, "HTTP DIRECTORY", file.username,
+                              f"Requeueing file index={index}; {error}")
         except Exception as error:
             item.update({
                 "status": "error",

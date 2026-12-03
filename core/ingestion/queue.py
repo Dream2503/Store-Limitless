@@ -158,6 +158,26 @@ def guard_media_progress(*, merging: bool = False) -> None:
         guard_disk_space(needed)
 
 
+class ReservationSizeChanged(OSError):
+    """A source needs a different reservation before any payload is staged."""
+
+    def __init__(self, size: int | None, budget: int):
+        self.size = size
+        super().__init__(f"Source requires {'unknown' if size is None else size} bytes; reserved={budget} bytes")
+
+
+def require_staging_size(size: int | None) -> None:
+    """Validate the real response against its lease before starting the writer."""
+    lease = _held.get()
+    if lease is None:
+        raise RuntimeError("HTTP directory download has no disk reservation")
+    if size is None:
+        if lease.ticket_id not in _unknown_active:
+            raise ReservationSizeChanged(None, lease.budget)
+    elif reservation_bytes(size) > lease.budget:
+        raise ReservationSizeChanged(size, lease.budget)
+
+
 def guarded_write(destination, data: bytes):
     lease = _held.get()
     if lease is None:
@@ -166,7 +186,7 @@ def guarded_write(destination, data: bytes):
     with lease.guard:
         guard_disk_space(len(data))
         if _allocated(lease.root, logical=True) + len(data) > lease.budget:
-            raise OSError("Source exceeded its reserved disk capacity")
+            raise OSError(f"Source exceeded its reserved disk capacity (required={_allocated(lease.root, logical=True) + len(data)} bytes, reserved={lease.budget} bytes)")
         return destination.write(data)
 
 

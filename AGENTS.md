@@ -281,6 +281,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-03:** HTTP directory children now probe exact source sizes instead of reserving rounded listing badges (IEC units use base 1024). Verify actual GET/Drive size before staging; release and requeue mismatched reservations through normal global capacity admission, use exclusive admission for unknown lengths, retain disk guards and independent file concurrency. Live source validation pending.
+
 - **2026-12-03:** Android upload-state lock exceptions now come from the SQLite adapter instead of importing desktop-only redis-py. Local lock timeout and context-manager ownership errors follow the Redis client contract. Upload-worker and group cancellation checks support Python 3.10; scheduler timeout compatibility was fixed in the preceding commit. Android still uses SQLite and desktop still uses Redis. Runtime APK verification pending.
 
 - **2026-11-28:** Migrate CLOUD registration/discovery to `cdn.storelimitless.workers.dev`, retain direct Quick Tunnel API traffic and Vercel frontend, and generate stable cloud share URLs on the CDN. `webdav.storelimitless.workers.dev` maps root to /webdav/ with streaming and root-relative hrefs; direct DAV fallback remains. Workers KV stores a single tunnel record. `./build.sh proxy` deploys the Workers with the existing registration secret; the Vercel API deployment is retained only until live cutover validation. Preserve LOCAL mode, credentials, and direct uploads.

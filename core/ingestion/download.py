@@ -38,7 +38,7 @@ from core.ingestion.queue import (
     cancel_ingestion_upload,
     enqueue_ingestion_upload,
     ingestion_upload_slot,
-    staging_root, stop_staging, run_staging_thread, drain_task,
+    staging_root, stop_staging, run_staging_thread, drain_task, require_staging_size,
 )
 
 
@@ -147,6 +147,7 @@ async def download_unprocessed_link(
         link: str,
         initial_response: Response | None = None,
         referer: str | None = None,
+        *, verify_reserved_size: bool = False,
 ) -> AsyncGenerator[Progress]:
     """Download a direct HTTP(S)/Google Drive file and upload its growing data under one transfer slot."""
 
@@ -229,6 +230,8 @@ async def download_unprocessed_link(
             if is_google_drive:
                 if output is None:
                     raise RuntimeError("Google Drive download path was not initialized")
+                if verify_reserved_size:
+                    require_staging_size(total_size)
                 output.touch()
                 download_task = create_task(run_staging_thread(download_google_drive_file, link, output))
             else:
@@ -279,7 +282,16 @@ async def download_unprocessed_link(
                 except (TypeError, ValueError):
                     response_size = 0
 
-                total_size = max(total_size, response_size)
+                if verify_reserved_size:
+                    raw_length = response.headers.get("Content-Length", "").strip()
+                    exact_size = (int(raw_length) if response.status_code == 200
+                                  and raw_length.isascii() and raw_length.isdecimal()
+                                  and response.headers.get("Content-Encoding", "identity").strip().lower() == "identity"
+                                  else None)
+                    require_staging_size(exact_size)
+                    total_size = exact_size if exact_size is not None else 0
+                else:
+                    total_size = max(total_size, response_size)
                 output = temp_dir / file.name
                 output.touch()
                 download_response = cast("Response", response)

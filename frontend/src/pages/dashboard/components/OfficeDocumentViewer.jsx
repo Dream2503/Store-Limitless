@@ -245,6 +245,10 @@ export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName,r
         }
     },[count,data,resumeState,slideHeight,updateVisible,width,zoom]);
     useEffect(()=>{
+        if(resumeAppliedRef.current)handleScroll();
+    },[handleScroll,zoom]);
+
+    useEffect(()=>{
         const controller=new AbortController();let pkg=null,closed=false;
         setData(null);setError("");setIndex(0);setVisible({first:0,last:0});setZoom(1);
         currentIndex.current=0;requestedScroll.current=null;resumeAppliedRef.current=false;

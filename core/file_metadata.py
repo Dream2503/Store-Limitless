@@ -339,7 +339,7 @@ def vint(stream, keep_marker=False):
     return value
 
 
-def mkv_duration(stream, end):
+def mkv_info(stream, end):
     # Segment Info is normally near the beginning. Skip large clusters by size.
     def scan(start, stop, segment=False):
         pos = start
@@ -366,12 +366,17 @@ def mkv_duration(stream, end):
                     elif key == 0x4489 and size in (4,8):
                         duration = struct.unpack(">f" if size == 4 else ">d", stream.read(size))[0]
                     stream.seek(offset+size)
-                return duration*scale/1e9 if duration is not None else None
+                return scale, duration*scale/1e9 if duration is not None else None
             if length is None:
                 break
             pos = limit
         return None
     return scan(0,end)
+
+
+def mkv_duration(stream, end):
+    info = mkv_info(stream, end)
+    return info[1] if info else None
 
 
 def media_description(stream, ext, size):
@@ -585,6 +590,7 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                 def identify():
                     reader.seek(0)
                     return container_format(reader.read(4096))
+                detected = None
                 try:
                     detected = await asyncio.to_thread(identify)
                     report("First-byte container: " + (detected or "unrecognized"))
@@ -597,6 +603,43 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                     report("Last range read: " + reader.last_read_error)
                 if seconds is not None:
                     return duration_label(seconds)
+                if detected == "matroska" and reader.received < budget:
+                    def tail_estimate():
+                        from core.matroska_tail import estimate_tail_duration
+                        stream = io.BufferedReader(reader, buffer_size=BLOCK)
+                        try:
+                            info = mkv_info(stream, file.size)
+                            return estimate_tail_duration(stream, file.size, info[0]) if info else None
+                        finally:
+                            stream.detach()
+                    try:
+                        estimate = await asyncio.to_thread(tail_estimate)
+                        if estimate is not None:
+                            label = duration_label(estimate)
+                            if label:
+                                report("Estimated duration from final complete Matroska cluster")
+                                return "~" + label
+                        report("No complete terminal Matroska cluster found")
+                    except Exception as exc:
+                        report("Matroska tail inspection: " + type(exc).__name__)
+                elif detected is None:
+                    def inspect_prefix():
+                        reader.seek(0)
+                        data = reader.read(min(file.size, 1024 * 1024))
+                        if not data:
+                            return "empty file prefix"
+                        if not any(data):
+                            return "first inspected MiB is entirely zero-filled"
+                        from core.matroska_tail import CLUSTER
+                        if data.find(b"\x1a\x45\xdf\xa3", 1) >= 0:
+                            return "EBML signature inside prefix, not at file start"
+                        if CLUSTER in data:
+                            return "Matroska cluster signature present but initial header is missing"
+                        return "no recognized media header in inspected prefix"
+                    try:
+                        report(await asyncio.to_thread(inspect_prefix))
+                    except Exception as exc:
+                        report("Prefix inspection: " + type(exc).__name__)
             if reader.received >= budget:
                 report("Network inspection budget exhausted")
             return None

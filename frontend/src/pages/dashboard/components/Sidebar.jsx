@@ -1,5 +1,5 @@
 import {NAV_ITEMS} from "../constants.js";
-import {formatFileSize} from "../utils.js";
+import {canClearLocalTransferCache, formatFileSize} from "../utils.js";
 
 export default function Sidebar({activeTab, onTabSelect, onLogout, onClearCache, onUploadClick, onCreateFolderClick, onStorageClick, onLibraryClick, onSessionsClick, storageUsed}) {
     return (<nav className="flex h-[100dvh] max-h-[100dvh] w-60 min-h-0 flex-col border-r border-[#2e2e2e] bg-[#171717]">
@@ -79,7 +79,7 @@ export default function Sidebar({activeTab, onTabSelect, onLogout, onClearCache,
 
             <div className="flex flex-col gap-0.5 border-t border-[#2e2e2e] pt-3">
                 <button type="button" onClick={onSessionsClick} className="flex h-8 items-center gap-2.5 rounded-md px-2.5 text-sm text-[#898989] hover:bg-white/5 hover:text-[#fafafa]"><span className="material-symbols-outlined text-[18px]" aria-hidden="true">devices</span>Signed-in devices</button>
-                {typeof window !== "undefined" && typeof window.AndroidTransfers?.clearTransferCache === "function" && <button
+                {canClearLocalTransferCache() && <button
                     type="button"
                     onClick={onClearCache}
                     className="flex h-8 items-center gap-2.5 rounded-md px-2.5 text-sm text-[#898989] transition-colors hover:bg-white/5 hover:text-[#fafafa]"

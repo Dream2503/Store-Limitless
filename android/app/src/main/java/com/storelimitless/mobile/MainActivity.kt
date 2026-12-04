@@ -985,10 +985,12 @@ class MainActivity : Activity() {
     }
 
     private fun requestTransferCacheClear(accessToken: String) {
+        if (BackendSelection.isRemote) return
         Thread({
             var connection: HttpURLConnection? = null
             try {
-                connection = (URL("${BackendSelection.apiBase}/auth/cache").openConnection() as HttpURLConnection).apply {
+                if (BackendSelection.isRemote) return@Thread
+                connection = (URL("${BackendSelection.LOCAL_API}/auth/cache").openConnection() as HttpURLConnection).apply {
                     requestMethod = "DELETE"
                     connectTimeout = 10_000
                     readTimeout = 30_000
@@ -1341,17 +1343,19 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun clearTransferCache(accessToken: String) {
+            if (BackendSelection.isRemote) return
             if (accessToken.isBlank()) {
                 runOnUiThread { showMessage("Sign in before clearing the transfer cache.") }
                 return
             }
 
             runOnUiThread {
+                if (BackendSelection.isRemote) return@runOnUiThread
                 AlertDialog.Builder(this@MainActivity)
                     .setTitle("Clear transfer cache?")
                     .setMessage(
                         "This removes reusable downloaded storage chunks from transfer/cached. " +
-                            "This affects the selected backend (${if (BackendSelection.isRemote) "hosted server" else "this phone"}). " +
+                            "This affects only the local server on this phone. " +
                             "SQLite, backups, active transfer files, upload/download sessions, and stored files are kept."
                     )
                     .setNegativeButton("Cancel", null)

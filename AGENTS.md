@@ -281,6 +281,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-04:** Restrict Android Clear cache to localhost mode via the existing isHostedBackend bridge, hide on hosted/ordinary browser clients, guard the native entry and pin its DELETE request to LOCAL_API. Separate library metadata-save errors from pagination-load errors. Browser/APK runtime testing pending.
+
 - **2026-12-04:** Videos library loads successive batches automatically in one continuous scrollable list; preserve loaded rows on request failure, retry the failed batch, deduplicate IDs, and reset on search/tab changes. Library sidebar action now sits directly below Trash in the main navigation group. Other tabs retain manual pagination. Frontend-only; browser/device validation pending.
 
 - **2026-12-04:** Python 3.10 compatibility audit: the bounded binary-stream producer/consumer uses a structured gather/cancel/drain fallback when asyncio.TaskGroup is unavailable. Modern Python keeps TaskGroup. Source closure and acknowledgement draining remain bounded by existing transfer callbacks. Native integration test pending.

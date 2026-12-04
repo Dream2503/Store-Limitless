@@ -21,7 +21,7 @@ import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
 import {syncClipboardCache} from "./dashboard/clipboardCache.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
 import {drawerBackdropTap, drawerProgress, sidebarSwipe} from "./dashboard/mobileGestures.js";
-import {compareFileIds, decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, logoutAuthSession, makeSelectionViewKey, zipSelectionName} from "./dashboard/utils.js";
+import {canClearLocalTransferCache, compareFileIds, decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, logoutAuthSession, makeSelectionViewKey, zipSelectionName} from "./dashboard/utils.js";
 
 /** @typedef {"files" | "trash"} DashboardTab */
 /** @typedef {{icon: string, color: string}} FileIconStyle */
@@ -161,7 +161,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
 
     const handleClearTransferCache = useCallback(() => {
         const bridge = window.AndroidTransfers;
-        if (typeof bridge?.clearTransferCache !== "function") return;
+        if (!canClearLocalTransferCache()) return;
         bridge.clearTransferCache(getToken() || "");
     }, []);
 

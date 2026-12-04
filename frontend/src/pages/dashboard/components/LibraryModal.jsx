@@ -58,6 +58,7 @@ export default function LibraryModal({onClose, onOpen}) {
     const [more, setMore] = useState(false);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
+    const [saveError, setSaveError] = useState("");
     const [refresh, setRefresh] = useState(0);
     const [editing, setEditing] = useState(null);
     const [tags, setTags] = useState("");
@@ -75,7 +76,7 @@ export default function LibraryModal({onClose, onOpen}) {
         let hasMore = true;
         let failed = false;
         let started = false;
-        setLoading(true); setError(""); setItems([]); setMore(false);
+        setLoading(true); setError(""); setSaveError(""); setItems([]); setMore(false);
         if (scrollRef.current) scrollRef.current.scrollTop = 0;
 
         const current = () => !controller.signal.aborted && token === getToken();
@@ -159,7 +160,7 @@ export default function LibraryModal({onClose, onOpen}) {
 
     async function save(id, patch) {
         if (busy.current) return;
-        busy.current = true; setSaving(true); setError("");
+        busy.current = true; setSaving(true); setSaveError("");
         try {
             const updated = await updateFileActivity(id, patch);
             setEditing(null);
@@ -168,7 +169,7 @@ export default function LibraryModal({onClose, onOpen}) {
             if (videos && !(patch.tags !== undefined && search.trim())) {
                 setItems(previous => previous.map(item => String(item.id) === String(id) ? {...item, ...updated} : item));
             } else setRefresh(value => value + 1);
-        } catch (err) { setError(err.message); }
+        } catch (err) { setSaveError(err.message || "Could not save file activity."); }
         finally { busy.current = false; setSaving(false); }
     }
 
@@ -184,6 +185,7 @@ export default function LibraryModal({onClose, onOpen}) {
             </div>
             <div className="px-3 pb-3"><input aria-label="Search library" value={search} onChange={e => {setSearch(e.target.value); setPage(0);}} maxLength={200} placeholder="Search names or tags" className="w-full rounded-md border border-[#363636] bg-white/5 p-2 text-sm outline-none focus:border-[#3ecf8e]"/></div>
             {error && <div role="alert" className="px-4 pb-2 text-sm text-[#ff7278]">{error} <button type="button" className="underline" onClick={() => { if (videos && loadMoreRef.current) loadMoreRef.current(true); else setRefresh(v=>v+1); }}>Retry</button></div>}
+            {saveError && <div role="alert" className="px-4 pb-2 text-sm text-[#ff7278]">{saveError}</div>}
             <div ref={scrollRef} onScroll={videos ? loadNearBottom : undefined} className="min-h-0 flex-1 overflow-y-auto px-3" aria-busy={loading}>
                 {loading && (!videos || !items.length) ? <p className="p-6 text-center text-sm text-[#898989]">Loading library…</p> : !items.length ? <p className="p-6 text-center text-sm text-[#898989]">{error ? "Library unavailable." : "No matching files. Open a file to add it to Recent or mark it as a favorite."}</p> : items.map(item => <div key={item.id} className="border-b border-[#303030] py-2">
                     <div className="flex items-center gap-2">

@@ -217,3 +217,15 @@ export function compareFileIds(left, right) {
     if (b === null) return 1;
     return a < b ? -1 : 1;
 }
+
+// The native selector is authoritative on current APKs. Unknown modes fail closed.
+export function canClearLocalTransferCache() {
+    if (typeof window === "undefined") return false;
+    const bridge = window.AndroidTransfers;
+    if (typeof bridge?.clearTransferCache !== "function" || typeof bridge.isHostedBackend !== "function") return false;
+    try {
+        return bridge.isHostedBackend() === false;
+    } catch {
+        return false;
+    }
+}

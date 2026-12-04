@@ -191,6 +191,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
         setPageError("");
         setPageSizes([]);
         setPageNumber(1);
+        setVisibleRange({first: 0, last: 5});
         setPageInput("1");
 
         if (!streamUrl) return () => controller.abort();
@@ -572,8 +573,10 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                     className="relative"
                     style={{width: layout.width, height: pageGeometry.height}}
                 >
-                    {Array.from({length: Math.max(0, visibleRange.last - visibleRange.first)}, (_, offset) => {
-                        const index = visibleRange.first + offset;
+                    {Array.from({
+                        length: Math.max(0, Math.min(pageCount, visibleRange.last) - Math.min(pageCount, visibleRange.first)),
+                    }, (_, offset) => {
+                        const index = Math.min(pageCount, visibleRange.first) + offset;
                         return <PDFPageCanvas
                             key={index + 1}
                             documentProxy={documentProxy}

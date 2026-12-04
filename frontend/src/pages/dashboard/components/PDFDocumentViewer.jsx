@@ -155,6 +155,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
     const [zoom, setZoom] = useState(1);
     const [fitToWidth, setFitToWidth] = useState(true);
     const [containerWidth, setContainerWidth] = useState(0);
+    const [containerHeight, setContainerHeight] = useState(0);
     const layout = useMemo(() => pdfLayout(pageSizes, containerWidth, fitToWidth ? 1 : zoom), [pageSizes, containerWidth, fitToWidth, zoom]);
     const pageGeometry = useMemo(() => layout ? pdfPageOffsets(layout.pages) : {offsets: [], height: 0}, [layout]);
     const containerRef = useRef(null);
@@ -275,6 +276,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             const style = window.getComputedStyle(container);
             const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
             setContainerWidth(Math.max(0, Math.floor(container.clientWidth - padding)));
+            setContainerHeight(container.clientHeight);
         };
         updateWidth();
 
@@ -373,7 +375,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
 
     useEffect(() => {
         if (resumeAppliedRef.current) updateCurrentPage();
-    }, [fitToWidth, updateCurrentPage, zoom]);
+    }, [containerHeight, fitToWidth, updateCurrentPage, zoom]);
 
     const goToPage = useCallback((value) => {
         const parsed = Number.parseInt(String(value), 10);

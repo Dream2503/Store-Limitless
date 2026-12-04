@@ -216,6 +216,7 @@ async def main() -> None:
     frontend_task: Task[None] | None = None
     server: Server | None = None
     server_task: Task[None] | None = None
+    registration_task: Task[None] | None = None
     cloudflare_processes: list[Popen[str]] = []
     discord_thread: Thread | None = None
     browser_setup_thread: Thread | None = None
@@ -339,7 +340,10 @@ async def main() -> None:
         write_log("INFO", Database, "LIFECYCLE", "server", "API and disk scheduler ready")
 
         if HOST == "CLOUD":
-            await to_thread(register_cloudflare_backend_tunnel, api_url)
+            async def publish_tunnel() -> None:
+                while not await to_thread(register_cloudflare_backend_tunnel, api_url):
+                    await sleep(5)
+            registration_task = create_task(publish_tunnel(), name="storelimitless-tunnel-registration")
 
         if HOST == "LOCAL":
             if frozen:
@@ -478,6 +482,10 @@ async def main() -> None:
 
         if frontend_server is not None:
             frontend_server.should_exit = True
+
+        if registration_task is not None:
+            registration_task.cancel()
+            await gather(registration_task, return_exceptions=True)
 
         background_tasks: list[Task[None]] = [task for task in (server_task, frontend_task) if task is not None]
 

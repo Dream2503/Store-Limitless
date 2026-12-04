@@ -38,6 +38,11 @@ internal object ExternalFileOpener {
             "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
             "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             "pdf" -> "application/pdf"
+            "mkv" -> "video/x-matroska"
+            "m4v" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "mka" -> "audio/x-matroska"
+            "eac3" -> "audio/eac3"
             else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                 ?: fallback.substringBefore(';').takeIf { Regex("[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+").matches(it) }
                 ?: "application/octet-stream"

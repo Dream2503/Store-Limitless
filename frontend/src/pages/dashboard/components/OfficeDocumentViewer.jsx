@@ -13,10 +13,10 @@ function color(node,theme={}) {
 }
 function wordStyle(p) {
     const r=child(p,"rPr");
-    const size=num(val(r,"sz"),22)/2;
+    const size=val(r,"sz") == null ? null : num(val(r,"sz"),22)/2;
     return {fontWeight:on(r,"b")?700:undefined,fontStyle:on(r,"i")?"italic":undefined,
         textDecoration:[on(r,"u")?"underline":"",on(r,"strike")?"line-through":""].filter(Boolean).join(" ")||undefined,
-        color:hex(val(r,"color")),fontSize:clamp(size,6,96)+"pt"};
+        color:hex(val(r,"color")),fontSize:size == null ? undefined : clamp(size,6,96)+"pt"};
 }
 async function wordRun(run,pkg,rels) {
     const values=[];
@@ -71,22 +71,43 @@ function slideTheme(xml) {
     for(const item of children(scheme)) result[item.localName]=hex(attr(child(item,"srgbClr"),"val"))||hex(attr(child(item,"sysClr"),"lastClr"));
     return {...result,tx1:result.dk1||"#111111",tx2:result.dk2||"#444444",bg1:result.lt1||"#ffffff",bg2:result.lt2||"#eeeeee"};
 }
-function slideParagraph(p,theme) {
+function slideParagraph(p,theme,defaultSize=18) {
     const props=child(p,"pPr"), def=child(props,"defRPr");
     return {align:align(attr(props,"algn")),bullet:attr(child(props,"buChar"),"char"),runs:children(p).filter(x=>["r","fld","br"].includes(x.localName)).map(run=>{
         if(run.localName==="br")return {break:true};
         const r=child(run,"rPr");
-        return {text:child(run,"t")?.textContent||"",color:color(child(r,"solidFill"),theme)||color(child(def,"solidFill"),theme),size:clamp(num(attr(r,"sz")||attr(def,"sz"),1800)/100,6,180),bold:attr(r,"b")==="1",italic:attr(r,"i")==="1",underline:attr(r,"u")&&attr(r,"u")!=="none"};
+        return {text:child(run,"t")?.textContent||"",color:color(child(r,"solidFill"),theme)||color(child(def,"solidFill"),theme),size:clamp(num(attr(r,"sz")||attr(def,"sz"),defaultSize*100)/100,6,180),bold:attr(r,"b")==="1",italic:attr(r,"i")==="1",underline:attr(r,"u")&&attr(r,"u")!=="none"};
     })};
 }
 async function slideData(pkg,path,theme) {
     const xml=await pkg.xml(path), rels=await pkg.relationships(path);
     if(!xml) throw Error("Slide data is missing.");
-    const shapes=descendants(xml,"spTree")[0], background=color(descendants(child(child(xml,"cSld"),"bg"),"solidFill")[0],theme)||theme.bg1||"#fff";
+    const layoutPath=[...rels.values()].find(p=>/^ppt\/slideLayouts\/[^/]+\.xml$/.test(p));
+    const layout=layoutPath?await pkg.xml(layoutPath):null;
+    const layoutRels=layoutPath?await pkg.relationships(layoutPath):new Map();
+    const masterPath=[...layoutRels.values()].find(p=>/^ppt\/slideMasters\/[^/]+\.xml$/.test(p));
+    const master=masterPath?await pkg.xml(masterPath):null;
+    const masterRels=masterPath?await pkg.relationships(masterPath):new Map();
+    const themePath=[...masterRels.values()].find(p=>/^ppt\/theme\/[^/]+\.xml$/.test(p));
+    if(themePath) theme=slideTheme(await pkg.xml(themePath));
+    const shapes=descendants(xml,"spTree")[0];
+    const placeholder=node=>descendants(node,"ph")[0];
+    const matchPlaceholder=(root,ph)=>{
+        if(!ph)return null;
+        const idx=attr(ph,"idx"),type=attr(ph,"type")||"obj";
+        const candidates=children(descendants(root,"spTree")[0],"sp");
+        return candidates.find(n=>idx!=null&&attr(placeholder(n),"idx")===idx)
+            ||candidates.find(n=>placeholder(n)&&(attr(placeholder(n),"type")||"obj")===type)
+            ||(type==="ctrTitle"?candidates.find(n=>attr(placeholder(n),"type")==="title"):null);
+    };
+    const transformOf=node=>child(child(node,"spPr"),"xfrm")||child(node,"xfrm");
+    const backgroundOf=root=>color(descendants(child(child(root,"cSld"),"bg"),"solidFill")[0],theme);
+    const background=backgroundOf(xml)||backgroundOf(layout)||backgroundOf(master)||theme.bg1||"#fff";
     const items=[];
     for(const node of children(shapes)) {
         if(!["sp","pic","graphicFrame"].includes(node.localName)) continue;
-        const props=child(node,"spPr"), transform=child(props,"xfrm")||child(node,"xfrm");
+        const ph=placeholder(node), inherited=matchPlaceholder(layout,ph), masterShape=matchPlaceholder(master,placeholder(inherited)||ph);
+        const props=child(node,"spPr"), transform=transformOf(node)||transformOf(inherited)||transformOf(masterShape);
         if(!transform) continue;
         const off=child(transform,"off"),ext=child(transform,"ext");
         const x=num(attr(off,"x")),y=num(attr(off,"y")),w=num(attr(ext,"cx")),h=num(attr(ext,"cy"));
@@ -100,7 +121,9 @@ async function slideData(pkg,path,theme) {
             if(table)items.push({...box,table:children(table,"tr").map(row=>children(row,"tc").map(cell=>descendants(cell,"t").map(t=>t.textContent).join(" ")))});
         }else{
             const tx=child(node,"txBody");
-            items.push({...box,paragraphs:children(tx,"p").map(p=>slideParagraph(p,theme)),ellipse:attr(child(props,"prstGeom"),"prst")==="ellipse"});
+            const phType=attr(ph,"type")||"obj";
+            const defaultSize=["title","ctrTitle"].includes(phType)?32:18;
+            items.push({...box,paragraphs:children(tx,"p").map(p=>slideParagraph(p,theme,defaultSize)),ellipse:attr(child(props,"prstGeom"),"prst")==="ellipse"});
         }
     }
     return {background,items};

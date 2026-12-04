@@ -1293,6 +1293,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun openExternalFile(streamUrl: String, filename: String, mimeType: String, streamMedia: Boolean) {
+            if (streamMedia) nativeMedia3Controller.pause()
             ExternalFileOpener.open(this@MainActivity, streamUrl, filename, mimeType, streamMedia)
         }
 

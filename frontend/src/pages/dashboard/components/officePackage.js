@@ -25,6 +25,7 @@ export class OfficePackage {
         this.view = new DataView(buffer);
         this.parts = new Map();
         this.urls = new Map();
+        this.xmlCache = new Map();
         this.expanded = 0;
         this.closed = false;
         const u16 = i => this.view.getUint16(i, true), u32 = i => this.view.getUint32(i, true);
@@ -76,6 +77,12 @@ export class OfficePackage {
         return result;
     }
     async xml(name) {
+        if(this.xmlCache.has(name)) return this.xmlCache.get(name);
+        const pending=this.readXml(name);
+        this.xmlCache.set(name,pending);
+        try {return await pending;} catch(error) {this.xmlCache.delete(name);throw error;}
+    }
+    async readXml(name) {
         const bytes=await this.part(name);
         if (!bytes) return null;
         const source=decoder.decode(bytes);
@@ -111,6 +118,7 @@ export class OfficePackage {
         this.closed=true;
         for (const url of this.urls.values()) URL.revokeObjectURL(url);
         this.urls.clear();
+        this.xmlCache.clear();
     }
 }
 export async function fetchOfficePackage(url, signal) {

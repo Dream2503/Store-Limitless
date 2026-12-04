@@ -373,6 +373,10 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
         if (!state) return;
     }, [documentProxy, fitToWidth, layout, pageCount, prefetch, resumeState, zoom]);
 
+    useEffect(() => {
+        if (resumeAppliedRef.current) updateCurrentPage();
+    }, [fitToWidth, updateCurrentPage, zoom]);
+
     const goToPage = useCallback((value) => {
         const parsed = Number.parseInt(String(value), 10);
         if (!Number.isFinite(parsed) || pageCount < 1) {

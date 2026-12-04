@@ -13,12 +13,22 @@ import shutil
 import struct
 import subprocess
 import zipfile
+from weakref import WeakKeyDictionary
 from collections import OrderedDict
 from pathlib import Path
 from xml.etree import ElementTree
 
 BLOCK = 128 * 1024
 DEFAULT_REMOTE_BUDGET = 32 * 1024 * 1024
+_LOCAL_SLOTS = WeakKeyDictionary()
+_REMOTE_SLOTS = WeakKeyDictionary()
+
+
+def inspection_slots(table, capacity):
+    loop = asyncio.get_running_loop()
+    if loop not in table:
+        table[loop] = asyncio.Semaphore(capacity)
+    return table[loop]
 TEXT_EXTENSIONS = set("""txt text log csv tsv json jsonl xml yaml yml toml ini cfg conf env
 html htm css scss sass js jsx mjs cjs ts tsx py pyw ipynb c h cc cpp cxx hpp hh hxx rs go java kt kts
 swift rb php sh bash zsh fish sql r lua pl pm ex exs erl hrl hs lhs scala sc dart vue svelte
@@ -294,11 +304,13 @@ def mkv_duration(stream, end):
 
 def media_description(stream, ext, size):
     seconds = None
-    if ext in {"mp4","m4a","m4v","mov","3gp"}:
+    head = stream.read(12)
+    stream.seek(0)
+    if ext in {"mp4","m4a","m4v","mov","3gp"} or head[4:8] == b"ftyp":
         seconds = mp4_duration(stream,size)
-    elif ext in {"mkv","webm","mka"}:
+    elif ext in {"mkv","webm","mka"} or head.startswith(b"\x1a\x45\xdf\xa3"):
         seconds = mkv_duration(stream,size)
-    elif ext == "avi":
+    elif ext == "avi" or (head.startswith(b"RIFF") and head[8:12] == b"AVI "):
         header = stream.read(min(size, 256*1024))
         index = header.find(b"avih")
         if index >= 0 and len(header) >= index+28:
@@ -359,7 +371,8 @@ async def describe_local(path, name, mime, size):
             except Exception:
                 pass
         return None
-    return await asyncio.to_thread(run)
+    async with inspection_slots(_LOCAL_SLOTS, 4):
+        return await asyncio.to_thread(run)
 
 
 class RemoteMetadataReader(io.RawIOBase):
@@ -448,9 +461,10 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET):
     def run():
         with io.BufferedReader(reader,buffer_size=BLOCK) as stream:
             return describe(stream,file.name,file.type,file.size)
-    try:
-        return await asyncio.wait_for(asyncio.to_thread(run),timeout=120)
-    except Exception:
-        return None
-    finally:
-        reader.stopped = True
+    async with inspection_slots(_REMOTE_SLOTS, 4):
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(run),timeout=120)
+        except Exception:
+            return None
+        finally:
+            reader.stopped = True

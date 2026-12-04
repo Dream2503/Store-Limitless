@@ -330,7 +330,12 @@ async def download_unprocessed_link(
             raise RuntimeError("Source download completed without an output path")
 
         file.size = output.stat().st_size
+        original_type = file.type
         file.type = get_file_mime_type(file.name, response_type or file.type or "application/octet-stream")
+        if file.description is None and file.type != original_type:
+            from core.file_metadata import describe_local
+            file.description = await describe_local(output, file.name, file.type, file.size)
+            file.metadata_checked = True
         file.modified_at = datetime.now(timezone.utc)
         write_log(
             "INFO", storage, "UPLOAD", file.username,

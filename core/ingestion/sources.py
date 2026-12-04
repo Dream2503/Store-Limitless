@@ -1611,7 +1611,15 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                             item.update(status="uploading", message="Finalizing upload")
                             refresh()
                             models[index].links = [results[index][number] for number in range(1, expected_parts[index] + 1)]
-                            await models[index].save()
+                            # All parts have been verified and acknowledged; use the existing
+                            # local file instead of reading it back from Discord.
+                            from core.file_metadata import describe_local
+                            model = models[index]
+                            local_path = paths[index]
+                            if local_path.is_file() and not local_path.is_symlink() and local_path.resolve().is_relative_to(temp_dir):
+                                model.description = await describe_local(local_path, model.name, model.type, model.size)
+                                model.metadata_checked = True
+                            await model.save()
                             if first_saved_id is None:
                                 first_saved_id = models[index].id
                                 file.id = first_saved_id

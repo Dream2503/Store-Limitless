@@ -335,6 +335,10 @@ class File(StoreLimitlessModel):
         expected_parts = (staged.size + Discord.MAX_SIZE - 1) // Discord.MAX_SIZE
         if staged.size < 0 or len(staged.links) != expected_parts:
             raise OSError("Replacement upload has incomplete storage parts")
+        if staged.description is None and not staged.metadata_checked:
+            from core.file_metadata import describe_remote
+            staged.description = await describe_remote(staged)
+            staged.metadata_checked = True
         previous_modified = self.modified_at
         modified = datetime.now(timezone.utc)
         lock = _FILE_LINK_UPDATE_LOCKS.setdefault((self.username, self.id), Lock())

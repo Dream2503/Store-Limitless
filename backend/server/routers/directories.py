@@ -711,6 +711,7 @@ async def replace_text_file_content(
         total_size = 0
         previous_links = list(file.links)
         previous_size = file.size
+        previous_description = file.description
         previous_modified_at = file.modified_at
 
         try:
@@ -747,6 +748,7 @@ async def replace_text_file_content(
                 "id": fid,
                 "name": file.name,
                 "size": file.size,
+                "description": file.description,
                 "chunks": len(file.links),
                 "modified_at": file.modified_at.isoformat(),
             })
@@ -754,11 +756,13 @@ async def replace_text_file_content(
         except HTTPException:
             file.links = previous_links
             file.size = previous_size
+            file.description = previous_description
             file.modified_at = previous_modified_at
             raise
         except Exception as error:
             file.links = previous_links
             file.size = previous_size
+            file.description = previous_description
             file.modified_at = previous_modified_at
             write_log("ERROR", Database, "EDIT FILE", user.username, f"Failed to save edited file id={fid}: {error}")
             raise HTTPException(status_code=502, detail="The edited file could not be uploaded to storage") from error

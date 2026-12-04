@@ -30,6 +30,8 @@ class File(StoreLimitlessModel):
     name: str
     type: str
     size: int
+    description: str | None = None
+    metadata_checked: bool = Field(default=False, exclude=True)
     modified_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     deleted_at: datetime | None = None
     links: list[tuple[str, str | None]]
@@ -117,8 +119,8 @@ class File(StoreLimitlessModel):
 
                 inserted = connection.execute(
                     """
-                    INSERT INTO files (directory_id, name, type, size, modified_at, links, deleted_at, username)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO files (directory_id, name, type, size, modified_at, links, deleted_at, username, description)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id, public_slug;
                     """,
                     (
@@ -130,6 +132,7 @@ class File(StoreLimitlessModel):
                         Jsonb(self.links),
                         self.deleted_at,
                         self.username,
+                        self.description,
                     ),
                 ).fetchone()
 
@@ -151,6 +154,10 @@ class File(StoreLimitlessModel):
         Cache the saved file in Redis after the database transaction commits.
         """
 
+        if self.description is None and not self.metadata_checked:
+            from core.file_metadata import describe_remote
+            self.description = await describe_remote(self)
+            self.metadata_checked = True
         await to_thread(self._save_to_database)
 
         try:
@@ -242,11 +249,11 @@ class File(StoreLimitlessModel):
         if include_links and not self.links_loaded:
             raise ValueError("Cannot update content without loading chunk references")
 
-        link_assignment = ", links = %s" if include_links else ""
+        link_assignment = ", links = %s, description = %s" if include_links else ""
         params = (self.directory_id, self.name, self.type, self.size,
                   self.modified_at, self.deleted_at)
         if include_links:
-            params += (Jsonb(self.links),)
+            params += (Jsonb(self.links), self.description)
         params += (self.id, self.username)
 
         with POOL.connection() as connection:
@@ -278,7 +285,7 @@ class File(StoreLimitlessModel):
                         params = (self.directory_id, self.name, self.type, self.size,
                                   self.modified_at, self.deleted_at)
                         if include_links:
-                            params += (Jsonb(self.links),)
+                            params += (Jsonb(self.links), self.description)
                         params += (self.id, self.username)
                 updated = connection.execute(
                     f"""
@@ -291,13 +298,14 @@ class File(StoreLimitlessModel):
                         deleted_at = %s
                         {link_assignment}
                     WHERE id = %s AND username = %s
-                    RETURNING public_slug, jsonb_array_length(links) AS total_parts;
+                    RETURNING public_slug, description, jsonb_array_length(links) AS total_parts;
                     """,
                     params,
                 ).fetchone()
                 if updated is None:
                     raise ValueError("File no longer exists for this user")
                 self.public_slug = str(updated["public_slug"])
+                self.description = updated["description"]
                 connection.commit()
             except Exception as e:
                 connection.rollback()
@@ -337,12 +345,12 @@ class File(StoreLimitlessModel):
                         row = connection.execute(
                             """
                             UPDATE files
-                            SET size = %s, type = %s, links = %s, modified_at = %s
+                            SET size = %s, type = %s, links = %s, modified_at = %s, description = %s
                             WHERE id = %s AND username = %s AND directory_id = %s
                               AND name = %s AND modified_at = %s AND deleted_at IS NULL
                             RETURNING public_slug;
                             """,
-                            (staged.size, staged.type, Jsonb(staged.links), modified,
+                            (staged.size, staged.type, Jsonb(staged.links), modified, staged.description,
                              self.id, self.username, self.directory_id, self.name, previous_modified),
                         ).fetchone()
                         if row is None:
@@ -356,6 +364,7 @@ class File(StoreLimitlessModel):
             self.public_slug = await to_thread(commit)
             self.size = staged.size
             self.type = staged.type
+            self.description = staged.description
             self.links = list(staged.links)
             self.links_loaded = True
             self.modified_at = modified

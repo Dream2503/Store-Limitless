@@ -319,6 +319,11 @@ try:
 
             """
                 )
+        description_ready = """SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='files' AND a.attname='description' AND a.attnum>0 AND NOT a.attisdropped) AS ready"""
+        if not connection.execute(description_ready).fetchone()["ready"]:
+            connection.execute("SELECT pg_advisory_xact_lock(1968347106)")
+            if not connection.execute(description_ready).fetchone()["ready"]:
+                connection.execute("ALTER TABLE public.files ADD COLUMN IF NOT EXISTS description TEXT")
         _ensure_session_schema(connection)
         session_agent_ready = """
             SELECT EXISTS (

@@ -24,3 +24,8 @@ aiohttp==3.9.1
 multidict==6.0.4
 frozenlist==1.4.0
 yarl==1.9.3
+
+# Pure-Python metadata parsers; no Android native extensions required.
+pypdf>=5,<7
+mutagen>=1.47,<2
+olefile>=0.47,<1

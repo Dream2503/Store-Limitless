@@ -18,3 +18,7 @@ requests
 playwright>=1.49,<2
 uvicorn
 yt-dlp
+
+pypdf>=5,<7
+mutagen>=1.47,<2
+olefile>=0.47,<1

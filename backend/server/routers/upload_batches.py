@@ -1025,6 +1025,7 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
             await Redis.redis.srem(user_upload_jobs_key(username), child_id)
             await Redis.delete_key(upload_job_key(child_id))
             await Redis.delete(child_id, "Progress")
+            await Redis.redis.expire(terminal_upload_job_key(child_id), 24 * 60 * 60)
 
     # Use the same lock as update_upload_batch(). Once this block removes
     # the key, any already-in-flight PATCH will observe the missing batch and

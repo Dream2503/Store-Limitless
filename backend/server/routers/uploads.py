@@ -35,7 +35,6 @@ from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upl
                                   queue_positions, is_active_ticket, guard_disk_space, drain_task, ReservationSizeChanged)
 from core.ingestion.space_estimate import estimate_link_space
 from backend.server.services.upload_state import (
-    BROWSER_UPLOAD_SESSION_TTL,
     cancel_upload_task,
     cancel_upload_job_state,
     browser_ingress,
@@ -178,7 +177,6 @@ async def upload_file(
     await Redis.set_json(
         pending_upload_key(job_id),
         {"file": file.model_dump(mode="json"), "file_path": str(file_path), "username": user.username},
-        ex=60 * 60,
     )
     await Redis.set(job_id, Progress(file_name, "Waiting for disk space", 0))
     await register_upload_job(
@@ -248,7 +246,7 @@ async def upload_file(
                         "username": user.username, "total": file_size, "ranges": [],
                         "contiguous": 0, "received_chunk": False, "last_activity": time(),
                     }
-                    await Redis.set_json(upload_session_key(job_id), new_state, ex=BROWSER_UPLOAD_SESSION_TTL)
+                    await Redis.set_json(upload_session_key(job_id), new_state)
                     await Redis.delete_key(pending_upload_key(job_id))
                     initial = Progress(file_name, "Receiving and uploading", file_size)
                     initial.download_active = True
@@ -507,8 +505,7 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
     progress_key = upload_chunk_progress_key(job_id)
 
     try:
-        # Start the idle timer only once this authenticated chunk request is ready
-        # to receive bytes. Refresh it while the body is actively streaming.
+        # Track authenticated body activity for diagnostics, not session expiry.
         await touch_upload_activity(job_id)
         last_activity_heartbeat = time()
 
@@ -554,7 +551,7 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
                     await Redis.redis.expire(progress_key, 60 * 60)
                     last_progress_persist = current_time
 
-                # Large/slow request bodies still refresh the producer's idle heartbeat.
+                # Keep an activity timestamp for diagnostics during long requests.
                 if current_time - last_activity_heartbeat >= 5:
                     await touch_upload_activity(job_id, current_time)
                     last_activity_heartbeat = current_time

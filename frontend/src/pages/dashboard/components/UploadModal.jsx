@@ -41,7 +41,6 @@ const isStoreLimitlessShareUrl = (value) => {
 const CHUNK_SIZE = 1 * 1024 * 1024;
 // Keep a bounded set of concurrent requests while the browser multiplexes them.
 const PARALLEL_CHUNKS = 8;
-const NETWORK_RECOVERY_MS = 24 * 60 * 60 * 1000;
 const MAX_RECOVERY_DELAY_MS = 15000;
 const RECOVERABLE_CHUNK_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 530]);
 
@@ -196,10 +195,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
         timer = window.setInterval(async () => {
             checkSnapshot(window.__storeLimitlessUploadBatchesSnapshot);
             if (settled || cancelToken?.paused) return;
-            if (Date.now() - lastSeenAt > NETWORK_RECOVERY_MS) {
-                finish(new Error("Upload task status unavailable for 24 hours; check the tray before retrying"));
-                return;
-            }
             // The batch may already be removed, or the shared poller may have
             // missed the terminal snapshot during a network change. Read the
             // child's retained completion receipt rather than reuploading.
@@ -349,7 +344,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
         let lastDiscoveryAt = 0;
         let confirmedRanges = [];
         let receivedAll = false;
-        let lastConfirmedAt = Date.now();
 
         const checkActive = () => {
             if (stopped || cancelToken.cancelled || isItemCancelled()) throw new Error("File upload was cancelled.");
@@ -359,7 +353,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
         const waitForManualResume = async () => {
             if (!cancelToken.paused) return;
             await waitWhilePaused(cancelToken);
-            lastConfirmedAt = Date.now();
         };
 
         const waitForRetry = async (delay) => {
@@ -393,7 +386,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                     checkActive();
                     await waitForManualResume();
                     checkActive();
-                    if (Date.now() - lastConfirmedAt >= NETWORK_RECOVERY_MS) throw new Error("Browser upload recovery window expired (24 hours).");
                     if (navigator.onLine === false) {
                         await waitForRetry(500);
                         continue;
@@ -472,13 +464,9 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                     await waitForManualResume();
                     checkActive();
                     if (navigator.onLine === false || recoveryPromise) await recover(true);
-                    if (isConfirmed(start, end)) {
-                        lastConfirmedAt = Date.now();
-                        break;
-                    }
+                    if (isConfirmed(start, end)) break;
                     try {
                         await sendChunk(uploadApiUrl, jobId, blob, start, totalSize, jobXhrs);
-                        lastConfirmedAt = Date.now();
                         if (!recoveryPromise) setNetworkWaiting(cancelToken, false);
                         break;
                     } catch (error) {
@@ -792,8 +780,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                     }
                     workers.push((async () => {
                         try {
-                            const startedWaiting = Date.now();
-                            let lastSeenAt = startedWaiting;
                             while (true) {
                                 if (localStorage.getItem("token") !== token) throw new Error("Upload session changed; submit the file again");
                                 if (cancelled()) throw new Error("Upload cancelled");
@@ -801,10 +787,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                 const snapshot = window.__storeLimitlessUploadBatchesSnapshot || [];
                                 const batch = snapshot.find((entry) => String(entry.batch_id) === id);
                                 const state = batch?.items?.[0]?.status;
-                                if (batch) lastSeenAt = Number(window.__storeLimitlessUploadSnapshotAt) || lastSeenAt;
-                                if (Date.now() - lastSeenAt > NETWORK_RECOVERY_MS && !control.paused) {
-                                    throw new Error("Upload status unavailable for 24 hours; check the tray before retrying");
-                                }
                                 if (["error", "cancelled", "failed"].includes(state) || ["error", "cancelled"].includes(batch?.status)) {
                                     throw new Error(batch?.items?.[0]?.message || batch?.message || "Upload failed");
                                 }

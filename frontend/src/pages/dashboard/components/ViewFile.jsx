@@ -140,8 +140,9 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         : -1;
     const canNavigateFiles = Boolean(fileNavigation && navigationIndex >= 0 && navigationFiles.length > 1);
     const canReturnToFolder = !publicToken && Boolean(fileNavigation || location.state?.returnTo || fileId);
-    const folderPath = String(fileNavigation?.directory || "").replaceAll("\\", "/").replace(/\/+$/, "");
-    const folderName = folderPath.split("/").filter(Boolean).at(-1) || "Home";
+    const folderPath = String(location.state?.returnTo || fileNavigation?.directory || "").replaceAll("\\", "/").replace(/\/+$/, "");
+    let folderName = folderPath.split("/").filter(Boolean).at(-1) || "Home";
+    try { folderName = decodeURIComponent(folderName); } catch { /* keep the literal name */ }
     const folderButtonLabel = folderName.toLowerCase() === "home" ? "Home" : folderName;
 
 

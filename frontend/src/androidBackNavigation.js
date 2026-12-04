@@ -33,6 +33,7 @@ export function androidBackAction({pathname, search = "", state, index, floor, a
     }
 
     if (authenticated && /^\/view\/[^/]+\/?$/.test(pathname)) {
+        if (typeof state?.returnTo === "string" && /^\/home(?:\/[^?#]*)?$/.test(state.returnTo)) return {type: "route", to: state.returnTo};
         const directory = state?.fileNavigation?.directory;
         if (typeof directory === "string") {
             const parts = directory.split("/").filter(Boolean);

@@ -16,16 +16,17 @@ export function PreviewMessage({message}) {
  * @param {string | null} [publicToken]
  * @returns {Promise<string>}
  */
-export async function getPreviewUrl(fileId, publicToken) {
+export async function getPreviewUrl(fileId, publicToken, signal) {
     if (publicToken) return `${API_URL}/public/stream/${encodeURIComponent(publicToken)}`;
 
     const token = localStorage.getItem("token");
     if (!token) throw new Error("Your session has expired. Please sign in again.");
     const response = await fetch(`${API_URL}/auth/file/${fileId}/private-stream-link`, {
-        method: "POST", headers: {Authorization: `Bearer ${token}`},
+        method: "POST", headers: {Authorization: `Bearer ${token}`}, signal,
     });
+    if (signal?.aborted) throw new DOMException("Preview closed", "AbortError");
     if (response.status === 401) {
-        endAuthSession();
+        if (localStorage.getItem("token") === token) endAuthSession(token);
         throw new Error("Your session has expired. Please sign in again.");
     }
     const data = await response.json();

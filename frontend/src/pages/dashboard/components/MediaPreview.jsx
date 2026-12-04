@@ -505,6 +505,7 @@ export function MediaPreview({fileId, navigate, type, publicToken, fileName, act
 
     useEffect(() => {
         let cancelled = false;
+        const controller = new AbortController();
         setStreamUrl("");
         setError("");
 
@@ -512,7 +513,7 @@ export function MediaPreview({fileId, navigate, type, publicToken, fileName, act
 
         (async () => {
             try {
-                const url = await getPreviewUrl(fileId, publicToken);
+                const url = await getPreviewUrl(fileId, publicToken, controller.signal);
                 if (!cancelled) setStreamUrl(url);
             } catch (err) {
                 if (!cancelled) {
@@ -525,6 +526,7 @@ export function MediaPreview({fileId, navigate, type, publicToken, fileName, act
 
         return () => {
             cancelled = true;
+            controller.abort();
         };
     }, [active, fileId, navigate, publicToken]);
 

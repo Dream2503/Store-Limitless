@@ -18,7 +18,7 @@ function PDFPageCanvas({documentProxy, pageNumber, containerWidth, fitToWidth, z
     const [baseSize, setBaseSize] = useState(null);
     const baseWidth = baseSize?.width || 612;
     const baseHeight = baseSize?.height || 792;
-    const scale = fitToWidth ? Math.min(2.5, Math.max(0.25, (containerWidth - 48) / baseWidth)) : zoom;
+    const scale = fitToWidth ? (containerWidth > 0 ? Math.min(2.5, Math.max(0.25, (containerWidth - 48) / baseWidth)) : 1) : zoom;
     const pageWidth = baseWidth * scale;
     const pageHeight = baseHeight * scale;
 
@@ -153,7 +153,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
     const anchorRef = useRef(null);
     const zoomFrameRef = useRef(null);
     const zoomStateRef = useRef({zoom, fitToWidth, containerWidth});
-    zoomStateRef.current = {zoom, fitToWidth, containerWidth};
+    zoomStateRef.current = {zoom, fitToWidth, containerWidth, pageNumber};
     const scrollFrameRef = useRef(null);
 
     useEffect(() => {
@@ -323,7 +323,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
             const page = pages.find(node => {
                 const rect = node.getBoundingClientRect();
                 return point.y >= rect.top && point.y <= rect.bottom;
-            }) || pages.find(node => node.dataset.pdfPage === String(pageNumber)) || pages[0];
+            }) || pages.find(node => node.dataset.pdfPage === String(zoomStateRef.current.pageNumber)) || pages[0];
             if (!page) return;
             const rect = page.getBoundingClientRect();
             const state = zoomStateRef.current;
@@ -345,9 +345,21 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
             zoomFrameRef.current = window.requestAnimationFrame(() => {
                 zoomFrameRef.current = null;
                 const rect = container.getBoundingClientRect();
-                anchorRef.current = {...pinch, localX: point.x - rect.left, localY: point.y - rect.top};
+                const nextZoom = Math.min(3, Math.max(0.25, pinch.zoom * point.distance / pinch.distance));
+                const anchor = {...pinch, localX: point.x - rect.left, localY: point.y - rect.top};
+                if (!zoomStateRef.current.fitToWidth && nextZoom === zoomStateRef.current.zoom) {
+                    // At the zoom limit, a moving midpoint still pans the page.
+                    const page = container.querySelector(`[data-pdf-page="${anchor.page}"]`);
+                    if (page) {
+                        const bounds = page.getBoundingClientRect();
+                        container.scrollLeft += bounds.left + bounds.width * anchor.x - rect.left - anchor.localX;
+                        container.scrollTop += bounds.top + bounds.height * anchor.y - rect.top - anchor.localY;
+                    }
+                    return;
+                }
+                anchorRef.current = anchor;
                 setFitToWidth(false);
-                setZoom(Math.min(3, Math.max(0.25, pinch.zoom * point.distance / pinch.distance)));
+                setZoom(nextZoom);
             });
         };
         const end = event => {
@@ -367,11 +379,15 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
             pinchRef.current = null;
             anchorRef.current = null;
         };
-    }, [pageNumber]);
+    }, []);
 
     const changeZoom = useCallback((amount) => {
+        const state = zoomStateRef.current;
+        const page = containerRef.current?.querySelector(`[data-pdf-page="${state.pageNumber}"]`);
+        const base = Number(page?.dataset.pdfBaseWidth) || 612;
+        const current = state.fitToWidth ? Math.min(2.5, Math.max(0.25, (state.containerWidth - 48) / base)) : state.zoom;
         setFitToWidth(false);
-        setZoom((current) => Math.max(0.25, Math.min(3, Math.round((current + amount) * 100) / 100)));
+        setZoom(Math.max(0.25, Math.min(3, Math.round((current + amount) * 100) / 100)));
     }, []);
 
     const handlePageError = useCallback((message) => {
@@ -435,7 +451,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
         <div
             ref={containerRef}
             data-no-pull-refresh="true"
-            style={{touchAction: "pan-x pan-y", overscrollBehavior: "contain"}}
+            style={{touchAction: "pan-x pan-y", overscrollBehavior: "contain", overflowAnchor: "none", scrollBehavior: "auto"}}
             onScroll={handleViewerScroll}
             className="relative min-h-0 flex-1 overflow-auto bg-[#0d100e] px-3 py-4 sm:px-6 sm:py-6"
         >

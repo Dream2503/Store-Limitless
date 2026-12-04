@@ -1,5 +1,6 @@
-import {useCallback, useEffect, useLayoutEffect, useRef, useState} from "react";
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {PreviewMessage} from "./previewShared.jsx";
+import {pdfLayout, readPdfPageSizes} from "./pdfLayout.js";
 
 /**
  * Render PDFs with PDF.js so the viewer controls and page rendering stay inside StoreLimitless.
@@ -11,16 +12,12 @@ import {PreviewMessage} from "./previewShared.jsx";
  * Page placeholders keep the document's continuous vertical layout stable,
  * while releasing canvases outside the viewport to limit memory use.
  */
-function PDFPageCanvas({documentProxy, pageNumber, containerWidth, fitToWidth, zoom, scrollRoot, onError}) {
+function PDFPageCanvas({documentProxy, pageNumber, size, scale, scrollRoot, onError}) {
     const wrapperRef = useRef(null);
     const canvasRef = useRef(null);
     const [nearViewport, setNearViewport] = useState(pageNumber === 1);
-    const [baseSize, setBaseSize] = useState(null);
-    const baseWidth = baseSize?.width || 612;
-    const baseHeight = baseSize?.height || 792;
-    const scale = fitToWidth ? (containerWidth > 0 ? Math.min(2.5, Math.max(0.25, (containerWidth - 48) / baseWidth)) : 1) : zoom;
-    const pageWidth = baseWidth * scale;
-    const pageHeight = baseHeight * scale;
+    // Every page, including offscreen placeholders, has its real geometry.
+    const {width: pageWidth, height: pageHeight} = size;
 
     useEffect(() => {
         const element = wrapperRef.current;
@@ -57,11 +54,6 @@ function PDFPageCanvas({documentProxy, pageNumber, containerWidth, fitToWidth, z
                 const page = await documentProxy.getPage(pageNumber);
                 if (cancelled) return;
 
-                const baseViewport = page.getViewport({scale: 1});
-                const fittedScale = containerWidth > 0
-                    ? Math.min(2.5, Math.max(0.25, (containerWidth - 48) / baseViewport.width))
-                    : 1;
-                const scale = fitToWidth ? fittedScale : zoom;
                 const viewport = page.getViewport({scale});
                 const context = canvas?.getContext("2d", {alpha: false});
 
@@ -69,7 +61,6 @@ function PDFPageCanvas({documentProxy, pageNumber, containerWidth, fitToWidth, z
                     throw new Error("Your browser could not create a PDF rendering surface.");
                 }
 
-                setBaseSize(current => current?.width === baseViewport.width && current?.height === baseViewport.height ? current : {width: baseViewport.width, height: baseViewport.height});
                 // Cap backing bitmap memory even for unusually large PDFs and mobile zoom.
                 const outputScale = Math.min(window.devicePixelRatio || 1, 2,
                     Math.sqrt(3000000 / Math.max(1, viewport.width * viewport.height)),
@@ -106,7 +97,7 @@ function PDFPageCanvas({documentProxy, pageNumber, containerWidth, fitToWidth, z
             }
             // Keep the last bitmap during zoom; CSS stretches it until a sharper render is ready.
         };
-    }, [documentProxy, pageNumber, containerWidth, fitToWidth, zoom, nearViewport, onError]);
+    }, [documentProxy, pageNumber, scale, nearViewport, onError]);
 
     useEffect(() => {
         const canvas = canvasRef.current;
@@ -121,7 +112,6 @@ function PDFPageCanvas({documentProxy, pageNumber, containerWidth, fitToWidth, z
     return <div
         ref={wrapperRef}
         data-pdf-page={pageNumber}
-        data-pdf-base-width={baseWidth}
         className="relative mx-auto flex shrink-0 justify-center bg-white shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
         style={{
             width: `${pageWidth}px`,
@@ -142,12 +132,14 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState("");
     const [pageError, setPageError] = useState("");
-    const [pageCount, setPageCount] = useState(0);
+    const [pageSizes, setPageSizes] = useState([]);
+    const pageCount = pageSizes.length;
     const [pageNumber, setPageNumber] = useState(1);
     const [pageInput, setPageInput] = useState("1");
     const [zoom, setZoom] = useState(1);
     const [fitToWidth, setFitToWidth] = useState(true);
     const [containerWidth, setContainerWidth] = useState(0);
+    const layout = useMemo(() => pdfLayout(pageSizes, containerWidth, fitToWidth ? 1 : zoom), [pageSizes, containerWidth, fitToWidth, zoom]);
     const containerRef = useRef(null);
     const pinchRef = useRef(null);
     const anchorRef = useRef(null);
@@ -163,7 +155,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
         setLoading(true);
         setLoadError("");
         setPageError("");
-        setPageCount(0);
+        setPageSizes([]);
         setPageNumber(1);
         setPageInput("1");
 
@@ -188,7 +180,9 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
 
                 const loadedDocument = await loadingTask.promise;
                 if (cancelled) return;
-                setPageCount(loadedDocument.numPages);
+                const sizes = await readPdfPageSizes(loadedDocument, () => cancelled);
+                if (cancelled || !sizes) return;
+                setPageSizes(sizes);
                 setDocumentProxy(loadedDocument);
                 setLoading(false);
             } catch (error) {
@@ -215,7 +209,11 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
         const container = containerRef.current;
         if (!container) return undefined;
 
-        const updateWidth = () => setContainerWidth(container.clientWidth);
+        const updateWidth = () => {
+            const style = window.getComputedStyle(container);
+            const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+            setContainerWidth(Math.max(0, Math.floor(container.clientWidth - padding)));
+        };
         updateWidth();
 
         if (typeof ResizeObserver !== "undefined") {
@@ -286,7 +284,11 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
 
         const nextPage = Math.max(1, Math.min(pageCount, parsed));
         const target = containerRef.current?.querySelector(`[data-pdf-page="${nextPage}"]`);
-        target?.scrollIntoView({behavior: "auto", block: "start"});
+        const container = containerRef.current;
+        if (target && container) {
+            const padding = parseFloat(window.getComputedStyle(container).paddingTop) || 0;
+            container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - padding;
+        }
         setPageNumber(nextPage);
         setPageInput(String(nextPage));
     }, [pageCount, pageNumber]);
@@ -297,16 +299,18 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
     useLayoutEffect(() => {
         const anchor = anchorRef.current;
         const container = containerRef.current;
-        if (!anchor || !container) return;
-        const page = container.querySelector(`[data-pdf-page="${anchor.page}"]`);
+        if (!container) return;
+        const page = anchor && container.querySelector(`[data-pdf-page="${anchor.page}"]`);
         if (page) {
             const rect = page.getBoundingClientRect();
             const viewport = container.getBoundingClientRect();
             container.scrollLeft += rect.left + rect.width * anchor.x - viewport.left - anchor.localX;
             container.scrollTop += rect.top + rect.height * anchor.y - viewport.top - anchor.localY;
         }
+        if (fitToWidth || zoom <= 1) container.scrollLeft = 0;
+        else container.scrollLeft = Math.max(0, Math.min(container.scrollLeft, container.scrollWidth - container.clientWidth));
         anchorRef.current = null;
-    }, [zoom, fitToWidth]);
+    }, [zoom, fitToWidth, layout]);
 
     useEffect(() => {
         const container = containerRef.current;
@@ -327,8 +331,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
             if (!page) return;
             const rect = page.getBoundingClientRect();
             const state = zoomStateRef.current;
-            const base = Number(page.dataset.pdfBaseWidth) || 612;
-            const initialZoom = state.fitToWidth ? Math.min(2.5, Math.max(0.25, (state.containerWidth - 48) / base)) : state.zoom;
+            const initialZoom = state.fitToWidth ? 1 : state.zoom;
             pinchRef.current = {distance: point.distance, zoom: initialZoom, page: page.dataset.pdfPage,
                 x: Math.max(0, Math.min(1, (point.x - rect.left) / rect.width)),
                 y: Math.max(0, Math.min(1, (point.y - rect.top) / rect.height))};
@@ -383,9 +386,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
 
     const changeZoom = useCallback((amount) => {
         const state = zoomStateRef.current;
-        const page = containerRef.current?.querySelector(`[data-pdf-page="${state.pageNumber}"]`);
-        const base = Number(page?.dataset.pdfBaseWidth) || 612;
-        const current = state.fitToWidth ? Math.min(2.5, Math.max(0.25, (state.containerWidth - 48) / base)) : state.zoom;
+        const current = state.fitToWidth ? 1 : state.zoom;
         setFitToWidth(false);
         setZoom(Math.max(0.25, Math.min(3, Math.round((current + amount) * 100) / 100)));
     }, []);
@@ -440,7 +441,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
                         disabled={loading || Boolean(loadError) || (!fitToWidth && zoom >= 3)} aria-label="Zoom in" title="Zoom in">
                     <span className="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
                 </button>
-                <button type="button" className={buttonClass} onClick={() => setFitToWidth(true)}
+                <button type="button" className={buttonClass} onClick={() => { setZoom(1); setFitToWidth(true); }}
                         disabled={loading || Boolean(loadError) || fitToWidth} title="Fit page to viewer width">
                     <span className="material-symbols-outlined text-[16px]" aria-hidden="true">fit_screen</span>
                     <span className="hidden sm:inline">Fit width</span>
@@ -451,22 +452,21 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
         <div
             ref={containerRef}
             data-no-pull-refresh="true"
-            style={{touchAction: "pan-x pan-y", overscrollBehavior: "contain", overflowAnchor: "none", scrollBehavior: "auto"}}
+            style={{touchAction: "pan-x pan-y", overscrollBehavior: "contain", overflowAnchor: "none", scrollBehavior: "auto", overflowX: fitToWidth || zoom <= 1 ? "hidden" : "auto"}}
             onScroll={handleViewerScroll}
-            className="relative min-h-0 flex-1 overflow-auto bg-[#0d100e] px-3 py-4 sm:px-6 sm:py-6"
+            className="relative min-h-0 min-w-0 w-full flex-1 overflow-y-auto bg-[#0d100e] px-3 py-4 sm:px-6 sm:py-6"
         >
             {loading && <PreviewMessage message="Loading PDF…"/>}
             {!loading && loadError && <PreviewMessage message={loadError}/>}
-            {!loading && !loadError && documentProxy && (
-                <div className="flex w-max min-w-full flex-col gap-6 pb-8">
+            {!loading && !loadError && documentProxy && layout && (
+                <div className="flex flex-col gap-6 pb-8" style={{width: layout.width}}>
                     {Array.from({length: pageCount}, (_, index) => (
                         <PDFPageCanvas
                             key={index + 1}
                             documentProxy={documentProxy}
                             pageNumber={index + 1}
-                            containerWidth={containerWidth}
-                            fitToWidth={fitToWidth}
-                            zoom={zoom}
+                            size={layout.pages[index]}
+                            scale={layout.scale}
                             scrollRoot={containerRef.current}
                             onError={handlePageError}
                         />

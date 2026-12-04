@@ -105,7 +105,7 @@ function SourceEditor({value, onChange, readOnly = false, fileName, resumeKey, r
         if (!readOnly || !input || resumeState?.kind !== "text") return;
         resumeRestoringRef.current = true;
         const line = Math.max(1, Math.min(starts.length, Math.trunc(Number(resumeState.line) || 1)));
-        input.scrollTop = Math.max(0, (line - 1) * SOURCE_LINE_HEIGHT);
+        input.scrollTop = Math.max(0, SOURCE_PADDING + (line - 1) * SOURCE_LINE_HEIGHT);
         const maxLeft = Math.max(0, input.scrollWidth - input.clientWidth);
         const leftRatio = Math.max(0, Math.min(1, Number(resumeState.scroll_left_ratio) || 0));
         input.scrollLeft = maxLeft * leftRatio;
@@ -183,9 +183,9 @@ function SourceEditor({value, onChange, readOnly = false, fileName, resumeKey, r
                     const maxLeft = Math.max(0, input.scrollWidth - input.clientWidth);
                     onResumeStateChange({
                         kind: "text",
-                        line: Math.max(1, Math.min(starts.length, Math.floor(input.scrollTop / SOURCE_LINE_HEIGHT) + 1)),
+                        line: Math.max(1, Math.min(starts.length, Math.floor(Math.max(0, input.scrollTop - SOURCE_PADDING) / SOURCE_LINE_HEIGHT) + 1)),
                         line_count: starts.length,
-                        scroll_left_ratio: maxLeft > 0 ? input.scrollLeft / maxLeft : 0,
+                        scroll_left_ratio: maxLeft > 0 ? Math.max(0, Math.min(1, input.scrollLeft / maxLeft)) : 0,
                     });
                 }}
                 onSelect={syncCaret}

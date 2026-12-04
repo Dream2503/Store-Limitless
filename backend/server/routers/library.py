@@ -91,7 +91,7 @@ def _normalize_resume_state(raw: dict[str, Any] | None) -> dict[str, Any] | None
         "markdown": {"kind", "scroll_ratio"},
         "image": {"kind", "zoom", "scroll_x", "scroll_y"},
     }
-    if kind not in allowed or set(raw) - allowed[kind]:
+    if not isinstance(kind, str) or kind not in allowed or set(raw) - allowed[kind]:
         raise HTTPException(422, "Unsupported file resume state")
     state: dict[str, Any] = {"kind": kind}
 
@@ -99,12 +99,14 @@ def _normalize_resume_state(raw: dict[str, Any] | None) -> dict[str, Any] | None
         state["page"] = _resume_number(raw, "page", 1, 100000, integer=True)
         state["offset"] = _resume_number(raw, "offset", 0, 1) if "offset" in raw else 0.0
         state["zoom"] = _resume_number(raw, "zoom", 0.25, 3) if "zoom" in raw else 1.0
-        state["fit_width"] = raw.get("fit_width") if isinstance(raw.get("fit_width"), bool) else True
+        if "fit_width" in raw and not isinstance(raw["fit_width"], bool):
+            raise HTTPException(422, "Invalid file resume fit mode")
+        state["fit_width"] = raw.get("fit_width", True)
         if "page_count" in raw:
             state["page_count"] = _resume_number(raw, "page_count", state["page"], 100000, integer=True)
     elif kind == "office":
         unit = raw.get("unit")
-        if unit not in {"slide", "document"}:
+        if not isinstance(unit, str) or unit not in {"slide", "document"}:
             raise HTTPException(422, "Invalid Office resume unit")
         state["unit"] = unit
         state["zoom"] = _resume_number(raw, "zoom", 0.5, 3) if "zoom" in raw else 1.0

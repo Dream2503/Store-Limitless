@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from asyncio import FIRST_COMPLETED, Task, Semaphore, create_task, gather, sleep, to_thread, wait, get_running_loop
 from contextlib import asynccontextmanager
-from collections import deque
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -33,102 +32,90 @@ async def chunk_payload_slot(storage):
         yield
 
 
-class TransferRateTracker:
-    """Measure a cumulative byte counter over a rolling time window."""
+RATE_MEMORY_SECONDS = 8.0
+RATE_MIN_INTERVAL = 0.35
 
-    def __init__(
-            self,
-            window_seconds: float = 2.0,
-            min_sample_interval: float = 0.35,
-            stale_after_seconds: float = 3.0,
-    ) -> None:
+
+def rate_eta(transferred: int, total: int, speed: float) -> float | None:
+    remaining = max(0, total - transferred)
+    return remaining / speed if remaining and speed > 0 else None
+
+
+def sample_transfer_rate(previous: dict | None, transferred: int, total: int, now: float,
+                         *, active: bool = True, memory: float = RATE_MEMORY_SECONDS,
+                         min_interval: float = RATE_MIN_INTERVAL,
+                         initial_speed: float = 0.0) -> tuple[dict, float, float | None]:
+    """Time-weighted throughput with idle decay, independent of polling frequency.
+
+    Keep the rate at the last measured byte advance as an anchor. During a
+    gap, increase its effective measurement duration, rather than throwing
+    away the estimate. The next byte advance includes the entire idle interval.
+    """
+    current = max(0, int(transferred))
+    total = max(0, int(total))
+    memory = max(0.1, float(memory))
+    baseline = {"sample_at": now, "sample_bytes": current, "anchor_speed": 0.0}
+    if not active or (total > 0 and current >= total):
+        return baseline, 0.0, None
+
+    if not isinstance(previous, dict) or "anchor_speed" not in previous:
+        baseline["anchor_speed"] = max(0.0, float(initial_speed)) if current else 0.0
+        return baseline, baseline["anchor_speed"], rate_eta(current, total, baseline["anchor_speed"])
+
+    at = float(previous["sample_at"])
+    before = max(0, int(previous["sample_bytes"]))
+    anchor = max(0.0, float(previous["anchor_speed"]))
+    if now < at:
+        return baseline, 0.0, None
+
+    elapsed = now - at
+    if current < before:
+        # In-flight bytes may roll back after a retry. Rebase the byte counter
+        # but retain the existing estimate, including the idle time so far.
+        anchor *= memory / (memory + elapsed)
+        state = {"sample_at": now, "sample_bytes": current, "anchor_speed": anchor}
+        return state, anchor, rate_eta(current, total, anchor)
+
+    delta = current - before
+    if delta > 0 and (elapsed >= min_interval or anchor <= 0):
+        duration = max(min_interval, elapsed)
+        measured = delta / duration
+        anchor = measured if anchor <= 0 else (anchor * memory + delta) / (memory + duration)
+        state = {"sample_at": now, "sample_bytes": current, "anchor_speed": anchor}
+        return state, anchor, rate_eta(current, total, anchor)
+
+    # Do not re-anchor on idle polls; that would make decay depend on how
+    # often the tray refreshes. The previous speed remains positive.
+    speed = anchor * memory / (memory + elapsed)
+    return dict(previous), speed, rate_eta(current, total, speed)
+
+
+class TransferRateTracker:
+    """Measure cumulative bytes while retaining and decaying the last estimate."""
+
+    def __init__(self, window_seconds: float = 2.0, min_sample_interval: float = 0.35,
+                 stale_after_seconds: float = 3.0) -> None:
+        # Retain the existing constructor interface for all ingestion sources.
         self.window_seconds = max(0.5, float(window_seconds))
         self.min_sample_interval = max(0.1, float(min_sample_interval))
         self.stale_after_seconds = max(self.window_seconds, float(stale_after_seconds))
-        self.samples: deque[tuple[float, int]] = deque()
-        self.last_observed_bytes: int | None = None
-        self.last_moved_at: float | None = None
+        self.memory = max(RATE_MEMORY_SECONDS, self.window_seconds)
+        self.state: dict | None = None
         self.speed = 0.0
 
-    def sample(
-            self,
-            transferred: int,
-            total: int,
-            *,
-            active: bool = True,
-            now: float | None = None,
-    ) -> tuple[float, float | None]:
-        """Return rolling bytes/second and an ETA when the remaining size is known."""
-
+    def sample(self, transferred: int, total: int, *, active: bool = True,
+               now: float | None = None) -> tuple[float, float | None]:
         timestamp = monotonic() if now is None else float(now)
-        current = max(0, int(transferred or 0))
-        expected = max(0, int(total or 0))
-
-        if not active or expected > 0 and current >= expected:
-            self.reset(current, timestamp)
-            return 0.0, None
-
-        if self.last_observed_bytes is None or current < self.last_observed_bytes:
-            self.reset(current, timestamp)
-            return 0.0, None
-
-        if current > self.last_observed_bytes:
-            # The first bytes of a phase, or the first bytes after a long idle,
-            # establish a fresh baseline. Never divide a new burst by time spent
-            # waiting for the source or paused between chunks.
-            first_movement = self.last_moved_at is None
-            resumed_after_idle = (
-                self.last_moved_at is not None
-                and timestamp - self.last_moved_at >= self.stale_after_seconds
-            )
-            self.last_observed_bytes = current
-            self.last_moved_at = timestamp
-            if first_movement or resumed_after_idle:
-                self.samples.clear()
-                self.samples.append((timestamp, current))
-                self.speed = 0.0
-                return 0.0, None
-
-        if not self.samples:
-            self.samples.append((timestamp, current))
-        elif (
-                current > self.samples[-1][1]
-                and timestamp - self.samples[-1][0] >= self.min_sample_interval
-        ):
-            self.samples.append((timestamp, current))
-
-        cutoff = timestamp - self.window_seconds
-        while len(self.samples) > 2 and self.samples[1][0] < cutoff:
-            self.samples.popleft()
-
-        if self.last_moved_at is None or timestamp - self.last_moved_at >= self.stale_after_seconds:
-            self.speed = 0.0
-            self.samples.clear()
-            self.samples.append((timestamp, current))
-        elif len(self.samples) >= 2:
-            first_at, first_bytes = self.samples[0]
-            last_at, last_bytes = self.samples[-1]
-            elapsed = last_at - first_at
-            if elapsed >= self.min_sample_interval and last_bytes >= first_bytes:
-                self.speed = max(0.0, (last_bytes - first_bytes) / elapsed)
-
-        remaining = max(0, expected - current) if expected > 0 else 0
-        eta = None
-        if remaining > 0 and self.speed > 0:
-            estimate = remaining / self.speed
-            eta = estimate if estimate <= 365 * 24 * 60 * 60 else None
-
+        self.state, self.speed, eta = sample_transfer_rate(
+            self.state, transferred, total, timestamp, active=active,
+            memory=self.memory, min_interval=self.min_sample_interval,
+        )
         return self.speed, eta
 
     def reset(self, transferred: int = 0, now: float | None = None) -> None:
-        """Start a new measurement epoch after pause, completion, or counter reset."""
-
         timestamp = monotonic() if now is None else float(now)
-        current = max(0, int(transferred or 0))
-        self.samples.clear()
-        self.samples.append((timestamp, current))
-        self.last_observed_bytes = current
-        self.last_moved_at = None
+        self.state = {"sample_at": timestamp, "sample_bytes": max(0, int(transferred)),
+                      "anchor_speed": 0.0}
         self.speed = 0.0
 
 
@@ -319,7 +306,7 @@ async def upload_growing_file(
             # expected size. Individual Discord part tasks can briefly drain between
             # producer writes; those gaps should not reset a still-running rate.
             # With no advertised total, keep sampling while the stream is active;
-            # the tracker's stale timeout still clears a genuinely idle rate.
+            # idle gaps lower the estimated rate without clearing it.
             active=expected_upload <= 0 or progress.transfer < expected_upload,
         )
 

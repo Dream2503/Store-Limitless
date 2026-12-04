@@ -11,6 +11,14 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
     const [uploadJobs, setUploadJobs] = useState([]);
     const [connectionUnavailable, setConnectionUnavailable] = useState(false);
     const [, refreshNetworkState] = useState(0);
+    const [metricClock, setMetricClock] = useState(() => Date.now());
+    useEffect(() => {
+        if (!enabled || !connectionUnavailable) return undefined;
+        const tick = () => setMetricClock(Date.now());
+        tick();
+        const interval = window.setInterval(tick, 1000);
+        return () => window.clearInterval(interval);
+    }, [enabled, connectionUnavailable]);
     const refreshedTerminalIds = useRef(new Set());
     const hasActiveUploads = useRef(false);
     const refreshDirectoryRef = useRef(refreshDirectory);
@@ -241,6 +249,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                         ingestionType: String(batch.ingestion_type || ""),
                         fileCounts: batch.file_counts && typeof batch.file_counts === "object" ? batch.file_counts : {},
                         lastUpdatedAt: Math.max(0, Number(batch.last_updated_at) || 0),
+                        metricReceivedAt: Date.now(),
                         message: String(batch.message || status),
                         createdAt: Number(batch.created_at) || 0,
                     };
@@ -658,8 +667,14 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         if (!control || control.cancelled || control.paused || job.kind !== "file"
             || !["queued", "uploading"].includes(job.status)
             || !(control.networkWaiting || connectionUnavailable || navigator.onLine === false)) return job;
+        // No fresh server snapshot: retain the last measured ingress rate and
+        // lower it as the disconnected interval grows. Storage can still be
+        // uploading already-received chunks, so retain its last server estimate.
+        const elapsed = Math.max(0, metricClock - (job.metricReceivedAt || metricClock)) / 1000;
+        const downloadSpeed = job.downloadSpeed * 8 / (8 + elapsed);
+        const remaining = Math.max(0, job.downloadTotal - job.downloadTransfer);
         return {...job, networkWaiting: true, message: "Waiting for internet connection",
-            downloadSpeed: 0, uploadSpeed: 0, downloadEta: null, uploadEta: null};
+            downloadSpeed, downloadEta: remaining && downloadSpeed > 0 ? remaining / downloadSpeed : job.downloadEta};
     });
     return {uploadJobs: displayedJobs, dismissUploadJob, cancelUploadJob, pauseUploadJob: (jobId) => setUploadPaused(jobId, true), resumeUploadJob: (jobId) => setUploadPaused(jobId, false), clearAllUploadJobs};
 }

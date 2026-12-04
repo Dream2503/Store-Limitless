@@ -5,7 +5,7 @@ import {API_URL, iconBtn, iconBtnDanger} from "../constants.js";
 import {formatFileSize, getToken} from "../utils.js";
 import {uploadPercent as confirmedUploadPercent, displayPercent} from "../uploadProgress.js";
 
-import {num, MAX_REASONABLE_ETA_SECONDS, nullableMetric, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isItemDownloadComplete, isYouTubeUrl, isUnresolvedName, STAGES_WITH_PERCENT, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR} from "./uploadTrayHelpers.js";
+import {num, nullableMetric, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isItemDownloadComplete, isYouTubeUrl, isUnresolvedName, STAGES_WITH_PERCENT, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR} from "./uploadTrayHelpers.js";
 
 /* -------------------------------------------------------------------------- */
 /*  Small building blocks                                                     */
@@ -27,14 +27,17 @@ function ProgressBar({percent, muted = false, className = "", fillClassName = DO
 }
 
 function formatRate(bytesPerSecond) {
-    // Unknown/stale telemetry is shown as unknown, never as a fabricated 0 B/s rate.
     const rate = nullableMetric(bytesPerSecond);
-    return rate === null || rate <= 0 ? "Calculating speed" : `${formatFileSize(rate)}/s`;
+    if (rate === null || rate <= 0) return "Calculating speed";
+    if (rate < 1) return `${rate.toPrecision(2)} B/s`;
+    return `${formatFileSize(rate)}/s`;
 }
 
 function formatEta(seconds) {
-    const eta = nullableMetric(seconds, MAX_REASONABLE_ETA_SECONDS);
+    const eta = nullableMetric(seconds);
     if (eta === null) return "Calculating ETA";
+    if (eta >= 365 * 24 * 3600) return "Over 1 year left";
+    if (eta >= 24 * 3600) return `${Math.floor(eta / 86400)}d ${Math.floor((eta % 86400) / 3600)}h left`;
     const value = Math.ceil(eta);
     if (value < 60) return `${value}s left`;
     if (value < 3600) return `${Math.floor(value / 60)}m ${value % 60}s left`;
@@ -108,8 +111,8 @@ function ItemRow({
     const uploadPercent = confirmedUploadPercent(uploadTransfer, uploadTotal, status === "completed");
     const downloadSpeed = item.download_speed == null ? num(defaultDownloadSpeed) : num(item.download_speed);
     const uploadSpeed = item.upload_speed == null ? num(defaultUploadSpeed) : num(item.upload_speed);
-    const downloadEta = nullableMetric(item.download_eta == null ? defaultDownloadEta : item.download_eta, MAX_REASONABLE_ETA_SECONDS);
-    const uploadEta = nullableMetric(item.upload_eta == null ? defaultUploadEta : item.upload_eta, MAX_REASONABLE_ETA_SECONDS);
+    const downloadEta = nullableMetric(item.download_eta == null ? defaultDownloadEta : item.download_eta);
+    const uploadEta = nullableMetric(item.upload_eta == null ? defaultUploadEta : item.upload_eta);
     const sourceStage = String(item.message || "").toLowerCase();
     const preparingDownload = isYouTubePlaylist && !downloadComplete
         && (status === "connecting" || (downloading && !sourceStage.includes("merging")
@@ -323,11 +326,11 @@ function mergeTorrentProgress(items, owns, progressItems) {
             download_total: num(p.download_total ?? p.total) || num(item.size),
             download_complete: typeof p.download_complete === "boolean" ? p.download_complete : item.download_complete,
             download_speed: num(p.download_speed),
-            download_eta: nullableMetric(p.download_eta, MAX_REASONABLE_ETA_SECONDS),
+            download_eta: nullableMetric(p.download_eta),
             upload_transfer: num(p.upload_transfer),
             upload_total: num(p.upload_total ?? p.total) || num(item.size),
             upload_speed: num(p.upload_speed),
-            upload_eta: nullableMetric(p.upload_eta, MAX_REASONABLE_ETA_SECONDS),
+            upload_eta: nullableMetric(p.upload_eta),
         };
     });
 }

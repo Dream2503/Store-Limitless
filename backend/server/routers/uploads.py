@@ -245,7 +245,7 @@ async def upload_file(
                     new_state = {
                         "file": file.model_dump(mode="json"), "file_path": str(file_path),
                         "username": user.username, "total": file_size, "ranges": [],
-                        "contiguous": 0, "received_chunk": False, "last_activity": time(),
+                        "contiguous": 0, "received_chunk": False, "last_activity": time(), "started_at": time(),
                     }
                     await Redis.set_json(upload_session_key(job_id), new_state)
                     await Redis.delete_key(pending_upload_key(job_id))

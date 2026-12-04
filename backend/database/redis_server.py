@@ -14,7 +14,7 @@ from typing import Any, Literal, cast, TYPE_CHECKING
 
 from backend.database.connection import POOL, DirectoryDict, FileDict
 from core.utils import JsonObject, write_log
-from core.transfers.progress import Progress
+from core.transfers.progress import Progress, sample_transfer_rate
 from core.transfers.single_flight import SingleFlight
 
 if TYPE_CHECKING:
@@ -528,7 +528,6 @@ class Redis:
             old_stage = str(previous.get("metric_stage") or "")
             old_sample_at = float(previous.get("metric_sample_at", 0) or 0)
             same_stage = old_stage == stage and old_sample_at > 0 and now_monotonic >= old_sample_at
-            elapsed = now_monotonic - old_sample_at if same_stage else 0.0
 
             if value.ingestion_type or value.download_active:
                 download_counter = max(0, int(value.download_transfer or 0))
@@ -548,44 +547,34 @@ class Redis:
             else:
                 download_counter = download_total = upload_counter = upload_total = 0
 
-            previous_download = int(previous.get("metric_download_counter", 0) or 0)
-            previous_upload = int(previous.get("metric_upload_counter", 0) or 0)
-            old_download_speed = max(0.0, float(previous.get("download_speed", 0) or 0))
-            old_upload_speed = max(0.0, float(previous.get("upload_speed", 0) or 0))
-            previous_download_moved = float(previous.get("metric_download_moved_at", 0) or 0)
-            previous_upload_moved = float(previous.get("metric_upload_moved_at", 0) or 0)
+            def previous_rate(direction: str) -> dict | None:
+                if not same_stage:
+                    return None
+                raw = previous.get(f"metric_{direction}_rate")
+                if raw:
+                    try:
+                        state = loads(raw)
+                        if isinstance(state, dict):
+                            return state
+                    except (TypeError, ValueError):
+                        pass
+                return {
+                    "sample_at": old_sample_at,
+                    "sample_bytes": int(previous.get(f"metric_{direction}_counter", 0) or 0),
+                    "anchor_speed": max(0.0, float(previous.get(f"{direction}_speed", 0) or 0)),
+                }
 
-            if not same_stage or download_counter < previous_download:
-                download_speed = 0.0
-                download_moved_at = now_monotonic
-            elif elapsed > 0 and download_counter > previous_download:
-                measured = (download_counter - previous_download) / elapsed
-                download_speed = measured if old_download_speed <= 0 else old_download_speed * 0.7 + measured * 0.3
-                download_moved_at = now_monotonic
-            else:
-                download_moved_at = previous_download_moved or now_monotonic
-                download_speed = 0.0 if now_monotonic - download_moved_at >= 4 else old_download_speed
-
-            if not same_stage or upload_counter < previous_upload:
-                upload_speed = 0.0
-                upload_moved_at = now_monotonic
-            elif elapsed > 0 and upload_counter > previous_upload:
-                measured = (upload_counter - previous_upload) / elapsed
-                upload_speed = measured if old_upload_speed <= 0 else old_upload_speed * 0.7 + measured * 0.3
-                upload_moved_at = now_monotonic
-            else:
-                upload_moved_at = previous_upload_moved or now_monotonic
-                upload_speed = 0.0 if now_monotonic - upload_moved_at >= 4 else old_upload_speed
-
-            value.download_speed = download_speed
-            value.upload_speed = upload_speed
-            value.download_eta = (
-                max(0.0, (download_total - download_counter) / download_speed)
-                if download_total > download_counter and download_speed > 0 else None
+            message = str(value.message or "").casefold()
+            running = not message.startswith(("paused", "upload failed", "upload cancelled", "upload complete", "download and upload complete"))
+            download_state, value.download_speed, value.download_eta = sample_transfer_rate(
+                previous_rate("download"), download_counter, download_total, now_monotonic,
+                active=running and (bool(value.download_active) or stage.startswith("downloading") or bool(value.ingestion_type)),
+                initial_speed=value.download_speed,
             )
-            value.upload_eta = (
-                max(0.0, (upload_total - upload_counter) / upload_speed)
-                if upload_total > upload_counter and upload_speed > 0 else None
+            upload_state, value.upload_speed, value.upload_eta = sample_transfer_rate(
+                previous_rate("upload"), upload_counter, upload_total, now_monotonic,
+                active=running and (stage in {"uploading", "concurrent"} or bool(value.ingestion_type)),
+                initial_speed=value.upload_speed,
             )
             value.last_updated_at = now_wall
             items = [item for item in getattr(value, "torrent_items", []) if isinstance(item, dict)]
@@ -609,8 +598,8 @@ class Redis:
                 "metric_sample_at": now_monotonic,
                 "metric_download_counter": download_counter,
                 "metric_upload_counter": upload_counter,
-                "metric_download_moved_at": download_moved_at,
-                "metric_upload_moved_at": upload_moved_at,
+                "metric_download_rate": dumps(download_state),
+                "metric_upload_rate": dumps(upload_state),
                 "torrent_items": dumps(getattr(value, "torrent_items", [])),
             })
 

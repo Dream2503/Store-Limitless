@@ -149,6 +149,9 @@ write_frontend_vercelignore() {
 }
 
 trap restore_vercelignore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 
 [[ -f "$FRONTEND_DIR/package.json" && -f "$FRONTEND_DIR/package-lock.json" && -f "$FRONTEND_DIR/vercel.json" ]] || fail "Incomplete Vite frontend source."

@@ -419,6 +419,7 @@ def main() -> int:
             gradle,
             "--project-cache-dir", str(BUILD_DIR / "project-cache"),
             "--stacktrace",
+            "--no-daemon",
             "--parallel",
             *(["--rerun-tasks", "--no-build-cache"] if force_rebuild else ["--build-cache"]),
             f"-PstorelimitlessVersionCode={version_code}",

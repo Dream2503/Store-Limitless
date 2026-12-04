@@ -14,6 +14,12 @@
 set -Eeuo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+# A Linux subreaper owns this invocation before any dependency preparation,
+# workers or uploaders start. Preserve the foreground terminal for sudo/CLI tools.
+if [[ "${STORELIMITLESS_BUILD_SUPERVISED:-}" != "1" && "$(uname -s)" == "Linux" ]]; then
+    exec python3 "$ROOT/scripts/internal/build-supervisor.py" "$ROOT/build.sh" "$@"
+fi
 VERSION="${VERSION:-0.1.0}"
 GITHUB_RELEASE_TAG="${GITHUB_RELEASE_TAG:-v$VERSION}"
 GITHUB_REPO="${GITHUB_REPO:-Dream2503/Store-Limitless}"
@@ -143,6 +149,15 @@ on_error() {
     exit "$status"
 }
 trap on_error ERR
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+cleanup_ready_dir() {
+    if [[ -n "${STORELIMITLESS_READY_DIR:-}" && "$STORELIMITLESS_READY_DIR" == "$ROOT/build/release-ready."* ]]; then
+        rm -rf -- "$STORELIMITLESS_READY_DIR"
+    fi
+}
+trap cleanup_ready_dir EXIT
 
 usage() {
     cat <<'USAGE'

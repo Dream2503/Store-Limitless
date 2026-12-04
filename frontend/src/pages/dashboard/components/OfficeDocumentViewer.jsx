@@ -223,7 +223,7 @@ export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName,r
         if(data.blocks){
             if(state?.unit==="document"){
                 const maximum=Math.max(0,node.scrollHeight-node.clientHeight);
-                node.scrollTop=Math.max(0,Math.min(maximum,Number(state.scroll_ratio)||0))*1;
+                node.scrollTop=maximum*Math.max(0,Math.min(1,Number(state.scroll_ratio)||0));
             }
             resumeAppliedRef.current=true;
             return;

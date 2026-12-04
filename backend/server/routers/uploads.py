@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from errno import ENOSPC, EDQUOT
+import errno
 from asyncio import CancelledError, Task, create_task, shield, wait_for
 from contextlib import aclosing
 from datetime import datetime, timezone
@@ -599,7 +599,7 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
         return JSONResponse({"job_id": job_id, "detail": detail, "interrupted": True}, status_code=409)
     except OSError as error:
         await discard_display_progress()
-        if error.errno in {ENOSPC, EDQUOT} or "disk safety reserve" in str(error).lower():
+        if error.errno in {errno.ENOSPC, getattr(errno, "EDQUOT", -1)} or "disk safety reserve" in str(error).lower():
             raise HTTPException(status_code=507, detail="Server disk safety limit reached; retry when space is available", headers={"Retry-After": "5"}) from error
         if not await is_active_ticket(job_id):
             raise HTTPException(status_code=409, detail="Upload was cancelled") from error

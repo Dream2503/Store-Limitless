@@ -194,10 +194,10 @@ class Redis:
     def is_transient_error(error: BaseException) -> bool:
         # Android uses SQLite instead of redis-py. Do not add a dependency there.
         try:
-            from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError, AuthenticationError
+            from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError, AuthenticationError, AuthorizationError
         except ImportError:
             return False
-        return isinstance(error, (RedisConnectionError, RedisTimeoutError)) and not isinstance(error, AuthenticationError)
+        return isinstance(error, (RedisConnectionError, RedisTimeoutError)) and not isinstance(error, (AuthenticationError, AuthorizationError))
 
     @classmethod
     async def retry_transient(cls, operation, *args, **kwargs):

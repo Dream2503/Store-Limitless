@@ -479,7 +479,7 @@ function MarkdownPreview({content, resumeState, onResumeStateChange}) {
             const article = event.currentTarget;
             if (resumeRestoringRef.current || !onResumeStateChange) return;
             const maximum = Math.max(0, article.scrollHeight - article.clientHeight);
-            onResumeStateChange({kind:"markdown", scroll_ratio:maximum>0?article.scrollTop/maximum:0});
+            onResumeStateChange({kind:"markdown", scroll_ratio:maximum>0?Math.max(0,Math.min(1,article.scrollTop/maximum)):0});
         }}
         onKeyDown={selectAllPreviewContent}
         className="h-full min-h-0 w-full overflow-y-auto overflow-x-auto overscroll-contain bg-[#151515] px-5 py-8 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#3ecf8e]/40 sm:px-10"

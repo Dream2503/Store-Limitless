@@ -1299,27 +1299,8 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun openVideoExternally(streamUrl: String) {
-            val uri = runCatching { Uri.parse(streamUrl) }.getOrNull()
-            if (
-                uri == null ||
-                !BackendSelection.isStreamUrl(uri)
-            ) {
-                runOnUiThread { showMessage("This video link cannot be opened outside StoreLimitless.") }
-                return
-            }
-
-            runOnUiThread {
-                try {
-                    val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "video/*")
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    startActivity(Intent.createChooser(openIntent, "Open video with"))
-                } catch (error: Exception) {
-                    Log.e(TAG, "No external video player could open the stream", error)
-                    showMessage("No compatible video player was found. Install a player such as VLC and try again.")
-                }
-            }
+            // Legacy frontend entry point: use the same virtual-file handoff.
+            openExternalFile(streamUrl, "Video", "video/*", true)
         }
 
         @JavascriptInterface

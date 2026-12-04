@@ -156,7 +156,9 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
     playback_id = request.headers.get("x-storelimitless-playback-id", "").strip()
     content_type = get_file_mime_type(file.name, file.type or "application/octet-stream")
     is_pdf_preview = not attachment and (content_type.split(";", 1)[0].strip().lower() == "application/pdf" or file.name.lower().endswith(".pdf"))
-    external_media = not attachment and request.query_params.get("external") == "1" and content_type.startswith(("video/", "audio/"))
+    # The caller already holds a signed file capability. Honor the explicit
+    # range-streaming opt-in even for media stored with a generic MIME type.
+    external_media = not attachment and request.query_params.get("external") == "1"
     progressive_preview = is_pdf_preview or external_media
     if not file.links and int(file.size) == 0:
         content_type = get_file_mime_type(file.name, file.type or "application/octet-stream")

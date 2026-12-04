@@ -1555,9 +1555,13 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
     const openWithAnotherPlayer = useCallback(() => {
         const bridge = window.AndroidTransfers;
-        if (typeof bridge?.openVideoExternally !== "function" || !activeSource) return;
-        bridge.openVideoExternally(activeSource);
-    }, [activeSource]);
+        if (!activeSource) return;
+        if (typeof bridge?.openExternalFile === "function") {
+            bridge.openExternalFile(activeSource, String(file?.name || "Video"), String(file?.type || "video/*"), true);
+        } else if (typeof bridge?.openVideoExternally === "function") {
+            bridge.openVideoExternally(activeSource);
+        }
+    }, [activeSource, file?.name, file?.type]);
 
     const restoreLongPressSpeed = useCallback(() => {
         window.clearTimeout(longPressTimerRef.current);

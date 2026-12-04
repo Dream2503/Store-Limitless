@@ -128,6 +128,22 @@ function ImageFilePreview({src, fileName, onError, resumeState, onResumeStateCha
     }, [loaded, naturalSize, resumeState, viewportSize, zoom]);
 
     useEffect(() => {
+        const viewport = viewportRef.current;
+        if (!loaded || !resumeAppliedRef.current || !viewport || !onResumeStateChange) return;
+        const frame = window.requestAnimationFrame(() => {
+            const maxX = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+            const maxY = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+            onResumeStateChange({
+                kind: "image",
+                zoom,
+                scroll_x: maxX > 0 ? Math.max(0, Math.min(1, viewport.scrollLeft / maxX)) : 0,
+                scroll_y: maxY > 0 ? Math.max(0, Math.min(1, viewport.scrollTop / maxY)) : 0,
+            });
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [loaded, naturalSize, onResumeStateChange, viewportSize, zoom]);
+
+    useEffect(() => {
         const anchor = zoomAnchorRef.current;
         if (!anchor || !imageRef.current || !viewportRef.current) return undefined;
 
@@ -386,6 +402,7 @@ function AudioFilePlayer({src, fileName, description, onError, resumeAt = 0, act
     const audioRef = useRef(null);
     const audioStartedRef = useRef(false);
     const audioResumeAppliedRef = useRef(false);
+    const audioSessionRef = useRef({fileId:activityFileId,src});
     const activityTokenRef = useRef(getToken());
     const lastAudioPositionRef = useRef(null);
     const [playing, setPlaying] = useState(false);
@@ -402,7 +419,8 @@ function AudioFilePlayer({src, fileName, description, onError, resumeAt = 0, act
     const saveAudioPosition = useCallback((finished = false) => {
         const audio = audioRef.current;
         const token = activityTokenRef.current;
-        if (!activityFileId || !audio || !audioStartedRef.current || !token || token !== getToken()) return;
+        if (!activityFileId || audioSessionRef.current.fileId !== activityFileId || audioSessionRef.current.src !== src ||
+            !audio || !audioStartedRef.current || !token || token !== getToken()) return;
         const length = Number(audio.duration);
         const position = finished ? 0 : Number(audio.currentTime);
         if (!Number.isFinite(length) || length <= 0 || !Number.isFinite(position) || position < 0) return;
@@ -411,9 +429,10 @@ function AudioFilePlayer({src, fileName, description, onError, resumeAt = 0, act
         void queuePlaybackCheckpoint(activityFileId, {position_seconds:position,duration_seconds:length}, token).catch(() => {
             if (lastAudioPositionRef.current === position) lastAudioPositionRef.current = null;
         });
-    }, [activityFileId]);
+    }, [activityFileId, src]);
 
     useEffect(() => {
+        audioSessionRef.current = {fileId:activityFileId,src};
         audioStartedRef.current = false;
         audioResumeAppliedRef.current = false;
         lastAudioPositionRef.current = null;
@@ -510,9 +529,9 @@ function AudioFilePlayer({src, fileName, description, onError, resumeAt = 0, act
                     audio.volume = volume;
                     audio.muted = muted;
                     audio.playbackRate = playbackRate;
-                    if (!audioResumeAppliedRef.current) {
+                    if (!audioResumeAppliedRef.current && length > 0) {
                         const target = Number(resumeAt);
-                        if (length > 0 && Number.isFinite(target) && target > 0 && target < length) {
+                        if (Number.isFinite(target) && target > 0 && target < length) {
                             try { audio.currentTime = target; setCurrentTime(target); } catch { /* Seek once audio metadata is ready. */ }
                         }
                         audioResumeAppliedRef.current = true;

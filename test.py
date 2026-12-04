@@ -84,7 +84,7 @@ async def backfill(args):
                     description = await describe_remote(file, args.max_mib * 1024 * 1024, diagnostic=details.append)
                     if description is None:
                         stats["unavailable"] += 1
-                        print(f"[{file_id}] No reliable metadata: " + "; ".join(details), flush=True)
+                        print(f"[{file_id}] No reliable metadata ({file.size:,} bytes, {len(file.links)} parts): " + "; ".join(details), flush=True)
                         return
                     if await asyncio.to_thread(write, file, description):
                         stats["updated"] += 1

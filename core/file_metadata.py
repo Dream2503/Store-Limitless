@@ -215,13 +215,11 @@ def image_description(stream, ext):
     return None
 
 
-def mp4_duration(stream, end, start=0, depth=0):
-    if depth > 2:
-        return None
+def mp4_boxes(stream, start, end):
     pos = start
     for _ in range(10000):
         if pos + 8 > end:
-            break
+            return
         stream.seek(pos)
         size, tag = struct.unpack(">I4s", stream.read(8))
         header = 8
@@ -231,19 +229,93 @@ def mp4_duration(stream, end, start=0, depth=0):
         elif size == 0:
             size = end - pos
         if size < header or pos + size > end:
-            break
-        if tag == b"moov":
-            return mp4_duration(stream, pos+size, pos+header, depth+1)
-        if tag == b"mvhd":
-            data = stream.read(min(32, size-header))
-            if data[:1] == b"\x01" and len(data) >= 32:
-                scale, duration = struct.unpack(">IQ", data[20:32])
-            elif data[:1] == b"\x00" and len(data) >= 20:
-                scale, duration = struct.unpack(">II", data[12:20])
-            else:
-                return None
-            return duration / scale if scale and duration not in (0xffffffff,0xffffffffffffffff) else None
+            return
+        yield tag, pos + header, pos + size
         pos += size
+
+
+def mp4_timed_header(stream, start, end):
+    stream.seek(start)
+    data = stream.read(min(32, end-start))
+    if data[:1] == b"\x01" and len(data) >= 32:
+        scale, duration = struct.unpack(">IQ", data[20:32])
+    elif data[:1] == b"\x00" and len(data) >= 20:
+        scale, duration = struct.unpack(">II", data[12:20])
+    else:
+        return 0, 0
+    if duration in (0xffffffff, 0xffffffffffffffff):
+        duration = 0
+    return scale, duration
+
+
+def mp4_movie_duration(stream, start, end):
+    scale = duration = fragment_duration = 0
+    track_durations = []
+    for tag, payload, stop in mp4_boxes(stream, start, end):
+        if tag == b"mvhd":
+            scale, duration = mp4_timed_header(stream, payload, stop)
+            if scale and duration:
+                return duration / scale
+        elif tag == b"mvex":
+            for child, offset, limit in mp4_boxes(stream, payload, stop):
+                if child == b"mehd":
+                    stream.seek(offset)
+                    data = stream.read(min(12, limit-offset))
+                    if data[:1] == b"\x01" and len(data) >= 12:
+                        fragment_duration = struct.unpack(">Q", data[4:12])[0]
+                    elif data[:1] == b"\x00" and len(data) >= 8:
+                        fragment_duration = struct.unpack(">I", data[4:8])[0]
+        elif tag == b"trak":
+            for child, offset, limit in mp4_boxes(stream, payload, stop):
+                if child != b"mdia":
+                    continue
+                for atom, data_start, data_end in mp4_boxes(stream, offset, limit):
+                    if atom == b"mdhd":
+                        ts, td = mp4_timed_header(stream, data_start, data_end)
+                        if ts and td:
+                            track_durations.append(td / ts)
+    if scale and 0 < fragment_duration < 0xffffffffffffffff:
+        return fragment_duration / scale
+    return max(track_durations, default=None)
+
+
+def mp4_duration(stream, end):
+    for tag, start, stop in mp4_boxes(stream, 0, end):
+        if tag == b"moov":
+            return mp4_movie_duration(stream, start, stop)
+    return None
+
+
+def recover_mp4_tail(stream, size):
+    """Recover a complete terminal movie atom even if the early atom chain is broken.
+
+    Only accept a structurally valid terminal moov containing a movie header and
+    at least one track. Do not search random payload bytes for a duration field.
+    """
+    length = min(size, 2 * 1024 * 1024)
+    stream.seek(size-length)
+    tail = stream.read(length)
+    position = len(tail)
+    for _ in range(128):
+        position = tail.rfind(b"moov", 0, position)
+        if position < 4:
+            return None
+        start = position-4
+        atom_size = struct.unpack(">I",tail[start:position])[0]
+        header = 8
+        if atom_size == 1:
+            if position+12 > len(tail):
+                continue
+            atom_size = struct.unpack(">Q",tail[position+4:position+12])[0]
+            header = 16
+        elif atom_size == 0:
+            atom_size = len(tail)-start
+        if atom_size < header or start+atom_size != len(tail):
+            continue
+        candidate = io.BytesIO(tail)
+        children = {tag for tag, _, _ in mp4_boxes(candidate,start+header,len(tail))}
+        if b"mvhd" in children and b"trak" in children:
+            return mp4_movie_duration(candidate,start+header,len(tail))
     return None
 
 
@@ -304,13 +376,17 @@ def mkv_duration(stream, end):
 
 def media_description(stream, ext, size):
     seconds = None
-    head = stream.read(12)
+    from core.metadata_probe import container_format
+    head = stream.read(4096)
     stream.seek(0)
-    if ext in {"mp4","m4a","m4v","mov","3gp"} or head[4:8] == b"ftyp":
+    detected = container_format(head)
+    if detected == "mov" or (detected is None and ext in {"mp4","m4a","m4v","mov","3gp"}):
         seconds = mp4_duration(stream,size)
-    elif ext in {"mkv","webm","mka"} or head.startswith(b"\x1a\x45\xdf\xa3"):
+        if not seconds and detected == "mov":
+            seconds = recover_mp4_tail(stream,size)
+    elif detected == "matroska" or (detected is None and ext in {"mkv","webm","mka"}):
         seconds = mkv_duration(stream,size)
-    elif ext == "avi" or (head.startswith(b"RIFF") and head[8:12] == b"AVI "):
+    elif detected == "avi" or (detected is None and ext == "avi"):
         header = stream.read(min(size, 256*1024))
         index = header.find(b"avih")
         if index >= 0 and len(header) >= index+28:
@@ -505,8 +581,18 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                 report("Discord range read: " + reader.last_read_error)
             if category == "media" and reader.received < budget:
                 from core.metadata_probe import probe_remote_duration
-                seconds, reason = await probe_remote_duration(reader,file.name,file.type)
-                report(reason)
+                from core.metadata_probe import container_format
+                def identify():
+                    reader.seek(0)
+                    return container_format(reader.read(4096))
+                try:
+                    detected = await asyncio.to_thread(identify)
+                    report("First-byte container: " + (detected or "unrecognized"))
+                    seconds, reason = await probe_remote_duration(reader,file.name,file.type)
+                    report(reason)
+                except Exception as exc:
+                    seconds = None
+                    report("Fallback read: " + type(exc).__name__)
                 if reader.last_read_error:
                     report("Last range read: " + reader.last_read_error)
                 if seconds is not None:

@@ -43,6 +43,49 @@ def media_format(name, mime):
     return None
 
 
+def container_format(header):
+    """Identify common containers from bytes rather than a possibly wrong suffix."""
+    if header.startswith(b"\x1a\x45\xdf\xa3"):
+        return "matroska"
+    if len(header) >= 8 and header[4:8] in {b"ftyp", b"moov", b"mdat", b"free", b"wide", b"skip", b"styp"}:
+        return "mov"
+    if header.startswith(b"RIFF") and len(header) >= 12:
+        return {b"AVI ": "avi", b"WAVE": "wav"}.get(header[8:12])
+    if header.startswith(b"OggS"):
+        return "ogg"
+    if header.startswith(b"fLaC"):
+        return "flac"
+    if header.startswith(b"FLV"):
+        return "flv"
+    if header.startswith(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11"):
+        return "asf"
+    if len(header) >= 377 and header[0] == header[188] == header[376] == 0x47:
+        return "mpegts"
+    if header.startswith(b"\x00\x00\x01\xba"):
+        return "mpeg"
+    return None
+
+
+def safe_probe_error(stderr):
+    """Return a recognized error, not raw FFmpeg output (may contain URLs)."""
+    message = stderr.decode("utf-8", "replace").lower()
+    for needle, label in (
+        ("moov atom not found", "MP4 movie metadata (moov) not found"),
+        ("ebml header parsing failed", "invalid Matroska EBML header"),
+        ("invalid as first byte", "invalid EBML element"),
+        ("invalid data found", "invalid container data"),
+        ("error reading header", "container header read failed"),
+        ("partial file", "partial or truncated media"),
+        ("end of file", "unexpected end of media"),
+        ("input/output error", "media read failed"),
+        ("protocol not on whitelist", "unsupported nested protocol"),
+        ("could not find codec parameters", "missing codec parameters"),
+    ):
+        if needle in message:
+            return label
+    return "unclassified decoder error"
+
+
 def parse_duration(data):
     def positive(value):
         try:
@@ -53,8 +96,22 @@ def parse_duration(data):
     duration = positive(data.get("format", {}).get("duration"))
     if duration is not None:
         return duration
-    values = [positive(item.get("duration")) for item in data.get("streams", [])]
-    values = [value for value in values if value is not None]
+    values = []
+    for item in data.get("streams", []):
+        if item.get("codec_type") not in {"video", "audio"}:
+            continue
+        duration = positive(item.get("duration"))
+        if duration is None:
+            for key, value in item.get("tags", {}).items():
+                if key.upper() != "DURATION":
+                    continue
+                match = re.fullmatch(r"(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)", str(value))
+                if match:
+                    duration = positive(int(match[1])*3600 + int(match[2])*60 + float(match[3]))
+                    if duration is not None:
+                        break
+        if duration is not None:
+            values.append(duration)
     return max(values) if values else None
 
 
@@ -69,7 +126,12 @@ async def probe_remote_duration(reader, name, mime, timeout=90):
     executable = ffprobe_executable()
     if executable is None:
         return None, "ffprobe not installed"
-    demuxer = media_format(name, mime)
+    def read_header():
+        reader.seek(0)
+        return reader.read(4096)
+    header = await asyncio.to_thread(read_header)
+    detected = container_format(header)
+    demuxer = detected or media_format(name, mime)
     if demuxer is None:
         return None, "no safe FFprobe demuxer for format"
     length = reader.file.size
@@ -145,13 +207,13 @@ async def probe_remote_duration(reader, name, mime, timeout=90):
         process = await asyncio.create_subprocess_exec(
             executable, "-v", "error", "-protocol_whitelist", "http,tcp",
             "-f", demuxer, "-probesize", "2097152", "-analyzeduration", "3000000",
-            "-show_entries", "format=duration:stream=duration", "-of", "json",
+            "-show_entries", "format=duration:stream=duration,codec_type:stream_tags=DURATION", "-of", "json",
             f"http://127.0.0.1:{port}/{token}",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
         )
-        stdout, _ = await asyncio.wait_for(process.communicate(), timeout)
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout)
         if process.returncode != 0:
-            return None, "FFprobe failed" + (f" ({failed})" if failed else "")
+            return None, "FFprobe: " + safe_probe_error(stderr) + (f" ({failed})" if failed else "")
         duration = parse_duration(json.loads(stdout))
         return duration, "FFprobe" if duration is not None else "FFprobe found no duration"
     except asyncio.TimeoutError:

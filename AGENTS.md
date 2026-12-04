@@ -281,6 +281,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-05:** Optimize browser/Android PDF previews by virtualizing page DOM to a viewport window with binary-searched page geometry, retaining continuous scroll, direct page jumps and resume positions. Fetch the first 256 KiB PDF range in parallel with the PDF.js main module and worker, and cap touch-display canvas scale at 1.5 to reduce raster work. Keep PDF.js range validation and on-demand current/next-page preparation. Device and large-file rendering benchmarks pending.
+
 - **2026-12-05:** Extend account-synced file activity with validated JSONB resume state for PDF page/zoom, PPTX slide/offset, DOCX scroll/zoom, text line/horizontal scroll, Markdown scroll and image zoom/pan. Continue where you left off now includes these preview types alongside existing video/audio time checkpoints. Restore only after file metadata and viewer layout are ready; debounce progress, flush on page/viewer exit, serialize writes with the existing per-file checkpoint queue, and keep public previews history-free. Existing file_activity tables get an additive column migration. Real database/device validation pending.
 
 - **2026-12-05:** Android/browser PDF previews read cached storage-part byte ranges directly from disk instead of loading an entire 10 MiB part for each small PDF request. PDF.js now prepares only the current page and its immediate successor, avoids fetching the complete PDF solely for background prefetch, and starts page rendering without an artificial 90 ms delay. Preserve range validation, cache LRU recency, page geometry, zoom and navigation. Device performance validation pending.
@@ -298,5 +300,3 @@ Required maintenance procedure:
 - **2026-12-04:** Python 3.10 compatibility audit: the bounded binary-stream producer/consumer uses a structured gather/cancel/drain fallback when asyncio.TaskGroup is unavailable. Modern Python keeps TaskGroup. Source closure and acknowledgement draining remain bounded by existing transfer callbacks. Native integration test pending.
 
 - **2026-12-04:** Regression review: guarded Movi controls against bubbling from UI elements, preserved the latest position when a cached canvas viewer is reactivated, prevented resume checkpoints before canvas seek completion, reset stale lookup on inactive views, caught transport/resize errors, and required explicit libpq restore connection fields. No visual design changes. Live media/restore verification pending.
-
-- **2026-12-04:** Organization-only pass: extracted video player from ViewFile, separated PDF/media preview and shared preview helpers, split upload tray cards/pure helpers, separated HTTP directory listing from importing, consolidated resumable HTTP transport into http_stream, split upload batch and remote-link routers. Keep public exports and route registration order. Moved function bodies unchanged; full build/runtime validation pending.

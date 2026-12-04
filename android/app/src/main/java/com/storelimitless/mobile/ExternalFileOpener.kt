@@ -84,7 +84,14 @@ internal object ExternalFileOpener {
                                 clipData = ClipData.newRawUri(name, mediaUri)
                             }
                         }
-                        activity.startActivity(Intent.createChooser(intent, "Open with"))
+                        showAppChooser(activity, intent, name, onSelected = { selected ->
+                            val app = selected.activityInfo
+                            try {
+                                activity.startActivity(Intent(intent).setComponent(ComponentName(app.packageName, app.name)))
+                            } catch (_: Exception) {
+                                message(activity, "The selected app could not open this file.")
+                            }
+                        })
                     } catch (_: Exception) { message(activity, "No compatible streaming player was found.") }
                 }
                 return@execute
@@ -105,25 +112,54 @@ internal object ExternalFileOpener {
                 }
                 activity.runOnUiThread {
                     if (activity.isFinishing || activity.isDestroyed) { dir.deleteRecursively(); return@runOnUiThread }
-                    val apps = activity.packageManager.queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
-                        .filter { it.activityInfo.packageName != activity.packageName }
-                        .distinctBy { it.activityInfo.packageName + "/" + it.activityInfo.name }
-                        .sortedBy { it.loadLabel(activity.packageManager).toString().lowercase(Locale.ROOT) }
-                    if (apps.isEmpty()) {
-                        dir.deleteRecursively()
-                        message(activity, "No installed app supports this file type.")
-                        return@runOnUiThread
-                    }
-                    AlertDialog.Builder(activity).setTitle("Open with")
-                        .setItems(apps.map { it.loadLabel(activity.packageManager).toString() }.toTypedArray()) { _, index ->
-                            val app = apps[index].activityInfo
-                            downloadAndOpen(activity, uri, dir, file, Intent(intent).setComponent(ComponentName(app.packageName, app.name)))
-                        }.setNegativeButton("Cancel") { _, _ -> dir.deleteRecursively() }
-                        .setOnCancelListener { dir.deleteRecursively() }.show()
+                    showAppChooser(
+                        activity,
+                        intent,
+                        name,
+                        onSelected = { selected ->
+                            val app = selected.activityInfo
+                            downloadAndOpen(
+                                activity,
+                                uri,
+                                dir,
+                                file,
+                                Intent(intent).setComponent(ComponentName(app.packageName, app.name))
+                            )
+                        },
+                        onCancelled = { dir.deleteRecursively() }
+                    )
                 }
             } catch (_: Exception) { temporary?.deleteRecursively(); message(activity, "Could not prepare this file.") }
         }
     }
+    private fun showAppChooser(
+        activity: Activity,
+        intent: Intent,
+        filename: String,
+        onSelected: (android.content.pm.ResolveInfo) -> Unit,
+        onCancelled: () -> Unit = {}
+    ) {
+        val packageManager = activity.packageManager
+        val apps = runCatching {
+            packageManager.queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+                .filter { it.activityInfo.packageName != activity.packageName }
+                .distinctBy { it.activityInfo.packageName + "/" + it.activityInfo.name }
+                .sortedWith(
+                    compareBy<android.content.pm.ResolveInfo> {
+                        it.loadLabel(packageManager).toString().lowercase(Locale.ROOT)
+                    }.thenBy { it.activityInfo.packageName.lowercase(Locale.ROOT) }
+                )
+        }.getOrDefault(emptyList())
+
+        if (apps.isEmpty()) {
+            onCancelled()
+            message(activity, "No installed app supports this file type.")
+            return
+        }
+
+        ExternalAppChooserDialog(activity, filename, apps, onSelected, onCancelled).show()
+    }
+
     private fun downloadAndOpen(activity: Activity, uri: Uri, dir: File, file: File, intent: Intent) {
         val cancelled = AtomicBoolean(false)
         val current = AtomicReference<HttpURLConnection?>()

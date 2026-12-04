@@ -480,6 +480,19 @@ async def public_stream_head(token: str, request: Request) -> Response:
     return await _file_response(file, request, attachment=False, head_only=True)
 
 
+@router.get("/stream/{token}/{filename}")
+async def public_named_stream(token: str, filename: str, request: Request) -> Response:
+    """Compatibility for players that identify the media by the URL suffix."""
+    file = await _owned_public_file(token, request)
+    return await _file_response(file, request, attachment=False)
+
+
+@router.head("/stream/{token}/{filename}")
+async def public_named_stream_head(token: str, filename: str, request: Request) -> Response:
+    file = await _owned_public_file(token, request)
+    return await _file_response(file, request, attachment=False, head_only=True)
+
+
 @router.post("/stream/{token}/metrics")
 async def public_stream_metrics(token: str, request: Request) -> JSONResponse:
     """Record Android's first-frame timing and byte counters for this signed stream."""

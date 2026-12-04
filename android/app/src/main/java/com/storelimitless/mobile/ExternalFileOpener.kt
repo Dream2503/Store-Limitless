@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.File
@@ -59,11 +60,31 @@ internal object ExternalFileOpener {
             val name = safeName(filename)
             val type = mime(name, mimeType)
             if (streamMedia && (type.startsWith("video/") || type.startsWith("audio/"))) {
-                val mediaUri = uri.buildUpon().appendQueryParameter("external", "1").build()
+                // VLC and other local-file players can seek a proxy descriptor
+                // without relying on their HTTP client or exposing the signed URL.
+                val direct = uri.buildUpon().appendQueryParameter("external", "1").build()
+                val mediaUri = try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        StreamingMediaProvider.prepare(activity, direct, name, type)
+                    } else {
+                        uri.buildUpon().appendPath(name).appendQueryParameter("external", "1").build()
+                    }
+                } catch (error: Exception) {
+                    message(activity, "Could not connect to the video stream. Check that the backend is running and try again.")
+                    return@execute
+                }
                 activity.runOnUiThread {
                     if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                     try {
-                        activity.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(mediaUri, type), "Open with"))
+                        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(mediaUri, type).apply {
+                            putExtra(Intent.EXTRA_TITLE, name)
+                            putExtra("title", name)
+                            if (mediaUri.scheme == "content") {
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                clipData = ClipData.newRawUri(name, mediaUri)
+                            }
+                        }
+                        activity.startActivity(Intent.createChooser(intent, "Open with"))
                     } catch (_: Exception) { message(activity, "No compatible streaming player was found.") }
                 }
                 return@execute

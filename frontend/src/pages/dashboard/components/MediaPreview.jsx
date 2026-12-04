@@ -108,7 +108,7 @@ function ImageFilePreview({src, fileName, onError, resumeState, onResumeStateCha
 
     useLayoutEffect(() => {
         const viewport = viewportRef.current;
-        if (!loaded || !naturalSize || !viewport || resumeAppliedRef.current) return;
+        if (!loaded || !naturalSize || !viewport || viewportSize.width <= 0 || viewportSize.height <= 0 || resumeAppliedRef.current) return;
         const state = resumeState?.kind === "image" ? resumeState : null;
         const targetZoom = clampPreviewZoom(Number(state?.zoom) || 1);
         if (Math.abs(zoom - targetZoom) > 0.001) {

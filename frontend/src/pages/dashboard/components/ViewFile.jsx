@@ -5,6 +5,7 @@ import {updateFileActivity, waitForPlaybackCheckpoint} from "./LibraryModal.jsx"
 import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
 import {API_URL, publicMediaUrl, publicShareUrl} from "../../../api.js";
 import {previewReturnAction, historyIndex} from "../../../androidBackNavigation.js";
+import {openFileWith} from "../openWith.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {VideoPlayer} from "./VideoPlayer.jsx";
 export {VideoPlayer} from "./VideoPlayer.jsx";
@@ -183,6 +184,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
     const [shareStatus, setShareStatus] = useState("");
     const [shareError, setShareError] = useState("");
     const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
+    const [openWithPending, setOpenWithPending] = useState(false);
     const [previewActions, setPreviewActions] = useState(null);
     const shareCopyTimer = useRef(null);
     const mobileActionsRef = useRef(null);
@@ -258,6 +260,14 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         finally { favoriteBusyRef.current = false; setFavoriteSaving(false); }
     };
     const kind = searchParams.get("kind") || getFileKind(publicFile?.name || privateFile?.name || name);
+    const canOpenWith = typeof window.AndroidTransfers?.openExternalFile === "function" && Boolean(publicFile || privateFile);
+    const openWith = async () => {
+        if (!canOpenWith || openWithPending) return;
+        setOpenWithPending(true);
+        try { await openFileWith({fileId, publicToken, name, mime: publicFile?.type || privateFile?.type || ""}); }
+        catch (error) { window.alert(error.message || "Could not open file"); }
+        finally { setOpenWithPending(false); }
+    };
     // Video previews reserve left/right arrows: they must not seek or switch files.
     // Other preview types keep the folder's previous/next-file keyboard navigation.
     useEffect(() => {
@@ -752,7 +762,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                 <ThemeToggle className="ml-1"/>
             </div>
 
-            <div className="relative shrink-0 lg:hidden" ref={mobileActionsRef}>
+            <div className={`relative shrink-0 ${canOpenWith ? "" : "lg:hidden"}`} ref={mobileActionsRef}>
                 <button type="button" aria-label="More file actions" aria-haspopup="menu" aria-expanded={mobileActionsOpen}
                         onClick={() => setMobileActionsOpen((open) => !open)}
                         className="flex h-9 w-9 items-center justify-center rounded-md border border-[#344239] text-[#e7eee9] transition-colors hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]">
@@ -766,6 +776,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{downloadPending ? "progress_activity" : "download"}</span>
                         {downloadPending ? "Preparing download…" : "Download"}
                     </button>
+                    {canOpenWith && <button role="menuitem" type="button" disabled={openWithPending} onClick={() => { setMobileActionsOpen(false); void openWith(); }} className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm text-[#e7eee9] hover:bg-white/5 disabled:opacity-45"><span className="material-symbols-outlined text-[18px]">open_in_new</span>{openWithPending ? "Preparing…" : "Open with"}</button>}
                     {((fileId && !publicToken) || (publicToken && location.pathname.startsWith("/s/"))) && <button
                         role="menuitem" type="button" onClick={() => { setMobileActionsOpen(false); void copyShareLink(); }}
                         disabled={sharePending || (Boolean(fileId && !publicToken) && (privateFilePending || !privateFile))}

@@ -156,6 +156,8 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
     playback_id = request.headers.get("x-storelimitless-playback-id", "").strip()
     content_type = get_file_mime_type(file.name, file.type or "application/octet-stream")
     is_pdf_preview = not attachment and (content_type.split(";", 1)[0].strip().lower() == "application/pdf" or file.name.lower().endswith(".pdf"))
+    external_media = not attachment and request.query_params.get("external") == "1" and content_type.startswith(("video/", "audio/"))
+    progressive_preview = is_pdf_preview or external_media
     if not file.links and int(file.size) == 0:
         content_type = get_file_mime_type(file.name, file.type or "application/octet-stream")
         headers = {
@@ -177,7 +179,7 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
             range_header,
             is_media3=is_media3,
             playback_id=playback_id,
-            progressive=is_pdf_preview,
+            progressive=progressive_preview,
         )
 
     except ValueError as error:
@@ -208,7 +210,7 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
 
     if range_header and if_range and if_range.strip() != etag:
         range_header = None
-        stream = Stream(file, None, is_media3=is_media3, playback_id=playback_id, progressive=is_pdf_preview)
+        stream = Stream(file, None, is_media3=is_media3, playback_id=playback_id, progressive=progressive_preview)
 
     content_type = get_file_mime_type(file.name, file.type or "application/octet-stream")
     headers: dict[str, str] = {
@@ -233,7 +235,7 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
     # the full length because its progressive extractor uses it for seekability;
     # explicit byte ranges and attachment downloads are length-delimited too.
     native_media_player = is_media3
-    if partial or attachment or head_only or native_media_player or is_pdf_preview:
+    if partial or attachment or head_only or native_media_player or progressive_preview:
         headers["Content-Length"] = str(length)
 
     if partial:

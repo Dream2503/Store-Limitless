@@ -22,6 +22,7 @@ import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
 import {syncClipboardCache} from "./dashboard/clipboardCache.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
 import {drawerBackdropTap, drawerProgress, sidebarSwipe} from "./dashboard/mobileGestures.js";
+import {openFileWith} from "./dashboard/openWith.js";
 import {localTransferCacheMode, compareFileIds, decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, logoutAuthSession, makeSelectionViewKey, zipSelectionName} from "./dashboard/utils.js";
 
 /** @typedef {"files" | "trash"} DashboardTab */
@@ -895,7 +896,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         const menuItemCount = payload.kind === "background" ? 2 + (canPaste ? 1 : 0)
             : payload.item?.is_deleted ? 3
                 : multiSelection ? 3 + (canDownloadZip ? 1 : 0)
-                    : payload.item?.type === "folder" ? 4 + (canDownloadZip ? 1 : 0) : 6;
+                    : payload.item?.type === "folder" ? 4 + (canDownloadZip ? 1 : 0) : 6 + (typeof window.AndroidTransfers?.openExternalFile === "function" ? 1 : 0);
         const menuHeight = menuItemCount * 36 + 8;
         setContextMenu({
             ...payload,
@@ -1075,6 +1076,13 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         if (!item) return;
 
         const actionItems = selectedItems.has(item.key) ? selectableItems.filter((candidate) => selectedItems.has(candidate.key)) : [item];
+
+        if (action === "open-with") {
+            if (item.type === "file" && !item.is_deleted && actionItems.length === 1) {
+                void openFileWith({fileId:String(item.id),name:item.name,mime:item.object?.type || ""}).catch(error => alert(error.message || "Could not open file"));
+            }
+            return;
+        }
 
         if (action === "copy") {
             if (item.type !== "file" || item.is_deleted || actionItems.length !== 1) return;

@@ -49,7 +49,7 @@ function getOrigin(value) {
 
 // Only the stable hosted API origin uses dynamic Quick Tunnel discovery.
 // Local and custom/self-hosted deployments keep their explicitly configured URL.
-const usesDynamicTunnel = getOrigin(FALLBACK_API_URL) === STABLE_API_PROXY_ORIGIN;
+const usesDynamicTunnel = getOrigin(FALLBACK_API_URL) === STABLE_API_PROXY_ORIGIN || (window.location.origin === CLOUD_FRONTEND_ORIGIN && /^https:\/\/[^.]+\.trycloudflare\.com$/i.test(FALLBACK_API_URL));
 let lastDiscoveryAttemptAt = 0;
 let discoveryPromise = null;
 let activeTunnelOrigin = "";

@@ -41,6 +41,7 @@ export default function DashboardContextMenu({menu, onClose, onAction, multipleS
             {id: "move", label: "Move to folder", icon: "drive_file_move"},
             ...(!multipleSelected ? [{id: "rename", label: "Rename", icon: "drive_file_rename_outline"}] : []),
             {id: "details", label: "Details", icon: "info"},
+            ...(!multipleSelected && typeof window.AndroidTransfers?.openExternalFile === "function" ? [{id:"open-with",label:"Open with",icon:"open_in_new"}] : []),
             ...(!multipleSelected ? [{id: "download", label: "Download", icon: "download"}] : []),
             ...(canDownloadZip ? [{id: "download-zip", label: "Download as ZIP", icon: "folder_zip"}] : []),
             {id: "delete", label: "Move to Trash", icon: "delete", danger: true},

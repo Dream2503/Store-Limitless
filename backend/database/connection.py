@@ -350,6 +350,7 @@ try:
                         last_opened TIMESTAMPTZ,
                         position_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
                         duration_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        resume_state JSONB NOT NULL DEFAULT '{}'::jsonb,
                         playback_updated TIMESTAMPTZ,
                         PRIMARY KEY (username, file_id),
                         CHECK (length(tags) <= 500),
@@ -358,6 +359,26 @@ try:
                     ALTER TABLE public.file_activity ENABLE ROW LEVEL SECURITY;
                     REVOKE ALL ON public.file_activity FROM PUBLIC;
                 """)
+        file_activity_resume_ready = """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_attribute a
+                JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+                WHERE n.nspname = 'public' AND c.relname = 'file_activity'
+                  AND a.attname = 'resume_state' AND a.attnum > 0
+                  AND NOT a.attisdropped AND t.typname = 'jsonb'
+                  AND a.attnotnull AND a.atthasdef
+            ) AS ready
+        """
+        if not connection.execute(file_activity_resume_ready).fetchone()["ready"]:
+            connection.execute("SELECT pg_advisory_xact_lock(1968347107)")
+            if not connection.execute(file_activity_resume_ready).fetchone()["ready"]:
+                connection.execute(
+                    "ALTER TABLE public.file_activity "
+                    "ADD COLUMN IF NOT EXISTS resume_state JSONB NOT NULL DEFAULT '{}'::jsonb"
+                )
         connection.commit()
 
 

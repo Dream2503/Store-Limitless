@@ -8,6 +8,7 @@ import {previewReturnAction, historyIndex} from "../../../androidBackNavigation.
 import {openFileWith} from "../openWith.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {VideoPlayer} from "./VideoPlayer.jsx";
+import {previewMetadataHint, previewLoadingHint} from "./previewMetadata.js";
 export {VideoPlayer} from "./VideoPlayer.jsx";
 const OfficeDocumentViewer = lazy(() => import("./OfficeDocumentViewer.jsx"));
 
@@ -167,7 +168,8 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
     }, [canNavigateFiles, fileNavigation, location.state, navigate, navigationFiles]);
 
     
-    const [publicFile, setPublicFile] = useState(null);
+    const [publicFileMetadata, setPublicFile] = useState(null);
+    const publicFile = publicToken && publicFileMetadata?.routeToken === publicToken ? publicFileMetadata : null;
     const [publicFileError, setPublicFileError] = useState("");
     const [privateFileMetadata, setPrivateFileMetadata] = useState(null);
     const [privateFilePending, setPrivateFilePending] = useState(true);
@@ -217,7 +219,8 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         if (action.type === "history") navigate(-1);
         else navigate(action.to, {replace: true});
     }, [fileNavigation?.directory, privateFile?.directory, publicToken, location.state, navigate]);
-    const name = searchParams.get("name") || publicFile?.name || privateFile?.name || "Untitled";
+    const previewMetadata = previewMetadataHint({fileId, publicToken, privateFile, publicFile, navigationEntry: navigationFiles[navigationIndex], routeHint: location.state?.previewMetadata});
+    const name = searchParams.get("name") || previewMetadata?.name || "Untitled";
     useEffect(() => {
         if (!active) {
             setResumeLookup(null);
@@ -260,6 +263,8 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         finally { favoriteBusyRef.current = false; setFavoriteSaving(false); }
     };
     const kind = searchParams.get("kind") || getFileKind(publicFile?.name || privateFile?.name || name);
+    const description = previewMetadata?.description ?? null;
+    const loadingHint = previewLoadingHint(kind, description);
     const canOpenWith = typeof window.AndroidTransfers?.openExternalFile === "function" && Boolean(publicFile || privateFile);
     const openWith = async () => {
         if (!canOpenWith || openWithPending) return;
@@ -393,7 +398,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok) throw new Error(data.detail || "Could not open this shared file.");
                 if (!data.name) throw new Error("The public link did not return file information.");
-                if (!cancelled) setPublicFile(data);
+                if (!cancelled) setPublicFile({...data, routeToken: publicToken});
             } catch (err) {
                 if (!cancelled) setPublicFileError(err instanceof Error ? err.message : "Could not open this shared file.");
             }
@@ -780,6 +785,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                 <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Preparing file…
+                    {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
                 </div>
             ) : fileId && !publicToken && privateFileError ? (
                 <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
@@ -790,6 +796,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                 <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Preparing shared file…
+                    {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
                 </div>
             ) : publicToken && publicFileError ? (
                 <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
@@ -797,8 +804,8 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                     <p className="text-sm text-[#ff6369]">{publicFileError}</p>
                 </div>
             ) : kind === "docx" || kind === "pptx" ? <Suspense fallback={<div className="p-6">Loading document viewer…</div>}><OfficeDocumentViewer fileId={fileId} publicToken={publicToken} kind={kind} fileName={name}/></Suspense> : kind === "text" || kind === "markdown" ? <FileContentPreview fileId={fileId} fileName={publicFile?.name || privateFile?.name || name} kind={kind} navigate={navigate} publicToken={publicToken} onRegisterActions={registerPreviewActions}/> : kind === "image" ? <MediaPreview fileId={fileId} navigate={navigate} type="image" fileName={name} publicToken={publicToken} active={active}/> : kind === "pdf" ?
-                <MediaPreview fileId={fileId} navigate={navigate} type="pdf" fileName={name} publicToken={publicToken} active={active}/> : kind === "audio" ?
-                    <MediaPreview fileId={fileId} navigate={navigate} type="audio" fileName={name} publicToken={publicToken} active={active}/> : kind !== "video" ? (
+                <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={description} publicToken={publicToken} active={active}/> : kind === "audio" ?
+                    <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="audio" fileName={name} description={description} publicToken={publicToken} active={active}/> : kind !== "video" ? (
                         <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-[#898989]">
                             <span className="material-symbols-outlined text-[40px] text-[#4d4d4d]" aria-hidden="true">visibility_off</span>
                             <p className="text-sm text-[#fafafa]">Preview isn't available for this file type yet.</p>
@@ -808,15 +815,17 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                     </div>) : !publicToken && fileId && resumeLookup?.fileId !== fileId ? (<div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                         <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                         Restoring playback position…
+                    {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
                     </div>) : !source ? (<div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                         <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                         {status}
+                        {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
                     </div>) : (<div className="flex h-full w-full min-h-0 flex-col">
                         {!publicToken && resumeLookup?.available === false && <p role="status" className="shrink-0 px-3 py-1 text-xs text-[#eec666]">Saved playback position unavailable. Playback history will not be updated in this session.</p>}
                         <div className="min-h-0 min-w-0 flex-1">
                             <VideoPlayer
                                 key={source.streamUrl}
-                                file={{name}}
+                                file={{name, description}}
                                 streamUrl={source.streamUrl}
                                 heightClass="h-full"
                                 active={active}

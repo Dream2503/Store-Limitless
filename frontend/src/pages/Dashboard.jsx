@@ -351,7 +351,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
 
         // Capture every active file in the same directory, using the exact
         // case-insensitive filename order already shown by the dashboard.
-        // Keep the route state small: the viewer only needs IDs and display names.
+        // Include the stored description so preview counters can display before network requests.
         const fileDirectory = typeof file.directory === "string" ? file.directory : currentFolder;
         const navigationFiles = files
             .filter((candidate) => {
@@ -367,6 +367,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             .map((candidate) => ({
                 id: String(candidate.id),
                 name: String(candidate.name || ""),
+                description: candidate.description ?? null,
             }));
         const currentNavigationIndex = navigationFiles.findIndex((entry) => entry.id === String(file.id));
         const fileNavigation = currentNavigationIndex >= 0
@@ -379,7 +380,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             : null;
 
         navigate(`/view/${encodeURIComponent(String(file.id))}`, {
-            state: {fileNavigation, returnTo: dashboardPath, returnIndex: window.history.state?.idx},
+            state: {fileNavigation, previewMetadata: {id: String(file.id), name: file.name, description: file.description ?? null}, returnTo: dashboardPath, returnIndex: window.history.state?.idx},
         });
     }, [saveCurrentSelectionSnapshot, location.pathname, dashboardPath, activeTab, searchQuery, selectedItems, currentFolder, files, navigate]);
 
@@ -3095,7 +3096,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             try {
                 sessionStorage.setItem(DASHBOARD_SELECTION_STORAGE_KEY, JSON.stringify({pathname: path}));
             } catch { /* Navigation still works without session storage. */ }
-            navigate("/view/" + encodeURIComponent(item.id), {state: {returnTo: dashboardPath, returnIndex: window.history.state?.idx}});
+            navigate("/view/" + encodeURIComponent(item.id), {state: {previewMetadata: {id: String(item.id), name: item.name, description: item.description ?? null}, returnTo: dashboardPath, returnIndex: window.history.state?.idx}});
         }}/>}
         {showStorageAnalyzer && <StorageAnalyzer
             files={files}

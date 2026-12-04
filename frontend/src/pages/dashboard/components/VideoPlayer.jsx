@@ -1,4 +1,5 @@
 import {useModalBack} from "../../../useModalBack.js";
+import {storedDuration} from "./previewMetadata.js";
 import {useCallback, useEffect, useEffectEvent, useMemo, useRef, useState} from "react";
 import {queuePlaybackCheckpoint} from "./LibraryModal.jsx";
 import {loadMovi, moviTrackGroups, createMoviTransport} from "./moviVideoEngine.js";
@@ -95,6 +96,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const [playing, setPlaying] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
     const [duration, setDuration] = useState(0);
+    const durationHint = storedDuration(file?.description);
+    const displayedDuration = duration > 0 ? duration : durationHint?.seconds || 0;
+    const estimatedDuration = duration <= 0 && durationHint?.estimated;
     const [volume, setVolume] = useState(() => readSavedNumber("storelimitless-player-volume", 1, 0, 2));
     const volumeRef = useRef(volume);
     const volumeWheelAccumulatorRef = useRef(0);
@@ -489,7 +493,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             if (Number.isFinite(Number(state.currentTime))) {
                 setCurrentTime(Math.max(0, Number(state.currentTime)));
             }
-            if (Number.isFinite(Number(state.duration))) setDuration(Math.max(0, Number(state.duration)));
+            if (Number.isFinite(Number(state.duration)) && Number(state.duration) > 0) setDuration(Number(state.duration));
             if (Number.isFinite(Number(state.bufferedPercent))) setBufferedPercent(Math.max(0, Math.min(100, Number(state.bufferedPercent))));
             if (typeof state.playing === "boolean") {
                 setPlaying(state.playing);
@@ -1437,7 +1441,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (useMovi) return;
         const video = event.currentTarget;
         setPlaybackError("");
-        setDuration(Number.isFinite(video.duration) ? video.duration : 0);
+        if (Number.isFinite(video.duration) && video.duration > 0) setDuration(video.duration);
         setCurrentTime(video.currentTime || 0);
         applyBrowserVolume(volume, muted, {allowCreate: false, allowResume: false});
         video.playbackRate = playbackRate;
@@ -2204,7 +2208,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 onError={handleVideoError}
                 onEmptied={useMovi ? undefined : () => { clearBufferWatchdog(); setBuffering(false); setPlaybackError(""); }}
                 onDurationChange={useMovi ? undefined : (event) => {
-                    if (Number.isFinite(event.currentTarget.duration)) setDuration(event.currentTarget.duration);
+                    if (Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) setDuration(event.currentTarget.duration);
                     updateBuffered();
                 }}
                 onTimeUpdate={useMovi ? undefined : (event) => {
@@ -2284,7 +2288,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                     aria-valuemin={0}
                     aria-valuemax={Math.round(duration || 0)}
                     aria-valuenow={Math.round(currentTime)}
-                    aria-valuetext={formatTime(currentTime) + " of " + formatTime(duration)}
+                    aria-valuetext={formatTime(currentTime) + " of " + (estimatedDuration ? "approximately " : "") + formatTime(displayedDuration)}
                     onPointerDown={handleProgressDown}
                     onPointerMove={setProgressFromPointer}
                     onPointerUp={handleProgressUp}
@@ -2303,7 +2307,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                         <button type="button" className="ytp-button" aria-label={muted || volume === 0 ? "Unmute" : "Mute"} title={muted || volume === 0 ? "Unmute (M)" : "Mute (M)"} onClick={() => { toggleMute(); setVolumeExpanded((value) => !value); }}>{icon(muted || volume === 0 ? "muted" : "volume")}</button>
                         <input className="ytp-volume-slider" type="range" min={0} max={2} step={0.01} value={muted ? 0 : volume} aria-label="Volume" title={"Volume " + Math.round(volume * 100) + "%"} onChange={(event) => changeVolume(Number(event.target.value))} />
                     </div>
-                    <span className="ytp-time" aria-live="off">{formatTime(currentTime)} / {formatTime(duration)}</span>
+                    <span className="ytp-time" aria-live="off" title={duration <= 0 && durationHint ? "Stored duration; verifying playback timeline" : undefined}>{formatTime(currentTime)} / {estimatedDuration ? "~" : ""}{formatTime(displayedDuration)}</span>
                     <div className="ytp-spacer" />
 
                     <button type="button" className="ytp-button ytp-track-button" aria-label={`Choose audio track, ${playerTrackGroups.audio.length} detected`} title={`Choose audio track (${playerTrackGroups.audio.length} detected)`} onClick={() => setTrackMenuType("audio")}>AUDIO{playerTrackGroups.audio.length > 0 ? " " + playerTrackGroups.audio.length : ""}</button>

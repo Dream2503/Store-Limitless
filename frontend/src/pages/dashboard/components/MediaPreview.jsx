@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import {PreviewMessage, getPreviewUrl} from "./previewShared.jsx";
 import {PDFDocumentViewer} from "./PDFDocumentViewer.jsx";
+import {storedDuration} from "./previewMetadata.js";
 
 /**
  * Format media playback time without showing invalid or infinite duration values.
@@ -342,11 +343,13 @@ function ImageFilePreview({src, fileName, onError}) {
  * The native audio element is retained for decoding and streaming, but its browser UI
  * is replaced by consistent in-app controls.
  */
-function AudioFilePlayer({src, fileName, onError}) {
+function AudioFilePlayer({src, fileName, description, onError}) {
     const audioRef = useRef(null);
     const [playing, setPlaying] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
     const [duration, setDuration] = useState(0);
+    const durationHint = storedDuration(description);
+    const displayedDuration = duration > 0 ? duration : durationHint?.seconds || 0;
     const [volume, setVolume] = useState(1);
     const [muted, setMuted] = useState(false);
     const [playbackRate, setPlaybackRate] = useState(1);
@@ -434,7 +437,7 @@ function AudioFilePlayer({src, fileName, onError}) {
 
             <div className="mb-2 flex items-center justify-between text-[11px] tabular-nums text-[#9ba99f]">
                 <span>{formatMediaTime(currentTime)}</span>
-                <span>{duration ? formatMediaTime(duration) : "--:--"}</span>
+                <span>{displayedDuration ? (duration <= 0 && durationHint?.estimated ? "~" : "") + formatMediaTime(displayedDuration) : "--:--"}</span>
             </div>
             <input
                 type="range"
@@ -499,7 +502,7 @@ function AudioFilePlayer({src, fileName, onError}) {
  * Image formats are displayed as contained media so the full photo remains visible.
  * @param {{fileId: string, navigate: Function, type: "image" | "pdf" | "audio", fileName?: string}} props
  */
-export function MediaPreview({fileId, navigate, type, publicToken, fileName, active = true}) {
+export function MediaPreview({fileId, navigate, type, publicToken, fileName, description, active = true}) {
     const [streamUrl, setStreamUrl] = useState("");
     const [error, setError] = useState("");
 
@@ -532,7 +535,8 @@ export function MediaPreview({fileId, navigate, type, publicToken, fileName, act
 
     if (!active) return null;
     if (error) return <PreviewMessage message={error}/>;
-    if (!streamUrl) return <PreviewMessage message="Preparing preview…"/>;
+    if (type === "pdf") return <PDFDocumentViewer streamUrl={streamUrl} fileName={fileName} description={description}/>;
+    if (!streamUrl) return <PreviewMessage message={type === "audio" && storedDuration(description) ? "Preparing audio… 0:00 / " + description : "Preparing preview…"}/>;
 
     if (type === "image") return <ImageFilePreview
         src={streamUrl}
@@ -540,12 +544,11 @@ export function MediaPreview({fileId, navigate, type, publicToken, fileName, act
         onError={() => setError("This image could not be displayed. Your browser may not support this image format.")}
     />;
 
-    if (type === "pdf") return <PDFDocumentViewer streamUrl={streamUrl} fileName={fileName}/>;
-
     return <div className="flex h-full min-h-0 w-full items-center justify-center bg-[#0d100e] px-4 py-8 sm:px-6">
         <AudioFilePlayer
             src={streamUrl}
             fileName={fileName}
+            description={description}
             onError={() => setError("This audio file could not be played. Your browser may not support its audio codec or container format.")}
         />
     </div>;

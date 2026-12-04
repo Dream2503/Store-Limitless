@@ -294,7 +294,7 @@ export default function PublicFolder() {
         if (item.type === "folder") {
             navigateToFolder(item.path);
         } else if (item.share_id) {
-            navigate("/s/" + encodeURIComponent(item.share_id));
+            navigate("/s/" + encodeURIComponent(item.share_id), {state: {previewMetadata: {shareId: item.share_id, name: item.name, description: item.object?.description ?? null}}});
         }
     }, [navigateToFolder, navigate]);
 

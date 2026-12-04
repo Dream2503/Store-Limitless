@@ -1,3 +1,4 @@
+import {storedPageCount} from "./previewMetadata.js";
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {PreviewMessage} from "./previewShared.jsx";
 import {pdfLayout, pageSize, readPdfPageSize} from "./pdfLayout.js";
@@ -135,7 +136,7 @@ function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, on
     </div>;
 }
 
-export function PDFDocumentViewer({streamUrl, fileName}) {
+export function PDFDocumentViewer({streamUrl, fileName, description}) {
     const [documentProxy, setDocumentProxy] = useState(null);
     const [prefetch, setPrefetch] = useState(null);
     const [prefetchProgress, setPrefetchProgress] = useState(null);
@@ -144,7 +145,9 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
     const [pageError, setPageError] = useState("");
     const [pageSizes, setPageSizes] = useState([]);
     const pageCount = pageSizes.length;
+    const displayedPageCount = pageCount || storedPageCount(description);
     const [pageNumber, setPageNumber] = useState(1);
+    const displayedPageNumber = pageCount ? pageNumber : 0;
     const [pageInput, setPageInput] = useState("1");
     const [zoom, setZoom] = useState(1);
     const [fitToWidth, setFitToWidth] = useState(true);
@@ -184,6 +187,8 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
         setPageSizes([]);
         setPageNumber(1);
         setPageInput("1");
+
+        if (!streamUrl) return () => controller.abort();
 
         (async () => {
             try {
@@ -464,9 +469,9 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
                 </button>
                 <input
                     type="number"
-                    min="1"
-                    max={pageCount || 1}
-                    value={pageInput}
+                    min={pageCount ? 1 : 0}
+                    max={displayedPageCount || 1}
+                    value={pageCount ? pageInput : "0"}
                     onChange={(event) => setPageInput(event.target.value)}
                     onBlur={() => goToPage(pageInput)}
                     onKeyDown={(event) => {
@@ -479,7 +484,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
                     aria-label="Current PDF page"
                     className="h-8 w-14 rounded-md border border-[#3a493f] bg-[#101410] px-1 text-center text-xs tabular-nums text-white outline-none focus:border-[#3ecf8e]"
                 />
-                <span className="whitespace-nowrap text-xs text-[#9aa79e]">of {pageCount || "—"}</span>
+                <span className="whitespace-nowrap text-xs text-[#9aa79e]">of {displayedPageCount || "—"}</span>
                 <button type="button" className={iconButtonClass} onClick={() => goToPage(pageNumber + 1)}
                         disabled={loading || pageNumber >= pageCount} aria-label="Next page" title="Next page">
                     <span className="material-symbols-outlined text-[19px]" aria-hidden="true">chevron_right</span>
@@ -537,7 +542,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
             <span className="min-w-0 truncate" title={fileName}>{fileName || "PDF document"}</span>
             <div className="flex shrink-0 items-center gap-2">
                 {prefetchProgress && <span title="Background PDF loading">{prefetchProgress.state === "complete" ? "Loaded" : prefetchProgress.state === "incomplete" ? "Partial download" : prefetchProgress.state === "finishing" ? "Finishing…" : `${prefetchProgress.ready}/${prefetchProgress.total} loaded`}</span>}
-                <span>{pageCount ? `Page ${pageNumber} of ${pageCount}` : "PDF viewer"}</span>
+                <span>{displayedPageCount ? `Page ${displayedPageNumber} of ${displayedPageCount}` : "PDF viewer"}</span>
             </div>
         </div>
     </div>;

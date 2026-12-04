@@ -28,8 +28,34 @@ function androidAppLinks() {
     };
 }
 
+// Local dev and preview use the same content negotiation as Vercel.
+// A real document navigation stays in React; a media client gets a redirect.
+function sharedMediaRedirect() {
+    const install = server => {
+        server.middlewares.use((req, res, next) => {
+            if (!["GET", "HEAD"].includes(req.method || "")) return next();
+            const match = /^\/s\/([A-Za-z0-9_-]{1,128})\/?(?:\?.*)?$/.exec(req.url || "");
+            if (!match) return next();
+            const acceptsHtml = /text\/html/i.test(String(req.headers.accept || ""));
+            if (acceptsHtml && !req.headers.range && !/vlc/i.test(String(req.headers["user-agent"] || ""))) return next();
+            let host;
+            try {
+                const incoming = new URL("http://" + req.headers.host);
+                if (incoming.username || incoming.password || incoming.pathname !== "/" || incoming.search || incoming.hash) return next();
+                host = incoming.hostname;
+            } catch { return next(); }
+            const scheme = req.socket.encrypted ? "https" : "http";
+            const target = new URL(scheme + "://" + host + ":8000/public/stream/" + match[1]);
+            target.searchParams.set("external", "1");
+            res.writeHead(307, {"Location": target.href, "Cache-Control": "private, no-store", "Vary": "Accept, Range, User-Agent"});
+            res.end();
+        });
+    };
+    return {name:"storelimitless-shared-media", configureServer:install, configurePreviewServer:install};
+}
+
 export default defineConfig({
-    plugins: [react(), androidAppLinks()],
+    plugins: [react(), androidAppLinks(), sharedMediaRedirect()],
     server: {
         host: "0.0.0.0",
         port: 5173,

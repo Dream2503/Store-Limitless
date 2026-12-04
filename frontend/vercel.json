@@ -8,5 +8,58 @@
       "source": "/((?!\\.well-known/).*)",
       "destination": "/index.html"
     }
+  ],
+  "headers": [
+    {
+      "source": "/s/:slug([A-Za-z0-9_-]{1,128})",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "private, no-store"
+        },
+        {
+          "key": "Vary",
+          "value": "Accept, Range, User-Agent"
+        }
+      ]
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/s/:slug([A-Za-z0-9_-]{1,128})",
+      "destination": "https://cdn.storelimitless.workers.dev/public/stream/:slug?external=1",
+      "statusCode": 307,
+      "has": [
+        {
+          "type": "header",
+          "key": "range",
+          "value": ".+"
+        }
+      ]
+    },
+    {
+      "source": "/s/:slug([A-Za-z0-9_-]{1,128})",
+      "destination": "https://cdn.storelimitless.workers.dev/public/stream/:slug?external=1",
+      "statusCode": 307,
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*[Vv][Ll][Cc].*"
+        }
+      ]
+    },
+    {
+      "source": "/s/:slug([A-Za-z0-9_-]{1,128})",
+      "destination": "https://cdn.storelimitless.workers.dev/public/stream/:slug?external=1",
+      "statusCode": 307,
+      "missing": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*[Tt][Ee][Xx][Tt]/[Hh][Tt][Mm][Ll].*"
+        }
+      ]
+    }
   ]
 }

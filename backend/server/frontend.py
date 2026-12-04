@@ -1,6 +1,7 @@
 """Serve the built frontend and inject its runtime API URL configuration."""
 
 import json
+import re
 import sys
 from os import environ
 from pathlib import Path
@@ -9,7 +10,7 @@ from fastapi import FastAPI, HTTPException, Request
 
 from core.config import HOST
 from fastapi.responses import FileResponse
-from fastapi.responses import Response
+from fastapi.responses import Response, RedirectResponse
 
 BASE_DIR: Path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
 
@@ -40,6 +41,28 @@ async def runtime_config(request: Request) -> Response:
         media_type="application/javascript",
         headers={"Cache-Control": "no-store"},
     )
+
+
+@frontend_app.api_route("/s/{share_id}", methods=["GET", "HEAD"])
+async def shared_file(request: Request, share_id: str) -> Response:
+    """Serve the SPA to browsers and a seekable media URL to other clients."""
+    accepts_html = "text/html" in request.headers.get("accept", "").lower()
+    is_vlc = "vlc" in request.headers.get("user-agent", "").lower()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", share_id):
+        raise HTTPException(status_code=404, detail="Invalid share link")
+    headers = {"Cache-Control": "private, no-store", "Vary": "Accept, Range, User-Agent"}
+    if accepts_html and not request.headers.get("range") and not is_vlc:
+        if not INDEX_FILE.is_file():
+            raise HTTPException(status_code=500, detail="Frontend build not found")
+        return FileResponse(INDEX_FILE, headers=headers)
+    if HOST == "LOCAL":
+        hostname = request.url.hostname or "127.0.0.1"
+        if ":" in hostname:
+            hostname = f"[{hostname.strip('[]')}]"
+        base = f"{request.url.scheme}://{hostname}:8000"
+    else:
+        base = environ.get("STORELIMITLESS_API_URL", "http://127.0.0.1:8000").rstrip("/")
+    return RedirectResponse(f"{base}/public/stream/{share_id}?external=1", status_code=307, headers=headers)
 
 
 @frontend_app.get("/{path:path}")

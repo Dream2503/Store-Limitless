@@ -3,7 +3,7 @@ import {useLocation, useNavigate} from "react-router-dom";
 import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
 import {updateFileActivity, waitForPlaybackCheckpoint} from "./LibraryModal.jsx";
 import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
-import {API_URL, publicMediaUrl, publicShareUrl} from "../../../api.js";
+import {API_URL, publicShareUrl} from "../../../api.js";
 import {previewReturnAction, historyIndex} from "../../../androidBackNavigation.js";
 import {openFileWith} from "../openWith.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
@@ -506,8 +506,6 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
     const source = videoSource?.key === sourceKey ? videoSource : null;
     const [status, setStatus] = useState("Preparing video…");
     const [error, setError] = useState("");
-    const [copyStatus, setCopyStatus] = useState("");
-    const copyTimer = useRef(null);
 
     // Backspace returns to the previous page/folder, unless the user is editing text.
     useEffect(() => {
@@ -596,32 +594,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         }
     }, [createPublicShareId, fileId, location.pathname, publicToken, routeId, sharePending]);
 
-    const copyStreamLink = useCallback(async () => {
-        let streamUrl = source?.streamUrl;
-        if (!streamUrl) return;
-
-        try {
-            if (fileId && !publicToken) {
-                // Never copy a private/session-bound URL. Use the permanent short public ID.
-                const shareId = await createPublicShareId();
-                streamUrl = publicMediaUrl(`/public/stream/${encodeURIComponent(shareId)}`);
-            } else if (publicToken && location.pathname.startsWith("/s/")) {
-                streamUrl = publicMediaUrl(`/public/stream/${encodeURIComponent(routeId)}`);
-            }
-
-            const copied = await copyTextToClipboard(streamUrl);
-            setCopyStatus(copied ? "Copied!" : "Copy failed");
-        } catch (error) {
-            console.error("Could not copy the public stream URL:", error);
-            setCopyStatus("Copy failed");
-        }
-
-        clearTimeout(copyTimer.current);
-        copyTimer.current = window.setTimeout(() => setCopyStatus(""), 2500);
-    }, [createPublicShareId, fileId, location.pathname, publicToken, routeId, source?.streamUrl]);
-
     useEffect(() => () => {
-        clearTimeout(copyTimer.current);
         clearTimeout(shareCopyTimer.current);
     }, []);
 
@@ -737,17 +710,10 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                 {((fileId && !publicToken) || (publicToken && location.pathname.startsWith("/s/"))) && <button
                     type="button" onClick={copyShareLink}
                     disabled={sharePending || (Boolean(fileId && !publicToken) && (privateFilePending || !privateFile))}
-                    title={shareError || "Copy a short public view link"} aria-live="polite"
+                    title={shareError || (kind === "video" ? "Copy public link for browsers and VLC" : "Copy a short public view link")} aria-live="polite"
                     className="flex shrink-0 items-center gap-1.5 rounded-md border border-[#2e8058] bg-[#17643d] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#1d794a] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]">
                     <span className="material-symbols-outlined text-[17px]" aria-hidden="true">{sharePending ? "progress_activity" : shareStatus === "Copied!" ? "check" : "share"}</span>
                     {sharePending ? "Sharing…" : shareStatus || "Share"}
-                </button>}
-                {source?.streamUrl && kind === "video" && <button
-                    type="button" onClick={copyStreamLink}
-                    title="Copy a short public stream URL to open in VLC" aria-live="polite"
-                    className="flex shrink-0 items-center gap-2 rounded-md border border-[#3a3a3a] px-3 py-1.5 text-xs text-[#fafafa] transition-colors hover:bg-[#2a2a2a] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]">
-                    <span className="material-symbols-outlined text-[17px]" aria-hidden="true">{copyStatus === "Copied!" ? "check" : copyStatus === "Copy failed" ? "error" : "content_copy"}</span>
-                    {copyStatus || "Copy stream URL"}
                 </button>}
                 {previewActions?.canEdit && (previewActions.editing ? <>
                     <button type="button" onClick={previewActions.onCancel} disabled={previewActions.saving}
@@ -783,12 +749,6 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                         className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm text-[#e7eee9] hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-45">
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">share</span>
                         {sharePending ? "Sharing…" : shareStatus || "Share / Copy link"}
-                    </button>}
-                    {source?.streamUrl && kind === "video" && <button role="menuitem" type="button"
-                        onClick={() => { setMobileActionsOpen(false); void copyStreamLink(); }}
-                        className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm text-[#e7eee9] hover:bg-white/5">
-                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">content_copy</span>
-                        {copyStatus || "Copy stream URL"}
                     </button>}
                     {previewActions?.canEdit && <div className="my-1 border-t border-[#344239]" />}
                     {previewActions?.canEdit && (previewActions.editing ? <>

@@ -2,6 +2,7 @@ import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from
 import {PreviewMessage} from "./previewShared.jsx";
 import {pdfLayout, pageSize, readPdfPageSize} from "./pdfLayout.js";
 import {openPdfRangeTransport, PDF_RANGE_SIZE} from "./pdfRangeTransport.js";
+import {createPdfPrefetch} from "./pdfPrefetch.js";
 
 /**
  * Render PDFs with PDF.js so the viewer controls and page rendering stay inside StoreLimitless.
@@ -13,11 +14,11 @@ import {openPdfRangeTransport, PDF_RANGE_SIZE} from "./pdfRangeTransport.js";
  * Page placeholders keep the document's continuous vertical layout stable,
  * while releasing canvases outside the viewport to limit memory use.
  */
-function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, onPageSize}) {
+function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, onPageSize, prefetch}) {
     const wrapperRef = useRef(null);
     const canvasRef = useRef(null);
     const [nearViewport, setNearViewport] = useState(pageNumber === 1);
-    // Every page, including offscreen placeholders, has its real geometry.
+    // Unknown page heights use the first page aspect ratio until inspected.
     const {width: pageWidth, height: pageHeight} = size;
 
     useEffect(() => {
@@ -48,6 +49,7 @@ function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, on
 
         let cancelled = false;
         let renderTask = null;
+        const finishForeground = prefetch?.beginForeground(pageNumber) || (() => {});
         const canvas = canvasRef.current;
 
         const timer = window.setTimeout(async () => {
@@ -80,7 +82,9 @@ function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, on
                         : null,
                 });
                 await renderTask.promise;
+                if (!cancelled) finishForeground(true);
             } catch (error) {
+                if (!cancelled) finishForeground(false);
                 if (!cancelled && (!error || error.name !== "RenderingCancelledException")) {
                     onError((error && error.message) || "Could not render this PDF page.");
                 }
@@ -90,6 +94,7 @@ function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, on
         return () => {
             cancelled = true;
             window.clearTimeout(timer);
+            finishForeground(false, true);
             if (renderTask) {
                 try {
                     renderTask.cancel();
@@ -100,7 +105,7 @@ function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, on
             }
             // Keep the last bitmap during zoom; CSS stretches it until a sharper render is ready.
         };
-    }, [documentProxy, pageNumber, pageWidth, nearViewport, onError, onPageSize]);
+    }, [documentProxy, pageNumber, pageWidth, nearViewport, onError, onPageSize, prefetch]);
 
     useEffect(() => {
         const canvas = canvasRef.current;
@@ -132,6 +137,8 @@ function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, on
 
 export function PDFDocumentViewer({streamUrl, fileName}) {
     const [documentProxy, setDocumentProxy] = useState(null);
+    const [prefetch, setPrefetch] = useState(null);
+    const [prefetchProgress, setPrefetchProgress] = useState(null);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState("");
     const [pageError, setPageError] = useState("");
@@ -165,9 +172,12 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
     useEffect(() => {
         let cancelled = false;
         let loadingTask = null;
+        let pageQueue = null;
         const controller = new AbortController();
         previousLayoutRef.current = null;
         setDocumentProxy(null);
+        setPrefetch(null);
+        setPrefetchProgress(null);
         setLoading(true);
         setLoadError("");
         setPageError("");
@@ -189,6 +199,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
                 pdfjsLib.GlobalWorkerOptions.workerSrc = workerModule.default;
                 const transport = await openPdfRangeTransport(pdfjsLib, streamUrl, controller, error => {
                     if (cancelled) return;
+                    pageQueue?.close();
                     setLoadError(error.message || "Could not stream PDF data");
                     setLoading(false);
                     if (loadingTask) void loadingTask.destroy().catch(() => {});
@@ -207,7 +218,12 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
                 if (cancelled || controller.signal.aborted) return;
                 const sizes = new Array(loadedDocument.numPages).fill(null);
                 sizes[0] = firstSize;
+                pageQueue = createPdfPrefetch(loadedDocument, {
+                    onPageSize: (number, page) => recordPageSize(number, pageSize(page)),
+                    onProgress: setPrefetchProgress,
+                });
                 setPageSizes(sizes);
+                setPrefetch(pageQueue);
                 setDocumentProxy(loadedDocument);
                 setLoading(false);
             } catch (error) {
@@ -222,6 +238,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
 
         return () => {
             cancelled = true;
+            pageQueue?.close();
             controller.abort();
             // One owner destroys the loading task, including its document and worker.
             // Handle rejection during rapid close/reopen rather than leaking it globally.
@@ -229,7 +246,11 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
                 console.debug("PDF cleanup:", error);
             });
         };
-    }, [streamUrl]);
+    }, [streamUrl, recordPageSize]);
+
+    useEffect(() => {
+        prefetch?.setPriority(pageNumber);
+    }, [prefetch, pageNumber]);
 
     useEffect(() => {
         const container = containerRef.current;
@@ -315,9 +336,10 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
             const padding = parseFloat(window.getComputedStyle(container).paddingTop) || 0;
             container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - padding;
         }
+        prefetch?.setPriority(nextPage);
         setPageNumber(nextPage);
         setPageInput(String(nextPage));
-    }, [pageCount, pageNumber]);
+    }, [pageCount, pageNumber, prefetch]);
 
 
     // Native one-finger scrolling remains available; only a two-finger
@@ -502,6 +524,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
                             pageNumber={index + 1}
                             size={layout.pages[index]}
                             onPageSize={recordPageSize}
+                            prefetch={prefetch}
                             scrollRoot={containerRef.current}
                             onError={handlePageError}
                         />
@@ -512,7 +535,10 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
         </div>
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#2e3a32] bg-[#171d19] px-3 py-1.5 text-[11px] text-[#849188]">
             <span className="min-w-0 truncate" title={fileName}>{fileName || "PDF document"}</span>
-            <span className="shrink-0">{pageCount ? `Page ${pageNumber} of ${pageCount}` : "PDF viewer"}</span>
+            <div className="flex shrink-0 items-center gap-2">
+                {prefetchProgress && <span title="Background PDF loading">{prefetchProgress.state === "complete" ? "Loaded" : prefetchProgress.state === "incomplete" ? "Partial download" : prefetchProgress.state === "finishing" ? "Finishing…" : `${prefetchProgress.ready}/${prefetchProgress.total} loaded`}</span>}
+                <span>{pageCount ? `Page ${pageNumber} of ${pageCount}` : "PDF viewer"}</span>
+            </div>
         </div>
     </div>;
 }

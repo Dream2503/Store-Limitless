@@ -281,6 +281,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-05:** Extend account-synced file activity with validated JSONB resume state for PDF page/zoom, PPTX slide/offset, DOCX scroll/zoom, text line/horizontal scroll, Markdown scroll and image zoom/pan. Continue where you left off now includes these preview types alongside existing video/audio time checkpoints. Restore only after file metadata and viewer layout are ready; debounce progress, flush on page/viewer exit, serialize writes with the existing per-file checkpoint queue, and keep public previews history-free. Existing file_activity tables get an additive column migration. Real database/device validation pending.
+
 - **2026-12-05:** Android/browser PDF previews read cached storage-part byte ranges directly from disk instead of loading an entire 10 MiB part for each small PDF request. PDF.js now prepares only the current page and its immediate successor, avoids fetching the complete PDF solely for background prefetch, and starts page rendering without an artificial 90 ms delay. Preserve range validation, cache LRU recency, page geometry, zoom and navigation. Device performance validation pending.
 
 - **2026-12-05:** Android external file handoff uses StoreLimitless-themed app selection and file-preparation dialogs that follow the saved light/dark appearance. Compatible apps show their installed icons; downloads show progress and retain cancellation cleanup. Android build/device validation pending.
@@ -298,5 +300,3 @@ Required maintenance procedure:
 - **2026-12-04:** Regression review: guarded Movi controls against bubbling from UI elements, preserved the latest position when a cached canvas viewer is reactivated, prevented resume checkpoints before canvas seek completion, reset stale lookup on inactive views, caught transport/resize errors, and required explicit libpq restore connection fields. No visual design changes. Live media/restore verification pending.
 
 - **2026-12-04:** Organization-only pass: extracted video player from ViewFile, separated PDF/media preview and shared preview helpers, split upload tray cards/pure helpers, separated HTTP directory listing from importing, consolidated resumable HTTP transport into http_stream, split upload batch and remote-link routers. Keep public exports and route registration order. Moved function bodies unchanged; full build/runtime validation pending.
-
-- **2026-12-04:** Added opt-in non-mutating PostgreSQL custom archives and verified checksum/TOC with fresh-database-only transactional restore. Preserve numeric IDs and file_activity references; exclude login sessions, keep backups outside the checkout, use libpq environment credentials. Legacy CSV compaction remains separate and is not recommended for disaster recovery. Live PostgreSQL and Discord file round-trip tests pending.

@@ -1,4 +1,5 @@
-import {useEffect,useRef,useState} from "react";
+import {useCallback,useEffect,useLayoutEffect,useRef,useState} from "react";
+import {SLIDE_GAP,slideViewport,slideScrollTarget} from "./slideScroll.js";
 import {PreviewMessage,getPreviewUrl} from "./previewShared.jsx";
 import {attr,child,children,descendants,relationshipId,fetchOfficePackage} from "./officePackage.js";
 
@@ -137,12 +138,73 @@ function Slide({slide,width,height,scale}) {
         </div>)}
     </div>;
 }
+/** Load slide content only near the viewport. The outer slot never changes size. */
+function LazySlide({data,path,scale}) {
+    const [slide,setSlide]=useState(null),[error,setError]=useState("");
+    useEffect(()=>{
+        let cancelled=false;
+        setSlide(null);setError("");
+        slideData(data.pkg,path,data.theme).then(value=>{
+            if(!cancelled)setSlide(value);
+        }).catch(error=>{
+            if(!cancelled)setError(error.message||"Could not display slide.");
+        });
+        return()=>{cancelled=true;};
+    },[data,path]);
+    if(error)return <PreviewMessage message={error}/>;
+    if(!slide)return <PreviewMessage message="Loading slide…"/>;
+    return <Slide slide={slide} width={data.width} height={data.height} scale={scale}/>;
+}
+
 export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName}) {
-    const [data,setData]=useState(null),[error,setError]=useState(""),[index,setIndex]=useState(0),[slide,setSlide]=useState(null),[slideError,setSlideError]=useState(""),[zoom,setZoom]=useState(1),[width,setWidth]=useState(0);
+    const [data,setData]=useState(null),[error,setError]=useState(""),[index,setIndex]=useState(0),[zoom,setZoom]=useState(1),[width,setWidth]=useState(0);
+    const [visible,setVisible]=useState({first:0,last:0});
     const viewport=useRef(null);
+    const currentIndex=useRef(0);
+    const requestedScroll=useRef(null);
+    const count=data?.slides?.length||0;
+    const scale=count?width/data.width*zoom:1;
+    const slideHeight=count?data.height*scale:0;
+    const slideWidth=count?data.width*scale:0;
+    const updateVisible=useCallback((requested=null)=>{
+        const node=viewport.current;
+        if(!node||!count||slideHeight<=0)return;
+        const result=slideViewport(count,slideHeight,node.scrollTop,node.clientHeight,
+            Math.max(0,node.scrollHeight-node.clientHeight),requested);
+        currentIndex.current=result.index;
+        setIndex(result.index);
+        setVisible(old=>old.first===result.first&&old.last===result.last?old:{first:result.first,last:result.last});
+    },[count,slideHeight]);
+    const goToSlide=useCallback(target=>{
+        const node=viewport.current;
+        if(!node||!count||slideHeight<=0)return;
+        const next=Math.max(0,Math.min(count-1,target));
+        const top=slideScrollTarget(next,count,slideHeight,Math.max(0,node.scrollHeight-node.clientHeight));
+        // Several slides may fit on a phone screen. Even when the requested
+        // slide is already visible at the bottom, the arrow advances exactly one.
+        requestedScroll.current={top,index:next};
+        node.scrollTop=top;
+        updateVisible(next);
+    },[count,slideHeight,updateVisible]);
+    const handleScroll=useCallback(()=>{
+        const node=viewport.current;
+        if(!node)return;
+        const requested=requestedScroll.current;
+        if(requested&&Math.abs(node.scrollTop-requested.top)<=1){
+            updateVisible(requested.index);
+        }else{
+            requestedScroll.current=null;
+            updateVisible();
+        }
+    },[updateVisible]);
+    useLayoutEffect(()=>{
+        if(count&&slideHeight>0)goToSlide(currentIndex.current);
+    },[count,slideHeight,goToSlide]);
     useEffect(()=>{
         const controller=new AbortController();let pkg=null,closed=false;
-        setData(null);setError("");setIndex(0);setSlide(null);setZoom(1);
+        setData(null);setError("");setIndex(0);setVisible({first:0,last:0});setZoom(1);
+        currentIndex.current=0;requestedScroll.current=null;
+        if(viewport.current){viewport.current.scrollTop=0;viewport.current.scrollLeft=0;}
         (async()=>{
             try{
                 const url=await getPreviewUrl(fileId,publicToken,controller.signal);
@@ -166,27 +228,28 @@ export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName})
         return()=>{closed=true;controller.abort();pkg?.close();};
     },[fileId,publicToken,kind]);
     useEffect(()=>{
-        if(!data?.slides)return;
-        let cancelled=false;setSlide(null);setSlideError("");
-        slideData(data.pkg,data.slides[index],data.theme).then(value=>{if(!cancelled)setSlide(value);}).catch(e=>{if(!cancelled)setSlideError(e.message||"Could not display slide.");});
-        return()=>{cancelled=true;};
-    },[data,index]);
-    useEffect(()=>{
         const node=viewport.current;if(!node)return;
-        const measure=()=>setWidth(Math.max(1,node.clientWidth-24));measure();
+        const measure=()=>{
+            const css=window.getComputedStyle(node);
+            const padding=(parseFloat(css.paddingLeft)||0)+(parseFloat(css.paddingRight)||0);
+            setWidth(Math.max(1,node.clientWidth-padding));
+        };measure();
         const observer=new ResizeObserver(measure);observer.observe(node);return()=>observer.disconnect();
     },[]);
-    const scale=data?.slides?width/data.width*zoom:1;
     return <div className="flex h-full min-h-0 min-w-0 flex-col bg-[#111713]">
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#344239] p-2 text-xs">
             <span className="min-w-0 truncate">{kind==="docx"?"Word document":"PowerPoint presentation"} · Read only</span>
             <div className="flex items-center gap-2">
-                {data?.slides&&<><button aria-label="Previous slide" disabled={!index} onClick={()=>setIndex(i=>i-1)} className="rounded border px-2 py-1 disabled:opacity-30">‹</button><span>{index+1} / {data.slides.length}</span><button aria-label="Next slide" disabled={index>=data.slides.length-1} onClick={()=>setIndex(i=>i+1)} className="rounded border px-2 py-1 disabled:opacity-30">›</button></>}
+                {data?.slides&&<><button aria-label="Previous slide" disabled={!index} onClick={()=>goToSlide(currentIndex.current-1)} className="rounded border px-2 py-1 disabled:opacity-30">‹</button><span>{index+1} / {data.slides.length}</span><button aria-label="Next slide" disabled={index>=data.slides.length-1} onClick={()=>goToSlide(currentIndex.current+1)} className="rounded border px-2 py-1 disabled:opacity-30">›</button></>}
                 <button aria-label="Zoom out" onClick={()=>setZoom(z=>Math.max(.5,z-.25))} className="rounded border px-2 py-1">−</button><button onClick={()=>setZoom(1)} className="rounded border px-2 py-1">{Math.round(zoom*100)}%</button><button aria-label="Zoom in" onClick={()=>setZoom(z=>Math.min(3,z+.25))} className="rounded border px-2 py-1">+</button>
             </div>
         </div>
-        <div ref={viewport} data-no-pull-refresh="true" className="min-h-0 min-w-0 flex-1 overflow-auto p-3">
-            {error?<PreviewMessage message={error}/>:!data?<PreviewMessage message="Loading Office document…"/>:data.blocks?<article className="mx-auto bg-white p-5 text-black shadow-xl sm:p-10" style={{width:Math.max(1,Math.min(width,816)*zoom),fontFamily:"Arial, sans-serif",zoom:undefined}}><div style={{fontSize:14}}><WordBlocks blocks={data.blocks}/></div></article>:slideError?<PreviewMessage message={slideError}/>:slide?<div className="mx-auto" style={{width:data.width*scale}}><Slide slide={slide} width={data.width} height={data.height} scale={scale}/></div>:<PreviewMessage message="Loading slide…"/>}
+        <div ref={viewport} onScroll={handleScroll} data-no-pull-refresh="true" className="min-h-0 min-w-0 flex-1 overflow-auto p-3" style={{overflowAnchor:"none",overscrollBehavior:"contain",overflowX:count&&zoom<=1?"hidden":undefined}}>
+            {error?<PreviewMessage message={error}/>:!data?<PreviewMessage message="Loading Office document…"/>:data.blocks?<article className="mx-auto bg-white p-5 text-black shadow-xl sm:p-10" style={{width:Math.max(1,Math.min(width,816)*zoom),fontFamily:"Arial, sans-serif",zoom:undefined}}><div style={{fontSize:14}}><WordBlocks blocks={data.blocks}/></div></article>:width>0?<div className="flex flex-col items-center" style={{width:Math.max(width,slideWidth),gap:SLIDE_GAP}}>
+                {data.slides.map((path,i)=><section key={i+":"+path} aria-label={`Slide ${i+1} of ${count}`} data-pptx-slide={i+1} className="relative shrink-0 overflow-hidden bg-[#1c241f] shadow-md" style={{width:slideWidth,height:slideHeight}}>
+                    {i>=visible.first&&i<=visible.last?<LazySlide data={data} path={path} scale={scale}/>:null}
+                </section>)}
+            </div>:<PreviewMessage message="Loading slides…"/>}
         </div>
         <div className="truncate border-t border-[#344239] px-3 py-1 text-xs text-[#9ba99f]">{fileName} · Layout may differ from Microsoft Office</div>
     </div>;

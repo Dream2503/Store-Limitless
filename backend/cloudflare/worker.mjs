@@ -51,6 +51,24 @@ async function readSmallJSON(request) {
   for(const chunk of chunks) { bytes.set(chunk,offset); offset+=chunk.length; }
   return JSON.parse(new TextDecoder().decode(bytes));
 }
+// One strongly consistent registry; KV only bootstraps older installations.
+export class TunnelRegistry {
+  constructor(ctx, env) { this.ctx=ctx; this.env=env; }
+  async fetch(request) {
+    if (request.method==="POST") {
+      const record=await request.json();
+      if (!tunnelOrigin(record.api_url)) return json({error:"Invalid origin"},400);
+      await this.ctx.storage.put(KEY,record);
+      return json(record);
+    }
+    let record=await this.ctx.storage.get(KEY);
+    if (!record) record=await this.env.REGISTRY.get(KEY,{type:"json"});
+    return json(record||{});
+  }
+}
+function registry(env) {
+  return env.TUNNEL_REGISTRY.get(env.TUNNEL_REGISTRY.idFromName("current"));
+}
 export default {
   async fetch(request,env) {
     const url=new URL(request.url);
@@ -66,7 +84,8 @@ export default {
         const origin=tunnelOrigin(payload?.url);
         if (!origin) return json({error:"Invalid Quick Tunnel origin"},400,request);
         const updated_at=new Date().toISOString();
-        await env.REGISTRY.put(KEY,JSON.stringify({api_url:origin,updated_at}));
+        const stored=await registry(env).fetch("https://registry.internal/",{method:"POST",body:JSON.stringify({api_url:origin,updated_at})});
+        if (!stored.ok) return json({error:"Registration failed"},503,request);
         return json({ok:true,registered:true,updatedAt:updated_at},200,request);
       }
       // Share routes are React routes, not FastAPI routes. The permanent URL
@@ -74,7 +93,9 @@ export default {
       if (["GET","HEAD"].includes(request.method) && /^\/(s|f|view)\/[^/]+(?:\/.*)?$/.test(url.pathname)) {
         const target=new URL(FRONTEND); target.pathname=url.pathname; target.search=url.search; return redirect(target, request);
       }
-      const record=await env.REGISTRY.get(KEY,{type:"json"});
+      const stored=await registry(env).fetch("https://registry.internal/");
+      if (!stored.ok) return json({error:"Registry unavailable"},503,request);
+      const record=await stored.json();
       const origin=tunnelOrigin(record?.api_url);
       if (!origin) return json({error:"No backend tunnel is registered"},503,request);
       if (url.pathname==="/api/current-upstream" && request.method==="GET")

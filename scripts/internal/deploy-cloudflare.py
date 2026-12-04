@@ -42,7 +42,16 @@ for role in ("cdn",):
     ]
     if role == "cdn":
         bindings.append({"type":"secret_text","name":"TUNNEL_REGISTRATION_KEY","text":REGISTER_TOKEN})
+    bindings.append({"type":"durable_object_namespace","name":"TUNNEL_REGISTRY","class_name":"TunnelRegistry"})
     metadata = {"main_module":"worker.mjs","compatibility_date":"2026-11-29","bindings":bindings}
+    scripts = api("GET", "/workers/scripts")
+    existing = next((script for script in scripts if script.get("id") == role), {})
+    tag = existing.get("migration_tag")
+    if tag != "tunnel-registry-v1":
+        migration = {"new_tag":"tunnel-registry-v1","new_sqlite_classes":["TunnelRegistry"]}
+        if tag:
+            migration["old_tag"] = tag
+        metadata["migrations"] = migration
     boundary = secrets.token_hex(24)
     body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"metadata\"\r\nContent-Type: application/json\r\n\r\n".encode()
         + json.dumps(metadata).encode() + f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"worker.mjs\"; filename=\"worker.mjs\"\r\nContent-Type: application/javascript+module\r\n\r\n".encode()

@@ -78,7 +78,10 @@ export function createModalBackController(win, flush, defer = queueMicrotask) {
             if (!wasRemoval) dismiss();
             schedule();
         }
-        // Real route POPs are reconciled by App after React commits that route.
+        // Forward can revisit a closed guard with exactly the same router key,
+        // so React Router might not commit a new location. Reconcile it here
+        // as well. For real route changes App also reconciles after commit.
+        if (next) schedule();
     }
 
     function onKey(event) {
@@ -102,7 +105,6 @@ export function createModalBackController(win, flush, defer = queueMicrotask) {
         },
         dismiss,
         sync: schedule,
-        hasHistoryEntry: () => Boolean(marker()),
         install() {
             installed = true;
             win.addEventListener("popstate", onPop, true);

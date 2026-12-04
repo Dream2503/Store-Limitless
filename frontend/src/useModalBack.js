@@ -7,7 +7,6 @@ const controller = createModalBackController(window, flushSync);
 export const dismissTopModal = controller.dismiss;
 export const installModalBack = controller.install;
 export const syncModalBackHistory = controller.sync;
-export const hasModalHistoryEntry = controller.hasHistoryEntry;
 
 // Priority follows the actual overlay layers; nested pickers beat their
 // parent. Re-register only when a layer opens or its visible route changes.

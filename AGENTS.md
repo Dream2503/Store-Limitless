@@ -281,7 +281,7 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
-- **2026-12-04:** Shared modal Back controller: browser same-route history guard preserves React Router key/index/state; topmost visible overlay consumes Back, Escape and non-editing Backspace; Android delegates before directory history while native fullscreen remains first. Busy mutation dialogs retain safe-close guards. Tray restore/minimize never cancels jobs. Clipboard composer/preview, dashboard dialogs, nested file selection, library/session subpanels and video menus registered. Browser/device integration validation pending.
+- **2026-12-04:** Shared modal Back controller: browser same-route history guard preserves React Router key/index/state; topmost visible overlay consumes Back, Escape and non-editing Backspace; Android delegates before directory history while native fullscreen remains first. Busy mutation dialogs retain safe-close guards. Tray restore/minimize never cancels jobs. Clipboard composer/preview, dashboard dialogs, nested file selection, library/session subpanels and video menus registered. Closed history guards are drained on Forward or on return from a real route, including opening a file from Library; route navigation uses the original push behavior. Browser/device integration validation pending.
 
 - **2026-12-04:** Packaged LOCAL desktop runtime config explicitly exposes HOST_MODE. Show Clear cache on its matching local/LAN frontend and Android localhost only, confirm desktop requests and report reclaimed bytes, reject redirects and CLOUD backend DELETE /auth/cache. Preserve existing cache scope and native Android handling. Source-mode Vite and ordinary hosted clients do not expose the action. Live builds pending.
 

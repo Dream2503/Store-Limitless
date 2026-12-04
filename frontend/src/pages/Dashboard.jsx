@@ -1,4 +1,4 @@
-import {hasModalHistoryEntry, useModalBack} from "../useModalBack.js";
+import {useModalBack} from "../useModalBack.js";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
 import {publicShareUrl} from "../api.js";
@@ -3098,8 +3098,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             try {
                 sessionStorage.setItem(DASHBOARD_SELECTION_STORAGE_KEY, JSON.stringify({pathname: path}));
             } catch { /* Navigation still works without session storage. */ }
-            // Replace only the temporary modal guard, never the real folder entry.
-            navigate("/view/" + encodeURIComponent(item.id), {replace: hasModalHistoryEntry()});
+            navigate("/view/" + encodeURIComponent(item.id));
         }}/>}
         {showStorageAnalyzer && <StorageAnalyzer
             files={files}

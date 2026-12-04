@@ -200,7 +200,7 @@ export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName,r
         if(!resumeAppliedRef.current||!onResumeStateChange||!data)return;
         if(data.blocks){
             const maximum=Math.max(0,node.scrollHeight-node.clientHeight);
-            onResumeStateChange({kind:"office",unit:"document",scroll_ratio:maximum>0?node.scrollTop/maximum:0,zoom});
+            onResumeStateChange({kind:"office",unit:"document",scroll_ratio:maximum>0?Math.max(0,Math.min(1,node.scrollTop/maximum)):0,zoom});
         }else if(count&&slideHeight>0){
             const slide=node.querySelector(`[data-pptx-slide="${currentIndex.current+1}"]`);
             if(slide){

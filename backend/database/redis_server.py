@@ -315,6 +315,21 @@ class Redis:
                 progress.upload_eta = None if float(data.get("upload_eta", -1) or -1) < 0 else float(data["upload_eta"])
                 progress.ingestion_type = str(data.get("ingestion_type", "") or "")
                 progress.last_updated_at = max(0.0, float(data.get("last_updated_at", 0) or 0))
+                message = str(progress.message or "").casefold()
+                if not message.startswith(("paused", "upload failed", "upload cancelled", "upload complete", "download and upload complete")):
+                    for direction in ("download", "upload"):
+                        raw_rate = data.get(f"metric_{direction}_rate")
+                        if not raw_rate or getattr(progress, f"{direction}_speed") <= 0:
+                            continue
+                        try:
+                            state = loads(raw_rate)
+                            counter = int(data.get(f"metric_{direction}_counter", 0) or 0)
+                            total = int(data.get(f"metric_{direction}_total", 0) or 0)
+                            _, speed, eta = sample_transfer_rate(state, counter, total, monotonic())
+                            setattr(progress, f"{direction}_speed", speed)
+                            setattr(progress, f"{direction}_eta", eta)
+                        except (TypeError, ValueError, KeyError):
+                            pass
                 try:
                     raw_counts: object = loads(data.get("file_counts", "{}"))
                     progress.file_counts = cast("dict[str, int]", raw_counts) if isinstance(raw_counts, dict) else {}
@@ -534,6 +549,9 @@ class Redis:
                 download_total = max(0, int(value.download_total or 0))
                 upload_counter = max(0, int(value.transfer or 0))
                 upload_total = max(0, int(value.total or 0))
+                # A growing staged file's size is not the final upload total.
+                if value.download_active and not value.ingestion_type:
+                    upload_total = download_total
             elif stage.startswith("downloading"):
                 download_counter = max(0, int(value.transfer or 0))
                 download_total = max(0, int(value.total or 0))
@@ -548,7 +566,12 @@ class Redis:
                 download_counter = download_total = upload_counter = upload_total = 0
 
             def previous_rate(direction: str) -> dict | None:
-                if not same_stage:
+                continuing_upload = (
+                    direction == "upload" and old_stage in {"concurrent", "uploading"}
+                    and stage in {"concurrent", "uploading"} and old_sample_at > 0
+                    and now_monotonic >= old_sample_at
+                )
+                if not same_stage and not continuing_upload:
                     return None
                 raw = previous.get(f"metric_{direction}_rate")
                 if raw:
@@ -598,6 +621,8 @@ class Redis:
                 "metric_sample_at": now_monotonic,
                 "metric_download_counter": download_counter,
                 "metric_upload_counter": upload_counter,
+                "metric_download_total": download_total,
+                "metric_upload_total": upload_total,
                 "metric_download_rate": dumps(download_state),
                 "metric_upload_rate": dumps(upload_state),
                 "torrent_items": dumps(getattr(value, "torrent_items", [])),

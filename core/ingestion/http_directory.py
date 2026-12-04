@@ -23,7 +23,7 @@ from backend.database.models import Directory, File
 from core.discord_storage import Discord
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.ingestion.sources import ensure_torrent_directory, safe_torrent_component, torrent_relative_parts
-from core.transfers.progress import Progress
+from core.transfers.progress import Progress, sample_transfer_rate
 from core.ingestion.groups import (new_group_id, start_group_member, group_file_slot,
                                    drain_group_members, probe_size)
 from core.ingestion.queue import ReservationSizeChanged
@@ -158,57 +158,19 @@ async def download_http_directory(
                 ("download", item_download, item_download_total),
                 ("upload", item_upload, item_upload_total),
             ):
-                previous_at = float(item.get(f"_{phase}_sample_at") or sample_at)
-                elapsed = max(0.0, sample_at - previous_at)
-                previous_bytes = max(0, int(item.get(f"_{phase}_sample_bytes") or 0))
-                previous_speed = max(0.0, float(item.get(f"{phase}_speed") or 0))
-                last_moved_at = float(item.get(f"_{phase}_last_moved_at") or sample_at)
-                sample_at_next = previous_at
-                sample_bytes_next = previous_bytes
-
-                if counter < previous_bytes:
-                    speed = 0.0
-                    last_moved_at = sample_at
-                    sample_at_next = sample_at
-                    sample_bytes_next = counter
-                elif counter > previous_bytes:
-                    if sample_at - last_moved_at >= 3:
-                        # Ignore the idle gap and start a fresh rate window after a pause.
-                        speed = 0.0
-                        last_moved_at = sample_at
-                        sample_at_next = sample_at
-                        sample_bytes_next = counter
-                    else:
-                        last_moved_at = sample_at
-                        if elapsed >= 0.5:
-                            measured_speed = (counter - previous_bytes) / elapsed
-                            speed = measured_speed if previous_speed <= 0 else previous_speed * 0.4 + measured_speed * 0.6
-                            sample_at_next = sample_at
-                            sample_bytes_next = counter
-                        else:
-                            speed = previous_speed
-                else:
-                    stale = sample_at - last_moved_at >= 3
-                    speed = 0.0 if stale else previous_speed
-                    if stale:
-                        sample_at_next = sample_at
-                        sample_bytes_next = counter
-
-                if phase_total > 0 and counter >= phase_total:
-                    speed = 0.0
-                elif phase == "download" and bool(item.get("download_complete")):
-                    speed = 0.0
-                elif phase == "upload" and status != "uploading":
-                    speed = 0.0
-
-                item[f"{phase}_speed"] = speed
-                item[f"{phase}_eta"] = (
-                    max(0.0, (phase_total - counter) / speed)
-                    if phase_total > counter and speed > 0 else None
+                phase_active = (
+                    status == "downloading" if phase == "download" else status == "uploading"
                 )
-                item[f"_{phase}_sample_at"] = sample_at_next
-                item[f"_{phase}_sample_bytes"] = sample_bytes_next
-                item[f"_{phase}_last_moved_at"] = last_moved_at
+                if phase == "download":
+                    phase_active = status in {"downloading", "uploading"} and not bool(item.get("download_complete"))
+                rate_state, speed, eta = sample_transfer_rate(
+                    item.get(f"_{phase}_rate"), counter, phase_total, sample_at,
+                    active=phase_active,
+                    initial_speed=float(item.get(f"{phase}_speed") or 0),
+                )
+                item[f"_{phase}_rate"] = rate_state
+                item[f"{phase}_speed"] = speed
+                item[f"{phase}_eta"] = eta
 
             download_transfer += item_download
             download_total += item_download_total

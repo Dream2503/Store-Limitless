@@ -670,7 +670,8 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         // No fresh server snapshot: retain the last measured ingress rate and
         // lower it as the disconnected interval grows. Storage can still be
         // uploading already-received chunks, so retain its last server estimate.
-        const elapsed = Math.max(0, metricClock - (job.metricReceivedAt || metricClock)) / 1000;
+        const now = Math.max(metricClock, Date.now());
+        const elapsed = Math.max(0, now - (job.metricReceivedAt || now)) / 1000;
         const downloadSpeed = job.downloadSpeed * 8 / (8 + elapsed);
         const remaining = Math.max(0, job.downloadTotal - job.downloadTransfer);
         return {...job, networkWaiting: true, message: "Waiting for internet connection",

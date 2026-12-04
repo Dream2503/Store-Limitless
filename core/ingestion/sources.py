@@ -40,7 +40,7 @@ from core.config import TRANSFER_PATH
 from core.ingestion.youtube_auth import youtube_auth_options, YoutubeAuthenticationError, is_youtube_auth_challenge
 from core.discord_storage import Discord
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
-from core.transfers.progress import Progress, TransferRateTracker, chunk_payload_slot
+from core.transfers.progress import Progress, TransferRateTracker, chunk_payload_slot, sample_transfer_rate
 from core.torrent.performance import create_torrent_session
 from core.torrent.metadata import MetadataDiscovery
 from core.ingestion.queue import (
@@ -1031,55 +1031,18 @@ async def download_google_drive_folder(file: File, link: str, *, group_id: str |
                 ("download", downloaded, max(0, int(item.get("download_total") or 0))),
                 ("upload", uploaded, max(0, int(item.get("upload_total") or 0))),
             ):
-                previous_at = float(item.get(f"_{phase}_sample_at") or sample_at)
-                elapsed = max(0.0, sample_at - previous_at)
-                previous_bytes = max(0, int(item.get(f"_{phase}_sample_bytes") or 0))
-                previous_speed = max(0.0, float(item.get(f"{phase}_speed") or 0))
-                last_moved_at = float(item.get(f"_{phase}_last_moved_at") or sample_at)
-                sample_at_next = previous_at
-                sample_bytes_next = previous_bytes
-
-                if counter < previous_bytes:
-                    speed = 0.0
-                    last_moved_at = sample_at
-                    sample_at_next = sample_at
-                    sample_bytes_next = counter
-                elif counter > previous_bytes:
-                    if sample_at - last_moved_at >= 3:
-                        speed = 0.0
-                        last_moved_at = sample_at
-                        sample_at_next = sample_at
-                        sample_bytes_next = counter
-                    else:
-                        last_moved_at = sample_at
-                        if elapsed >= 0.5:
-                            measured_speed = (counter - previous_bytes) / elapsed
-                            speed = measured_speed if previous_speed <= 0 else previous_speed * 0.4 + measured_speed * 0.6
-                            sample_at_next = sample_at
-                            sample_bytes_next = counter
-                        else:
-                            speed = previous_speed
-                else:
-                    stale = sample_at - last_moved_at >= 3
-                    speed = 0.0 if stale else previous_speed
-                    if stale:
-                        sample_at_next = sample_at
-                        sample_bytes_next = counter
-
                 phase_active = (
                     status == "downloading" if phase == "download" else status == "uploading"
                 )
-                if phase_total > 0 and counter >= phase_total or not phase_active:
-                    speed = 0.0
-
-                item[f"{phase}_speed"] = speed
-                item[f"{phase}_eta"] = (
-                    max(0.0, (phase_total - counter) / speed)
-                    if phase_total > counter and speed > 0 else None
+                
+                rate_state, speed, eta = sample_transfer_rate(
+                    item.get(f"_{phase}_rate"), counter, phase_total, sample_at,
+                    active=phase_active,
+                    initial_speed=float(item.get(f"{phase}_speed") or 0),
                 )
-                item[f"_{phase}_sample_at"] = sample_at_next
-                item[f"_{phase}_sample_bytes"] = sample_bytes_next
-                item[f"_{phase}_last_moved_at"] = last_moved_at
+                item[f"_{phase}_rate"] = rate_state
+                item[f"{phase}_speed"] = speed
+                item[f"{phase}_eta"] = eta
 
             download_bytes += min(size, downloaded) if size > 0 else downloaded
             upload_bytes += min(size, uploaded) if size > 0 else uploaded

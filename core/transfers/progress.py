@@ -310,6 +310,7 @@ async def upload_growing_file(
             active=expected_upload <= 0 or progress.transfer < expected_upload,
         )
 
+    update_transfer_metrics()
     try:
         while producer is not None and not producer.done():
             await honor_pause()

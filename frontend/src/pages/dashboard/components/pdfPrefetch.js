@@ -1,6 +1,7 @@
-/** Prepare PDF pages continuously, retaining the worker's downloaded byte
- * ranges but not allocating offscreen page canvases. Foreground renders never
- * wait for the background queue. Only one background page is in flight.
+/** Prepare only the current page and its immediate successor.
+ * Foreground renders never wait for the background queue. Keeping the queue
+ * close to the reading position avoids parsing every page (and fetching the
+ * entire document) just because the user opened a large PDF.
  */
 export function createPdfPrefetch(document, {
     onPageSize = () => {},
@@ -11,7 +12,7 @@ export function createPdfPrefetch(document, {
     const ready = new Set();
     const failed = new Set();
     const foreground = new Map();
-    let priority = 1, cursor = 1;
+    let priority = 1;
     let started = false, closed = false, scheduled = false, busy = false;
     let state = "opening";
 
@@ -24,8 +25,7 @@ export function createPdfPrefetch(document, {
     function choosePage() {
         if (available(priority)) return priority;
         if (available(priority + 1)) return priority + 1;
-        while (cursor <= total && !available(cursor)) cursor++;
-        return cursor <= total ? cursor : null;
+        return null;
     }
     function canRun() {
         return !closed && started && !busy && !foreground.size && state === "loading";
@@ -41,17 +41,7 @@ export function createPdfPrefetch(document, {
     async function run() {
         const number = choosePage();
         if (number === null) {
-            state = "finishing";
-            progress();
-            try {
-                // Page preparation may leave unused PDF objects or attachments
-                // unfetched. Fetch the remaining ranges once, then release
-                // the returned byte array; PDF.js owns its own range cache.
-                await document.getData();
-                if (!closed) state = "complete";
-            } catch {
-                if (!closed) state = "incomplete";
-            }
+            state = "ready";
             progress();
             return;
         }
@@ -84,6 +74,8 @@ export function createPdfPrefetch(document, {
         setPriority(number) {
             if (closed) return;
             priority = Math.max(1, Math.min(total, number));
+            state = available(priority) || available(priority + 1) ? "loading" : "ready";
+            progress();
             schedule();
         },
         beginForeground(number) {

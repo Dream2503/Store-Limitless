@@ -2,7 +2,7 @@ import {storedPageCount} from "./previewMetadata.js";
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {PreviewMessage} from "./previewShared.jsx";
 import {pdfLayout, pageSize, readPdfPageSize, pdfPageOffsets, pdfPageAt, pdfVisiblePageRange} from "./pdfLayout.js";
-import {openPdfRangeTransport, PDF_RANGE_SIZE} from "./pdfRangeTransport.js";
+import {fetchPdfRange, openPdfRangeTransport, PDF_RANGE_SIZE} from "./pdfRangeTransport.js";
 import {createPdfPrefetch} from "./pdfPrefetch.js";
 
 /**
@@ -68,7 +68,8 @@ function PDFPageCanvas({documentProxy, pageNumber, size, top, scrollRoot, onErro
                 }
 
                 // Cap backing bitmap memory even for unusually large PDFs and mobile zoom.
-                const outputScale = Math.min(window.devicePixelRatio || 1, 2,
+                const isTouchDisplay = window.matchMedia?.("(pointer: coarse)").matches || window.innerWidth < 768;
+                const outputScale = Math.min(window.devicePixelRatio || 1, isTouchDisplay ? 1.5 : 2,
                     Math.sqrt(3000000 / Math.max(1, viewport.width * viewport.height)),
                     4096 / Math.max(1, viewport.width, viewport.height));
                 canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
@@ -200,9 +201,12 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             try {
                 // PDF.js is intentionally loaded only when a PDF is opened. Browsing
                 // folders and opening other file types no longer downloads its parser.
-                const [pdfjsLib, workerModule] = await Promise.all([
+                // Module startup and the first 256 KiB stream range are independent.
+                // Fetch them together so a cold PDF open does not pay both latencies in sequence.
+                const [pdfjsLib, workerModule, initialRange] = await Promise.all([
                     import("pdfjs-dist/build/pdf.mjs"),
                     import("pdfjs-dist/build/pdf.worker.mjs?url"),
+                    fetchPdfRange(streamUrl, 0, PDF_RANGE_SIZE, controller.signal),
                 ]);
 
                 if (cancelled) return;
@@ -214,7 +218,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                     setLoadError(error.message || "Could not stream PDF data");
                     setLoading(false);
                     if (loadingTask) void loadingTask.destroy().catch(() => {});
-                });
+                }, initialRange);
                 if (cancelled) return;
                 loadingTask = pdfjsLib.getDocument({
                     range: transport,

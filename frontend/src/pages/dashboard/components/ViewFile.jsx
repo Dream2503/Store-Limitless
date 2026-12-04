@@ -1,7 +1,7 @@
 import {lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
 import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
-import {updateFileActivity, waitForPlaybackCheckpoint} from "./LibraryModal.jsx";
+import {queuePlaybackCheckpoint, updateFileActivity, waitForPlaybackCheckpoint} from "./LibraryModal.jsx";
 import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
 import {API_URL, publicShareUrl} from "../../../api.js";
 import {previewReturnAction, historyIndex} from "../../../androidBackNavigation.js";

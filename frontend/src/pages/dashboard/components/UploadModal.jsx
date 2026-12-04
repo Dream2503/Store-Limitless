@@ -139,6 +139,8 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
         let settled = false;
         let lastSeenAt = Date.now();
         let timer = null;
+        let checkingTerminal = false;
+        const originalToken = localStorage.getItem("token");
 
         const wakeOnControlChange = () => checkSnapshot(window.__storeLimitlessUploadBatchesSnapshot);
 
@@ -157,6 +159,10 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
 
         const checkSnapshot = (snapshot) => {
             if (settled) return;
+            if (localStorage.getItem("token") !== originalToken) {
+                finish(new Error("Upload session changed."));
+                return;
+            }
             if (cancelToken?.cancelled) {
                 finish(new Error("Upload task was cancelled."));
                 return;
@@ -165,7 +171,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             const batches = Array.isArray(snapshot) ? snapshot : [];
             const batch = batches.find((entry) => String(entry.batch_id) === String(batchContext.batchId));
             if (!batch) return;
-            lastSeenAt = Number(window.__storeLimitlessUploadSnapshotAt) || Date.now();
+            lastSeenAt = Math.max(lastSeenAt, Number(window.__storeLimitlessUploadSnapshotAt) || Date.now());
 
             const batchStatus = String(batch.status || "queued").toLowerCase();
             const item = Array.isArray(batch.items) ? batch.items[batchContext.itemIndex] : null;
@@ -187,9 +193,42 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             if (!Array.isArray(cancelToken.pauseWaiters)) cancelToken.pauseWaiters = [];
             cancelToken.pauseWaiters.push(wakeOnControlChange);
         }
-        timer = window.setInterval(() => {
-            if (Date.now() - lastSeenAt > NETWORK_RECOVERY_MS && !cancelToken?.paused) finish(new Error("Upload task status unavailable for 24 hours; check the tray before retrying"));
-            else checkSnapshot(window.__storeLimitlessUploadBatchesSnapshot);
+        timer = window.setInterval(async () => {
+            checkSnapshot(window.__storeLimitlessUploadBatchesSnapshot);
+            if (settled || cancelToken?.paused) return;
+            if (Date.now() - lastSeenAt > NETWORK_RECOVERY_MS) {
+                finish(new Error("Upload task status unavailable for 24 hours; check the tray before retrying"));
+                return;
+            }
+            // The batch may already be removed, or the shared poller may have
+            // missed the terminal snapshot during a network change. Read the
+            // child's retained completion receipt rather than reuploading.
+            if (!batchContext.jobId || checkingTerminal || navigator.onLine === false
+                || Date.now() - lastSeenAt < 5000) return;
+            checkingTerminal = true;
+            const controller = new AbortController();
+            const timeout = window.setTimeout(() => controller.abort(), 10000);
+            try {
+                const response = await fetch(`${API_URL}/auth/upload-jobs/${encodeURIComponent(batchContext.jobId)}/status`, {
+                    headers: {Authorization: `Bearer ${originalToken}`},
+                    signal: controller.signal,
+                    cache: "no-store",
+                });
+                const result = await response.json().catch(() => null);
+                if (settled || localStorage.getItem("token") !== originalToken) return;
+                if (response.ok && result?.job_id) {
+                    lastSeenAt = Date.now();
+                    if (result.status === "completed") finish();
+                    else if (["error", "failed", "cancelled"].includes(result.status)) finish(new Error(result.message || "Upload failed."));
+                } else if ([401, 403].includes(response.status) || (response.status === 404 && result?.detail)) {
+                    finish(new Error(result?.detail || "Upload session is no longer available."));
+                }
+            } catch {
+                // The shared poller and this fallback can recover on the next tick.
+            } finally {
+                window.clearTimeout(timeout);
+                checkingTerminal = false;
+            }
         }, 5000);
         checkSnapshot(window.__storeLimitlessUploadBatchesSnapshot);
     });
@@ -256,7 +295,8 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             // This is a resumable interruption, not a permanent 4xx failure.
             error.paused = xhr.status === 409 && /upload is paused/i.test(errorMessage);
             error.recoverable = RECOVERABLE_CHUNK_STATUSES.has(xhr.status)
-                || (xhr.status === 409 && /interrupted|cleanup is running|not accepting chunks|available server disk space/i.test(errorMessage));
+                || xhr.status === 404 // A final acknowledgement may have been lost before cleanup.
+                || (xhr.status === 409 && /interrupted|cleanup is running|not accepting chunks|available server disk space|no active disk reservation/i.test(errorMessage));
             error.fatal = !error.paused && !error.recoverable;
             reject(error);
         };
@@ -309,17 +349,24 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
         let lastDiscoveryAt = 0;
         let confirmedRanges = [];
         let receivedAll = false;
+        let lastConfirmedAt = Date.now();
 
         const checkActive = () => {
             if (stopped || cancelToken.cancelled || isItemCancelled()) throw new Error("File upload was cancelled.");
             if (localStorage.getItem("token") !== token) throw new Error("Upload session changed; submit the file again.");
         };
 
+        const waitForManualResume = async () => {
+            if (!cancelToken.paused) return;
+            await waitWhilePaused(cancelToken);
+            lastConfirmedAt = Date.now();
+        };
+
         const waitForRetry = async (delay) => {
             const until = Date.now() + delay;
             while (Date.now() < until) {
                 checkActive();
-                await waitWhilePaused(cancelToken);
+                await waitForManualResume();
                 await sleep(Math.min(500, Math.max(0, until - Date.now())));
             }
             checkActive();
@@ -336,17 +383,17 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
 
         // A single authenticated recovery probe is shared by all eight lanes.
         // It verifies the existing job and committed ranges before any retransmission.
-        const recover = (rediscover = false) => {
+        const recover = (rediscover = false, initialDelay = 0) => {
             if (recoveryPromise) return recoveryPromise;
             recoveryPromise = (async () => {
                 let delay = 1000;
-                const deadline = Date.now() + NETWORK_RECOVERY_MS;
                 setNetworkWaiting(cancelToken, true);
+                if (initialDelay) await waitForRetry(initialDelay);
                 while (true) {
                     checkActive();
-                    await waitWhilePaused(cancelToken);
+                    await waitForManualResume();
                     checkActive();
-                    if (Date.now() >= deadline) throw new Error("Browser upload recovery window expired (24 hours).");
+                    if (Date.now() - lastConfirmedAt >= NETWORK_RECOVERY_MS) throw new Error("Browser upload recovery window expired (24 hours).");
                     if (navigator.onLine === false) {
                         await waitForRetry(500);
                         continue;
@@ -384,7 +431,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         }
                         if (status.paused) {
                             cancelToken.paused = true;
-                            await waitWhilePaused(cancelToken);
+                            await waitForManualResume();
                             continue;
                         }
                         if (!status.browser_ready && status.status !== "completed") {
@@ -411,7 +458,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
         const lane = async () => {
             while (true) {
                 checkActive();
-                await waitWhilePaused(cancelToken);
+                await waitForManualResume();
                 checkActive();
                 const index = nextIndex++;
                 if (index >= chunkCount) return;
@@ -422,30 +469,32 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
 
                 while (true) {
                     checkActive();
-                    await waitWhilePaused(cancelToken);
+                    await waitForManualResume();
                     checkActive();
                     if (navigator.onLine === false || recoveryPromise) await recover(true);
-                    if (isConfirmed(start, end)) break;
+                    if (isConfirmed(start, end)) {
+                        lastConfirmedAt = Date.now();
+                        break;
+                    }
                     try {
                         await sendChunk(uploadApiUrl, jobId, blob, start, totalSize, jobXhrs);
-                        setNetworkWaiting(cancelToken, false);
+                        lastConfirmedAt = Date.now();
+                        if (!recoveryPromise) setNetworkWaiting(cancelToken, false);
                         break;
                     } catch (error) {
                         checkActive();
                         if (error.paused || cancelToken.paused) {
                             if (error.paused) cancelToken.paused = true;
-                            await waitWhilePaused(cancelToken);
+                            await waitForManualResume();
                             await recover();
                             continue;
                         }
                         if (error.fatal || !error.recoverable) {
-                            // The last acknowledgement may be lost after successful finalization.
-                            // Verify a terminal/cleanup conflict rather than creating another job.
+                            // Authentication, malformed ranges and storage errors are terminal.
                             throw error;
                         }
                         setNetworkWaiting(cancelToken, true);
-                        await waitForRetry(delay);
-                        await recover(Boolean(error.tunnelUnavailable));
+                        await recover(Boolean(error.tunnelUnavailable), delay);
                         delay = Math.min(MAX_RECOVERY_DELAY_MS, delay * 2);
                     }
                 }
@@ -763,7 +812,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                 await sleep(500);
                             }
                             await uploadFileInChunks(childId, item.file, directUploadApiUrl, control, task.transfer.xhrs, cancelled);
-                            await waitForBatchItemCompletion({batchId: id, itemIndex: 0}, control);
+                            await waitForBatchItemCompletion({batchId: id, itemIndex: 0, jobId: childId}, control);
                         } catch (error) {
                             const isCancelled = cancelled() || /cancelled/i.test(String(error.message || error));
                             if (!isCancelled) {

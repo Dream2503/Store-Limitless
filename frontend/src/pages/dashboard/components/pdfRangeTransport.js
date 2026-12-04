@@ -27,9 +27,9 @@ export async function fetchPdfRange(url, begin, end, signal, expectedLength, eta
     return {data, length, etag: currentEtag};
 }
 
-export async function openPdfRangeTransport(pdfjs, url, controller, onError) {
+export async function openPdfRangeTransport(pdfjs, url, controller, onError, initialRange = null) {
     const signal = controller.signal;
-    const first = await fetchPdfRange(url, 0, PDF_RANGE_SIZE, signal);
+    const first = initialRange || await fetchPdfRange(url, 0, PDF_RANGE_SIZE, signal);
     if (signal.aborted) throw new DOMException("PDF closed", "AbortError");
     const transport = new pdfjs.PDFDataRangeTransport(first.length, first.data, true);
     let failed = false;

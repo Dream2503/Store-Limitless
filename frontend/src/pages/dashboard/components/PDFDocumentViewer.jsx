@@ -1,7 +1,7 @@
 import {storedPageCount} from "./previewMetadata.js";
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {PreviewMessage} from "./previewShared.jsx";
-import {pdfLayout, pageSize, readPdfPageSize} from "./pdfLayout.js";
+import {pdfLayout, pageSize, readPdfPageSize, pdfPageOffsets, pdfPageAt, pdfVisiblePageRange} from "./pdfLayout.js";
 import {openPdfRangeTransport, PDF_RANGE_SIZE} from "./pdfRangeTransport.js";
 import {createPdfPrefetch} from "./pdfPrefetch.js";
 
@@ -15,7 +15,7 @@ import {createPdfPrefetch} from "./pdfPrefetch.js";
  * Page placeholders keep the document's continuous vertical layout stable,
  * while releasing canvases outside the viewport to limit memory use.
  */
-function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, onPageSize, prefetch}) {
+function PDFPageCanvas({documentProxy, pageNumber, size, top, scrollRoot, onError, onPageSize, prefetch}) {
     const wrapperRef = useRef(null);
     const canvasRef = useRef(null);
     const [nearViewport, setNearViewport] = useState(false);
@@ -121,8 +121,9 @@ function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, on
     return <div
         ref={wrapperRef}
         data-pdf-page={pageNumber}
-        className="relative mx-auto flex shrink-0 justify-center bg-white shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
+        className="absolute left-0 right-0 mx-auto flex shrink-0 justify-center bg-white shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
         style={{
+            top: `${top}px`,
             width: `${pageWidth}px`,
             height: `${pageHeight}px`,
         }}
@@ -147,12 +148,14 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
     const pageCount = pageSizes.length;
     const displayedPageCount = pageCount || storedPageCount(description);
     const [pageNumber, setPageNumber] = useState(1);
+    const [visibleRange, setVisibleRange] = useState({first: 0, last: 5});
     const displayedPageNumber = pageCount ? pageNumber : 0;
     const [pageInput, setPageInput] = useState("1");
     const [zoom, setZoom] = useState(1);
     const [fitToWidth, setFitToWidth] = useState(true);
     const [containerWidth, setContainerWidth] = useState(0);
     const layout = useMemo(() => pdfLayout(pageSizes, containerWidth, fitToWidth ? 1 : zoom), [pageSizes, containerWidth, fitToWidth, zoom]);
+    const pageGeometry = useMemo(() => layout ? pdfPageOffsets(layout.pages) : {offsets: [], height: 0}, [layout]);
     const containerRef = useRef(null);
     const pinchRef = useRef(null);
     const anchorRef = useRef(null);
@@ -292,37 +295,26 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
 
     const updateCurrentPage = useCallback(() => {
         const container = containerRef.current;
-        if (!container) return;
+        if (!container || !layout || !pageCount) return;
 
-        const marker = container.getBoundingClientRect().top + Math.min(180, container.clientHeight * 0.35);
-        const pages = container.querySelectorAll("[data-pdf-page]");
-        let selectedPage = 1;
-        let selectedElement = null;
-        let bestDistance = Number.POSITIVE_INFINITY;
+        const markerOffset = Math.min(180, container.clientHeight * 0.35);
+        const paddingTop = parseFloat(window.getComputedStyle(container).paddingTop) || 0;
+        const markerPosition = container.scrollTop + markerOffset - paddingTop;
+        const selectedIndex = pdfPageAt(layout.pages, pageGeometry.offsets, markerPosition);
+        const selectedPage = selectedIndex + 1;
+        setPageNumber(current => current === selectedPage ? current : selectedPage);
 
-        for (const page of pages) {
-            const rect = page.getBoundingClientRect();
-            const pageNumberValue = Number(page.getAttribute("data-pdf-page"));
-            if (!Number.isFinite(pageNumberValue)) continue;
+        const nextRange = pdfVisiblePageRange(
+            layout.pages, pageGeometry.offsets,
+            container.scrollTop, container.clientHeight, paddingTop,
+        );
+        setVisibleRange(current => current.first === nextRange.first && current.last === nextRange.last ? current : nextRange);
 
-            if (rect.top <= marker && rect.bottom >= marker) {
-                selectedPage = pageNumberValue;
-                selectedElement = page;
-                break;
-            }
-
-            const distance = marker < rect.top ? rect.top - marker : marker - rect.bottom;
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                selectedPage = pageNumberValue;
-                selectedElement = page;
-            }
-        }
-
-        setPageNumber((current) => current === selectedPage ? current : selectedPage);
-        if (resumeAppliedRef.current && selectedElement && onResumeStateChange) {
-            const rect = selectedElement.getBoundingClientRect();
-            const offset = rect.height > 0 ? Math.max(0, Math.min(1, (marker - rect.top) / rect.height)) : 0;
+        if (resumeAppliedRef.current && onResumeStateChange) {
+            const selectedHeight = Math.max(1, layout.pages[selectedIndex].height);
+            const offset = Math.max(0, Math.min(1,
+                (markerPosition - pageGeometry.offsets[selectedIndex]) / selectedHeight,
+            ));
             onResumeStateChange({
                 kind: "pdf",
                 page: selectedPage,
@@ -332,7 +324,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                 fit_width: fitToWidth,
             });
         }
-    }, [fitToWidth, onResumeStateChange, pageCount, zoom]);
+    }, [fitToWidth, layout, onResumeStateChange, pageCount, pageGeometry, zoom]);
 
     const handleViewerScroll = useCallback(() => {
         if (scrollFrameRef.current !== null) {
@@ -357,21 +349,22 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
         }
 
         const page = Math.max(1, Math.min(pageCount, Math.trunc(Number(state?.page) || 1)));
-        const target = container.querySelector(`[data-pdf-page="${page}"]`);
-        if (target) {
-            const rect = target.getBoundingClientRect();
-            const viewport = container.getBoundingClientRect();
-            const top = rect.top - viewport.top + container.scrollTop;
-            const offset = Math.max(0, Math.min(1, Number(state?.offset) || 0));
-            const markerOffset = Math.min(180, container.clientHeight * 0.35);
-            container.scrollTop = Math.max(0, top + offset * rect.height - markerOffset);
-        }
+        const pageIndex = page - 1;
+        const offset = Math.max(0, Math.min(1, Number(state?.offset) || 0));
+        const paddingTop = parseFloat(window.getComputedStyle(container).paddingTop) || 0;
+        const markerOffset = Math.min(180, container.clientHeight * 0.35);
+        container.scrollTop = Math.max(0,
+            paddingTop + pageGeometry.offsets[pageIndex] + offset * layout.pages[pageIndex].height - markerOffset,
+        );
         prefetch?.setPriority(page);
         setPageNumber(page);
         setPageInput(String(page));
+        setVisibleRange(pdfVisiblePageRange(
+            layout.pages, pageGeometry.offsets,
+            container.scrollTop, container.clientHeight, paddingTop,
+        ));
         resumeAppliedRef.current = true;
-        if (!state) return;
-    }, [documentProxy, fitToWidth, layout, pageCount, prefetch, resumeState, zoom]);
+    }, [documentProxy, fitToWidth, layout, pageCount, pageGeometry, prefetch, resumeState, zoom]);
 
     useEffect(() => {
         if (resumeAppliedRef.current) updateCurrentPage();
@@ -385,16 +378,20 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
         }
 
         const nextPage = Math.max(1, Math.min(pageCount, parsed));
-        const target = containerRef.current?.querySelector(`[data-pdf-page="${nextPage}"]`);
         const container = containerRef.current;
-        if (target && container) {
-            const padding = parseFloat(window.getComputedStyle(container).paddingTop) || 0;
-            container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - padding;
+        if (container && layout) {
+            const paddingTop = parseFloat(window.getComputedStyle(container).paddingTop) || 0;
+            container.scrollTop = Math.max(0, pageGeometry.offsets[nextPage - 1]);
+            const nextRange = pdfVisiblePageRange(
+                layout.pages, pageGeometry.offsets,
+                container.scrollTop, container.clientHeight, paddingTop,
+            );
+            setVisibleRange(nextRange);
         }
         prefetch?.setPriority(nextPage);
         setPageNumber(nextPage);
         setPageInput(String(nextPage));
-    }, [pageCount, pageNumber, prefetch]);
+    }, [layout, pageCount, pageGeometry, pageNumber, prefetch]);
 
 
     // Native one-finger scrolling remains available; only a two-finger
@@ -571,19 +568,24 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             {loading && <PreviewMessage message="Loading PDF…"/>}
             {!loading && loadError && <PreviewMessage message={loadError}/>}
             {!loading && !loadError && documentProxy && layout && (
-                <div className="flex flex-col gap-6 pb-8" style={{width: layout.width}}>
-                    {Array.from({length: pageCount}, (_, index) => (
-                        <PDFPageCanvas
+                <div
+                    className="relative"
+                    style={{width: layout.width, height: pageGeometry.height}}
+                >
+                    {Array.from({length: Math.max(0, visibleRange.last - visibleRange.first)}, (_, offset) => {
+                        const index = visibleRange.first + offset;
+                        return <PDFPageCanvas
                             key={index + 1}
                             documentProxy={documentProxy}
                             pageNumber={index + 1}
                             size={layout.pages[index]}
+                            top={pageGeometry.offsets[index]}
                             onPageSize={recordPageSize}
                             prefetch={prefetch}
                             scrollRoot={containerRef.current}
                             onError={handlePageError}
-                        />
-                    ))}
+                        />;
+                    })}
                 </div>
             )}
             {pageError && <div role="alert" className="sticky bottom-3 mx-auto mt-3 max-w-xl rounded-lg border border-[#784448] bg-[#301d20] px-4 py-3 text-sm text-[#ffb8bc]">{pageError}</div>}

@@ -102,19 +102,33 @@ function SourceEditor({value, onChange, readOnly = false, fileName, resumeKey, r
 
     useLayoutEffect(() => {
         const input = inputRef.current;
-        if (!readOnly || !input || resumeState?.kind !== "text") return;
+        if (!readOnly || !input) return;
         resumeRestoringRef.current = true;
-        const line = Math.max(1, Math.min(starts.length, Math.trunc(Number(resumeState.line) || 1)));
-        input.scrollTop = Math.max(0, SOURCE_PADDING + (line - 1) * SOURCE_LINE_HEIGHT);
-        const maxLeft = Math.max(0, input.scrollWidth - input.clientWidth);
-        const leftRatio = Math.max(0, Math.min(1, Number(resumeState.scroll_left_ratio) || 0));
-        input.scrollLeft = maxLeft * leftRatio;
+        if (resumeState?.kind === "text") {
+            const line = Math.max(1, Math.min(starts.length, Math.trunc(Number(resumeState.line) || 1)));
+            input.scrollTop = Math.max(0, SOURCE_PADDING + (line - 1) * SOURCE_LINE_HEIGHT);
+            const maxLeft = Math.max(0, input.scrollWidth - input.clientWidth);
+            const leftRatio = Math.max(0, Math.min(1, Number(resumeState.scroll_left_ratio) || 0));
+            input.scrollLeft = maxLeft * leftRatio;
+        } else {
+            input.scrollTop = 0;
+            input.scrollLeft = 0;
+        }
         syncViewport();
         const frame = window.requestAnimationFrame(() => {
             resumeRestoringRef.current = false;
+            if (onResumeStateChange) {
+                const maxLeft = Math.max(0, input.scrollWidth - input.clientWidth);
+                onResumeStateChange({
+                    kind: "text",
+                    line: Math.max(1, Math.min(starts.length, Math.floor(Math.max(0, input.scrollTop - SOURCE_PADDING) / SOURCE_LINE_HEIGHT) + 1)),
+                    line_count: starts.length,
+                    scroll_left_ratio: maxLeft > 0 ? Math.max(0, Math.min(1, input.scrollLeft / maxLeft)) : 0,
+                });
+            }
         });
         return () => window.cancelAnimationFrame(frame);
-    }, [readOnly, resumeKey, resumeState, starts.length, syncViewport, text]);
+    }, [onResumeStateChange, readOnly, resumeKey, resumeState, starts.length, syncViewport, text]);
 
     useLayoutEffect(() => {
         const input = inputRef.current;
@@ -441,15 +455,21 @@ function MarkdownPreview({content, resumeState, onResumeStateChange}) {
     const resumeRestoringRef = useRef(false);
     useLayoutEffect(() => {
         const article = articleRef.current;
-        if (!article || resumeState?.kind !== "markdown") return;
+        if (!article) return;
         resumeRestoringRef.current = true;
         const maximum = Math.max(0, article.scrollHeight - article.clientHeight);
-        article.scrollTop = maximum * Math.max(0, Math.min(1, Number(resumeState.scroll_ratio) || 0));
+        article.scrollTop = resumeState?.kind === "markdown"
+            ? maximum * Math.max(0, Math.min(1, Number(resumeState.scroll_ratio) || 0))
+            : 0;
         const frame = window.requestAnimationFrame(() => {
             resumeRestoringRef.current = false;
+            if (onResumeStateChange) {
+                const available = Math.max(0, article.scrollHeight - article.clientHeight);
+                onResumeStateChange({kind:"markdown", scroll_ratio:available > 0 ? Math.max(0, Math.min(1, article.scrollTop / available)) : 0});
+            }
         });
         return () => window.cancelAnimationFrame(frame);
-    }, [content, resumeState]);
+    }, [content, onResumeStateChange, resumeState]);
 
     return <article
         ref={articleRef}

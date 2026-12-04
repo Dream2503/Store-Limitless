@@ -277,8 +277,10 @@ install_playwright_linux_dependencies() {
 ensure_build_prerequisites() {
     mkdir -p "$ROOT/build"
     install_system_prerequisites
-    command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 \
-        || die "Node.js is missing; invoke this worker through ./build.sh."
+    if [[ " ${SELECTED_HOSTS[*]} " == *" LOCAL "* ]]; then
+        command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 \
+            || die "Node.js is missing; invoke this worker through ./build.sh."
+    fi
 
     if [[ "$BUILD_LINUX" == "1" ]]; then
         local probe_dir
@@ -446,8 +448,8 @@ if [[ "$DEFAULT_CLOUD_ONLY" == "1" ]]; then
     echo "Linux server:   CLOUD only (default)"
     echo "Windows server: disabled"
 else
-    echo "Linux server:   $BUILD_LINUX (LOCAL + CLOUD)"
-    echo "Windows server: $BUILD_WINDOWS (LOCAL + CLOUD)"
+    echo "Linux server:   $BUILD_LINUX (${SELECTED_HOSTS[*]})"
+    echo "Windows server: $BUILD_WINDOWS (${SELECTED_HOSTS[*]})"
 fi
 echo "========================================"
 

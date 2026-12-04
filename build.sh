@@ -250,6 +250,8 @@ if [[ -z "$TARGETS" ]]; then
     exit 0
 fi
 log "Selected targets: $TARGETS"
+# A forced build is also pending until its outputs are verified.
+python3 "$PLAN" pending "$ROOT" "$BUILD_HEAD" $TARGETS
 BUILD_LOCAL=0 BUILD_CLOUD=0 BUILD_ANDROID=0 BUILD_PROXY=0 BUILD_DESKTOP=0
 VERCEL_MODE=""
 for target in $TARGETS; do

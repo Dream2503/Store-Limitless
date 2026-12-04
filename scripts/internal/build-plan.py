@@ -76,6 +76,9 @@ def main():
         cache = {}
         pending = []
         for target in TARGETS:
+            if (directory / (target + ".pending")).exists():
+                pending.append(target)
+                continue
             try:
                 before = (directory / target).read_text().strip()
                 if before not in cache:
@@ -85,11 +88,15 @@ def main():
             except (OSError, subprocess.CalledProcessError):
                 pending.append(target)
         print(" ".join(pending))
-    elif action == "mark":
+    elif action in {"pending", "mark"}:
         for target in selected:
             if target not in TARGETS:
                 raise ValueError("Unknown target: " + target)
-            write_receipt(directory, target, commit)
+            if action == "pending":
+                write_receipt(directory, target + ".pending", commit)
+            else:
+                write_receipt(directory, target, commit)
+                (directory / (target + ".pending")).unlink(missing_ok=True)
     else:
         raise ValueError("Unknown action: " + action)
 

@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {PreviewMessage} from "./previewShared.jsx";
-import {pdfLayout, readPdfPageSizes} from "./pdfLayout.js";
+import {pdfLayout, pageSize, readPdfPageSize} from "./pdfLayout.js";
+import {openPdfRangeTransport, PDF_RANGE_SIZE} from "./pdfRangeTransport.js";
 
 /**
  * Render PDFs with PDF.js so the viewer controls and page rendering stay inside StoreLimitless.
@@ -12,7 +13,7 @@ import {pdfLayout, readPdfPageSizes} from "./pdfLayout.js";
  * Page placeholders keep the document's continuous vertical layout stable,
  * while releasing canvases outside the viewport to limit memory use.
  */
-function PDFPageCanvas({documentProxy, pageNumber, size, scale, scrollRoot, onError}) {
+function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, onPageSize}) {
     const wrapperRef = useRef(null);
     const canvasRef = useRef(null);
     const [nearViewport, setNearViewport] = useState(pageNumber === 1);
@@ -54,7 +55,9 @@ function PDFPageCanvas({documentProxy, pageNumber, size, scale, scrollRoot, onEr
                 const page = await documentProxy.getPage(pageNumber);
                 if (cancelled) return;
 
-                const viewport = page.getViewport({scale});
+                const actual = pageSize(page);
+                onPageSize(pageNumber, actual);
+                const viewport = page.getViewport({scale: pageWidth / actual.width});
                 const context = canvas?.getContext("2d", {alpha: false});
 
                 if (!canvas || !context) {
@@ -97,7 +100,7 @@ function PDFPageCanvas({documentProxy, pageNumber, size, scale, scrollRoot, onEr
             }
             // Keep the last bitmap during zoom; CSS stretches it until a sharper render is ready.
         };
-    }, [documentProxy, pageNumber, scale, nearViewport, onError]);
+    }, [documentProxy, pageNumber, pageWidth, nearViewport, onError, onPageSize]);
 
     useEffect(() => {
         const canvas = canvasRef.current;
@@ -147,10 +150,23 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
     const zoomStateRef = useRef({zoom, fitToWidth, containerWidth});
     zoomStateRef.current = {zoom, fitToWidth, containerWidth, pageNumber};
     const scrollFrameRef = useRef(null);
+    const previousLayoutRef = useRef(null);
+    const recordPageSize = useCallback((number, size) => {
+        setPageSizes(current => {
+            const index = number - 1;
+            if (index < 0 || index >= current.length) return current;
+            if (current[index]?.width === size.width && current[index]?.height === size.height) return current;
+            const next = current.slice();
+            next[index] = size;
+            return next;
+        });
+    }, []);
 
     useEffect(() => {
         let cancelled = false;
         let loadingTask = null;
+        const controller = new AbortController();
+        previousLayoutRef.current = null;
         setDocumentProxy(null);
         setLoading(true);
         setLoadError("");
@@ -171,22 +187,31 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
                 if (cancelled) return;
 
                 pdfjsLib.GlobalWorkerOptions.workerSrc = workerModule.default;
+                const transport = await openPdfRangeTransport(pdfjsLib, streamUrl, controller, error => {
+                    if (cancelled) return;
+                    setLoadError(error.message || "Could not stream PDF data");
+                    setLoading(false);
+                    if (loadingTask) void loadingTask.destroy().catch(() => {});
+                });
+                if (cancelled) return;
                 loadingTask = pdfjsLib.getDocument({
-                    url: streamUrl,
-                    rangeChunkSize: 256 * 1024,
+                    range: transport,
+                    rangeChunkSize: PDF_RANGE_SIZE,
                     disableAutoFetch: true,
                     disableStream: true,
                 });
 
                 const loadedDocument = await loadingTask.promise;
                 if (cancelled) return;
-                const sizes = await readPdfPageSizes(loadedDocument, () => cancelled);
-                if (cancelled || !sizes) return;
+                const firstSize = await readPdfPageSize(loadedDocument, 1);
+                if (cancelled || controller.signal.aborted) return;
+                const sizes = new Array(loadedDocument.numPages).fill(null);
+                sizes[0] = firstSize;
                 setPageSizes(sizes);
                 setDocumentProxy(loadedDocument);
                 setLoading(false);
             } catch (error) {
-                if (cancelled) return;
+                if (cancelled || controller.signal.aborted) return;
                 const message = error && error.name === "PasswordException"
                     ? "This PDF is password-protected and cannot be opened without its password."
                     : (error && error.message) || "The PDF may be damaged or use an unsupported feature.";
@@ -197,6 +222,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
 
         return () => {
             cancelled = true;
+            controller.abort();
             // One owner destroys the loading task, including its document and worker.
             // Handle rejection during rapid close/reopen rather than leaking it globally.
             if (loadingTask) void Promise.resolve().then(() => loadingTask.destroy()).catch(error => {
@@ -300,6 +326,15 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
         const anchor = anchorRef.current;
         const container = containerRef.current;
         if (!container) return;
+        const previous = previousLayoutRef.current;
+        previousLayoutRef.current = layout;
+        if (!anchor && previous && layout && previous.width === layout.width && previous.pages.length === layout.pages.length) {
+            // Correct the scroll offset when a previously unseen page above the viewport gets its actual height.
+            const currentIndex = Math.max(0, zoomStateRef.current.pageNumber - 1);
+            let delta = 0;
+            for (let i = 0; i < currentIndex; i++) delta += layout.pages[i].height - previous.pages[i].height;
+            if (delta) container.scrollTop += delta;
+        }
         const page = anchor && container.querySelector(`[data-pdf-page="${anchor.page}"]`);
         if (page) {
             const rect = page.getBoundingClientRect();
@@ -466,7 +501,7 @@ export function PDFDocumentViewer({streamUrl, fileName}) {
                             documentProxy={documentProxy}
                             pageNumber={index + 1}
                             size={layout.pages[index]}
-                            scale={layout.scale}
+                            onPageSize={recordPageSize}
                             scrollRoot={containerRef.current}
                             onError={handlePageError}
                         />

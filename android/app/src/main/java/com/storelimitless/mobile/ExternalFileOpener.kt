@@ -1,7 +1,6 @@
 package com.storelimitless.mobile
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent

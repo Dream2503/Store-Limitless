@@ -93,6 +93,60 @@ class Storage:
             return data
 
     @staticmethod
+    async def get_cached_part_range(
+            fid: str,
+            part: int,
+            start: int,
+            end: int,
+            expected_size: int,
+    ) -> bytes | None:
+        """Read only an inclusive byte range from a cached part.
+
+        PDF and media range requests are much smaller than a complete Discord
+        storage part. Reading the whole cached part for every request wastes
+        disk I/O and memory, especially on Android.
+        """
+
+        if expected_size <= 0 or start < 0 or end < start or end >= expected_size:
+            raise ValueError("Invalid cached-part byte range")
+
+        path: Path = part_path(Storage.CACHE_DIR, fid, part)
+        requested_size = end - start + 1
+
+        # Serialize with cache writes/eviction so a range is never read from a
+        # file while it is being atomically replaced or removed.
+        async with CACHE_IO_LOCK:
+            try:
+                stat_result = await to_thread(path.stat)
+            except FileNotFoundError:
+                await Storage.touch_cache(str(path))
+                return None
+
+            if stat_result.st_size != expected_size:
+                await to_thread(path.unlink, missing_ok=True)
+                await Storage.touch_cache(str(path))
+                return None
+
+            def read_range() -> bytes:
+                with path.open("rb") as source:
+                    source.seek(start)
+                    return source.read(requested_size)
+
+            try:
+                data = await to_thread(read_range)
+            except FileNotFoundError:
+                await Storage.touch_cache(str(path))
+                return None
+
+            if len(data) != requested_size:
+                await to_thread(path.unlink, missing_ok=True)
+                await Storage.touch_cache(str(path))
+                return None
+
+            await update_cache_entry(str(path), stat_result.st_size, Storage.CACHE_LIMIT)
+            return data
+
+    @staticmethod
     async def has_cached_part(fid: str, part: int) -> bool:
         """Return whether a non-empty cached part exists and refresh its recency."""
 

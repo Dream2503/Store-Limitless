@@ -63,8 +63,9 @@ function renderSourceTokens(tokens) {
     });
 }
 
-function SourceEditor({value, onChange, readOnly = false, fileName}) {
+function SourceEditor({value, onChange, readOnly = false, fileName, resumeKey, resumeState, onResumeStateChange}) {
     const inputRef = useRef(null);
+    const resumeRestoringRef = useRef(false);
     // Textarea selection offsets use LF-normalized text, including Windows
     // files. Normalization here is display-only; saving still uses the draft.
     const text = useMemo(() => value.replace(/\r\n?/g, "\n"), [value]);
@@ -98,6 +99,22 @@ function SourceEditor({value, onChange, readOnly = false, fileName}) {
         syncViewport();
         syncCaret();
     }, [text, syncViewport, syncCaret]);
+
+    useLayoutEffect(() => {
+        const input = inputRef.current;
+        if (!readOnly || !input || resumeState?.kind !== "text") return;
+        resumeRestoringRef.current = true;
+        const line = Math.max(1, Math.min(starts.length, Math.trunc(Number(resumeState.line) || 1)));
+        input.scrollTop = Math.max(0, (line - 1) * SOURCE_LINE_HEIGHT);
+        const maxLeft = Math.max(0, input.scrollWidth - input.clientWidth);
+        const leftRatio = Math.max(0, Math.min(1, Number(resumeState.scroll_left_ratio) || 0));
+        input.scrollLeft = maxLeft * leftRatio;
+        syncViewport();
+        const frame = window.requestAnimationFrame(() => {
+            resumeRestoringRef.current = false;
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [readOnly, resumeKey, resumeState, starts.length, syncViewport, text]);
 
     useLayoutEffect(() => {
         const input = inputRef.current;
@@ -159,7 +176,18 @@ function SourceEditor({value, onChange, readOnly = false, fileName}) {
                     syncCaret();
                     syncViewport();
                 }}
-                onScroll={syncViewport}
+                onScroll={event => {
+                    syncViewport();
+                    const input = event.currentTarget;
+                    if (!readOnly || resumeRestoringRef.current || !onResumeStateChange) return;
+                    const maxLeft = Math.max(0, input.scrollWidth - input.clientWidth);
+                    onResumeStateChange({
+                        kind: "text",
+                        line: Math.max(1, Math.min(starts.length, Math.floor(input.scrollTop / SOURCE_LINE_HEIGHT) + 1)),
+                        line_count: starts.length,
+                        scroll_left_ratio: maxLeft > 0 ? input.scrollLeft / maxLeft : 0,
+                    });
+                }}
                 onSelect={syncCaret}
                 onKeyUp={syncCaret}
                 onClick={syncCaret}
@@ -189,7 +217,7 @@ function SourceEditor({value, onChange, readOnly = false, fileName}) {
  * Render a plain text file or a small safe Markdown subset.
  * @param {{fileId: string, kind: "text" | "markdown", navigate: Function}} props
  */
-export default function FileContentPreview({fileId, fileName, kind, navigate, publicToken, onRegisterActions}) {
+export default function FileContentPreview({fileId, fileName, kind, navigate, publicToken, onRegisterActions, resumeState, onResumeStateChange}) {
     const [content, setContent] = useState("");
     const [draft, setDraft] = useState("");
     const [loading, setLoading] = useState(true);
@@ -325,8 +353,8 @@ export default function FileContentPreview({fileId, fileName, kind, navigate, pu
             {saveMessage && !editing && <span role="status" className="text-xs text-[#7ed6a8]">{saveMessage}</span>}
         </header>
 
-        {editing ? <SourceEditor key="edit" fileName={fileName} value={draft} onChange={setDraft}/> : kind === "text" ? <SourceEditor key="preview" fileName={fileName} value={content} readOnly/> : <div className="min-h-0 w-full flex-1 overflow-hidden">
-            <MarkdownPreview content={content}/>
+        {editing ? <SourceEditor key="edit" fileName={fileName} value={draft} onChange={setDraft}/> : kind === "text" ? <SourceEditor key="preview" fileName={fileName} value={content} readOnly resumeKey={fileId} resumeState={resumeState} onResumeStateChange={onResumeStateChange}/> : <div className="min-h-0 w-full flex-1 overflow-hidden">
+            <MarkdownPreview content={content} resumeState={resumeState} onResumeStateChange={onResumeStateChange}/>
         </div>}
     </div>;
 }
@@ -335,7 +363,7 @@ export default function FileContentPreview({fileId, fileName, kind, navigate, pu
  * Render common Markdown blocks without injecting HTML from the uploaded file.
  * @param {{content: string}} props
  */
-function MarkdownPreview({content}) {
+function MarkdownPreview({content, resumeState, onResumeStateChange}) {
     const lines = content.split(/\r?\n/);
     const blocks = [];
     let index = 0;
@@ -409,9 +437,30 @@ function MarkdownPreview({content}) {
             <br/>}{inline(part)}</span>)}</p>);
     }
 
+    const articleRef = useRef(null);
+    const resumeRestoringRef = useRef(false);
+    useLayoutEffect(() => {
+        const article = articleRef.current;
+        if (!article || resumeState?.kind !== "markdown") return;
+        resumeRestoringRef.current = true;
+        const maximum = Math.max(0, article.scrollHeight - article.clientHeight);
+        article.scrollTop = maximum * Math.max(0, Math.min(1, Number(resumeState.scroll_ratio) || 0));
+        const frame = window.requestAnimationFrame(() => {
+            resumeRestoringRef.current = false;
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [content, resumeState]);
+
     return <article
+        ref={articleRef}
         tabIndex={0}
         aria-label="Markdown file contents"
+        onScroll={event => {
+            const article = event.currentTarget;
+            if (resumeRestoringRef.current || !onResumeStateChange) return;
+            const maximum = Math.max(0, article.scrollHeight - article.clientHeight);
+            onResumeStateChange({kind:"markdown", scroll_ratio:maximum>0?article.scrollTop/maximum:0});
+        }}
         onKeyDown={selectAllPreviewContent}
         className="h-full min-h-0 w-full overflow-y-auto overflow-x-auto overscroll-contain bg-[#151515] px-5 py-8 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#3ecf8e]/40 sm:px-10"
         style={{WebkitOverflowScrolling: "touch", scrollbarGutter: "stable"}}

@@ -14,6 +14,8 @@ FRONTEND = {"desktop-local", "android", "web"}
 
 
 def affected(path):
+    if path == "test.py":
+        return set()  # Temporary maintenance utility, not packaged runtime.
     name = path.rsplit("/", 1)[-1]
     if name in {".gitignore", ".gitattributes", "LICENSE", "README.md", "AGENTS.md"} or name.lower().endswith(".md"):
         return set()

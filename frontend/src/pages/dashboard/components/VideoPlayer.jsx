@@ -1,3 +1,4 @@
+import {useModalBack} from "../../../useModalBack.js";
 import {useCallback, useEffect, useEffectEvent, useMemo, useRef, useState} from "react";
 import {queuePlaybackCheckpoint} from "./LibraryModal.jsx";
 import {loadMovi, moviTrackGroups, createMoviTransport} from "./moviVideoEngine.js";
@@ -118,6 +119,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const bufferWatchdogRef = useRef(null);
     const bufferWatchdogTimeRef = useRef(0);
     const [trackMenuType, setTrackMenuType] = useState("");
+    useModalBack(active && Boolean(trackMenuType), () => setTrackMenuType(""), 900);
+    useModalBack(active && showShortcuts, () => setShowShortcuts(false), 901);
     // Manual hiding is independent of the playback auto-hide timer and native
     // timeline updates. A different source or an error/menu remains accessible.
     const pausedCleanView = !playing && hiddenPausedSource === streamUrl && !playbackError && !showShortcuts && !trackMenuType;

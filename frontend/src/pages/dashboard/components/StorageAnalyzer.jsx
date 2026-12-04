@@ -1,3 +1,4 @@
+import {useModalBack} from "../../../useModalBack.js";
 import {Fragment, useEffect, useMemo, useRef, useState} from "react";
 import {groupTreemapItems, layoutTreemapTiles} from "./storageTreemap.js";
 import {formatFileSize} from "../utils.js";
@@ -365,6 +366,7 @@ export default function StorageAnalyzer({files, folders, storageUsed, loading, o
     const [expandedPaths, setExpandedPaths] = useState(() => new Set([HOME_PATH]));
     const [treemapSize, setTreemapSize] = useState({width:1000,height:600});
     const [openOtherKey, setOpenOtherKey] = useState(null);
+    useModalBack(true, onClose, 700, true);
     const treemapRef = useRef(null);
 
     const tree = useMemo(

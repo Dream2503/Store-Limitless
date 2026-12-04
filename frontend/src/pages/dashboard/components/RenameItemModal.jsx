@@ -1,3 +1,4 @@
+import {useModalBack} from "../../../useModalBack.js";
 import {useRef, useState} from "react";
 import {btnPrimary, btnSecondary, inputClass} from "../constants.js";
 
@@ -5,6 +6,7 @@ export default function RenameItemModal({item, onClose, onRename}) {
     const [name, setName] = useState(item.name || "");
     const [error, setError] = useState("");
     const [renaming, setRenaming] = useState(false);
+    useModalBack(true, () => { if (!renaming) onClose(); }, 260, true);
     const inputRef = useRef(null);
     const cancelButtonRef = useRef(null);
     const renameButtonRef = useRef(null);

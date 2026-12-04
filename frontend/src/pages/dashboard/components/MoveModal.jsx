@@ -1,3 +1,4 @@
+import {useModalBack} from "../../../useModalBack.js";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {API_URL} from "../../../api.js";
 
@@ -92,6 +93,7 @@ export default function MoveModal({
     const [loadingPaths, setLoadingPaths] = useState(() => new Set());
     const [loadErrors, setLoadErrors] = useState({});
     const [moving, setMoving] = useState(false);
+    useModalBack(true, () => { if (!moving) onClose(); }, 240, true);
     const [error, setError] = useState("");
 
     const inFlightRef = useRef(new Map());

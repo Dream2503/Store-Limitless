@@ -1809,14 +1809,25 @@ backend must be able to resolve the share.
 
 ### Android Back navigation
 
-The native Android Back button/gesture first exits video fullscreen, then
-asks the bundled React Router to move back one entry in the current session.
+Browser Back, Android Back, Escape, and Backspace outside editable fields
+dismiss the topmost open application overlay first. This includes upload
+dialogs and nested source selection, expanded/maximized upload tray, clipboard
+composer/preview, Library, Signed-in devices, storage analysis and file
+operation confirmations. Back restores a maximized tray, then minimizes it;
+neither action cancels transfers. Busy mutation dialogs consume Back until
+their existing safe close condition is met. Browser overlays share one
+temporary same-URL history entry, removed on normal dismissal; real folder
+history and route-scoped selection snapshots are preserved.
+
+The native Android Back button/gesture first exits native video fullscreen,
+then dismisses the topmost React overlay before asking the bundled React
+Router to move back one entry in the current session.
 This is independent of whether the user signed in manually or restored a
 saved token. Login/logout establish a new navigation boundary. If there is
 no previous entry, nested folder and private viewer routes fall back to
 their parent folder or dashboard; shared folder subpaths also move up.
 Only when in-app navigation is exhausted does the activity exit or minimize
-while native transfers continue. The desktop/browser navigation is unchanged.
+while native transfers continue. Ordinary browser directory navigation resumes when no overlay is open.
 
 ### Automatic hosted/local startup
 

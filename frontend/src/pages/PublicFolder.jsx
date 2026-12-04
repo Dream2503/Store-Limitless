@@ -1,3 +1,4 @@
+import {useModalBack} from "../useModalBack.js";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {Link, useNavigate, useParams, useSearchParams} from "react-router-dom";
 import {API_URL, publicShareUrl} from "../api.js";
@@ -113,6 +114,8 @@ export default function PublicFolder() {
     const [marquee, setMarquee] = useState(null);
     const [detailsItem, setDetailsItem] = useState(null);
     const [contextMenu, setContextMenu] = useState(null);
+    useModalBack(Boolean(detailsItem), () => setDetailsItem(null), 260);
+    useModalBack(Boolean(contextMenu), () => setContextMenu(null), 280);
     const [copyStatus, setCopyStatus] = useState("");
     const [zipDownloading, setZipDownloading] = useState(false);
     const selectionSurfaceRef = useRef(null);

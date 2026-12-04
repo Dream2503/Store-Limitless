@@ -14,6 +14,7 @@ import {ThemeProvider} from "./ThemeContext.jsx";
 import {installTopEdgeRefresh, finishReloadIndicator} from "./pullToRefresh.js";
 import {syncClipboardCache} from "./pages/dashboard/clipboardCache.js";
 import {androidBackAction, historyIndex} from "./androidBackNavigation.js";
+import {dismissTopModal, installModalBack, syncModalBackHistory} from "./useModalBack.js";
 
 
 /**
@@ -48,6 +49,8 @@ function LegacyDashboardRedirect() {
 function PersistentRoutePages() {
     const location = useLocation();
     const navigate = useNavigate();
+    useLayoutEffect(installModalBack, []);
+    useLayoutEffect(() => { syncModalBackHistory(); }, [location]);
     useEffect(() => {
         if (!window.AndroidTransfers) return undefined;
         const openPendingLink = () => {
@@ -103,6 +106,7 @@ function PersistentRoutePages() {
             session.pending = false;
         }
         const handleBack = () => {
+            if (dismissTopModal()) return true;
             const action = androidBackAction({
                 pathname: location.pathname,
                 search: location.search,

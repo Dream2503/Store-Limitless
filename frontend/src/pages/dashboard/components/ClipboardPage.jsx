@@ -1,3 +1,4 @@
+import {useModalBack} from "../../../useModalBack.js";
 import {useCallback, useEffect, useRef, useState} from "react";
 import {useNavigate} from "react-router-dom";
 import {API_URL, getDirectUploadApiUrl} from "../../../api.js";
@@ -191,6 +192,11 @@ export default function ClipboardPage() {
     const fileInputRef = useRef(null);
     const feedbackTimerRef = useRef(null);
     const [previewUrl, setPreviewUrl] = useState("");
+    useModalBack(composerOpen, () => {
+        if (saving || preparingFile) return;
+        setComposerOpen(false); setDraft(""); setFileDraft(null); setError("");
+    }, 200);
+    useModalBack(Boolean(previewItem), () => setPreviewItem(null), 300);
 
     const loadClipboard = useCallback(async ({quiet = false} = {}) => {
         const token = getToken();

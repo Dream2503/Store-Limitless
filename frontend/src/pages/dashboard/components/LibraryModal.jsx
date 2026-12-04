@@ -1,3 +1,4 @@
+import {useModalBack} from "../../../useModalBack.js";
 import {useEffect, useRef, useState} from "react";
 import {API_URL} from "../../../api.js";
 import {getToken, formatFileSize} from "../utils.js";
@@ -63,6 +64,8 @@ export default function LibraryModal({onClose, onOpen}) {
     const [editing, setEditing] = useState(null);
     const [tags, setTags] = useState("");
     const [saving, setSaving] = useState(false);
+    useModalBack(true, () => { if (!saving) onClose(); }, 240, true);
+    useModalBack(editing !== null, () => { if (!saving) setEditing(null); }, 241, true);
     const busy = useRef(false);
     const scrollRef = useRef(null);
     const loadMoreRef = useRef(null);

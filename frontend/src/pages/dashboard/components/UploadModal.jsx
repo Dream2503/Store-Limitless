@@ -1,3 +1,4 @@
+import {useModalBack} from "../../../useModalBack.js";
 import {useEffect, useRef, useState} from "react";
 import {useNavigate, useSearchParams} from "react-router-dom";
 import {getFilesFromDrop, getUploadRelativePath, sortUploadFiles} from "../uploadFiles.js";
@@ -91,6 +92,8 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
     const [torrentSelectionReady, setTorrentSelectionReady] = useState(false);
     const [torrentSelectionModal, setTorrentSelectionModal] = useState(false);
     const [torrentPreviewLoading] = useState(false);
+    useModalBack(modal, () => { if (status !== "uploading") onClose?.(); }, 230, true);
+    useModalBack(torrentSelectionModal, () => setTorrentSelectionModal(false), 950, modal);
     const uploadButtonRef = useRef(null);
     const uploadRunRef = useRef(false);
     const keyboardActionsRef = useRef({isUploadDisabled: true, directory, navigate});

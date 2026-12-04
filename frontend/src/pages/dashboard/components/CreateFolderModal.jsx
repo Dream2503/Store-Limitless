@@ -1,3 +1,4 @@
+import {useModalBack} from "../../../useModalBack.js";
 import {useEffect, useState} from "react";
 import {btnPrimary, btnSecondary, iconBtn, inputClass} from "../constants.js";
 
@@ -5,6 +6,7 @@ export default function CreateFolderModal({targetPath, onClose, onCreate}) {
     const [name, setName] = useState("");
     const [error, setError] = useState("");
     const [creating, setCreating] = useState(false);
+    useModalBack(true, () => { if (!creating) onClose(); }, 100, true);
 
     useEffect(() => {
         /**

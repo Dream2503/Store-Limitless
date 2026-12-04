@@ -1,3 +1,4 @@
+import {useModalBack} from "../../../useModalBack.js";
 import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import {useLocation, useNavigate} from "react-router-dom";
@@ -310,6 +311,15 @@ export default function UploadJobsTray({
             if (!pickerClosed) setStarting(false);
         }
     }
+
+    const trayVisible = !hidden && (fullscreen || location.pathname !== "/upload-tray") &&
+        Boolean(uploadJobs.length || selectionJob || fullscreen);
+    useModalBack(trayVisible && Boolean(selectionJob && selectionJob.torrentFiles?.[selectionIndex]),
+        () => { if (!starting) closeSelection(); }, 1000);
+    useModalBack(trayVisible && !fullscreen && !minimized, () => {
+        if (maximized) setMaximized(false);
+        else setMinimized(true);
+    }, maximized ? 500 : 10);
 
     // Hide the portal, backdrop and picker without resetting tray or upload state.
     if (hidden || (!uploadJobs.length && !selectionJob && !fullscreen)) return null;

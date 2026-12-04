@@ -1,3 +1,4 @@
+import {useModalBack} from "../../../useModalBack.js";
 import {useEffect, useRef, useState} from "react";
 import {API_URL} from "../../../api.js";
 import {getToken} from "../utils.js";
@@ -17,6 +18,8 @@ export default function SessionsModal({onClose}) {
     const [refresh, setRefresh] = useState(0);
     const [confirmation, setConfirmation] = useState(null);
     const [saving, setSaving] = useState(false);
+    useModalBack(true, () => { if (!saving) onClose(); }, 240, true);
+    useModalBack(Boolean(confirmation), () => { if (!saving) setConfirmation(null); }, 241, true);
     const busy = useRef(false);
     useEffect(() => {
         const controller = new AbortController();

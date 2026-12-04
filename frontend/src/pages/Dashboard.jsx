@@ -1,3 +1,4 @@
+import {hasModalHistoryEntry, useModalBack} from "../useModalBack.js";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
 import {publicShareUrl} from "../api.js";
@@ -2669,6 +2670,17 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         setSidebarOpen(next);
     };
 
+    // Dashboard stays mounted on other routes; hidden dialogs must never
+    // consume Back. Components with in-flight mutations register locally.
+    useModalBack(active && sidebarOpen, () => setSidebarOpen(false), 50);
+    useModalBack(active && Boolean(contextMenu), () => setContextMenu(null), 280);
+    useModalBack(active && Boolean(confirmAction), cancelBulkConfirmation, 250);
+    useModalBack(active && Boolean(detailsTarget), () => setDetailsTarget(null), 260);
+    useModalBack(active && Boolean(detailsSelection?.length), () => setDetailsSelection(null), 310);
+    useModalBack(active && Boolean(zipDownloadPrompt), cancelZipDownloadPrompt, 300);
+    useModalBack(active && Boolean(shareDialog), () => { setShareDialog(null); setShareCopyStatus(""); }, 320);
+    useModalBack(active && pasteDialogOpen && Boolean(clipboard), () => { if (!pasteLoading) setPasteDialogOpen(false); }, 330);
+
     return (<div
         className="absolute inset-0 z-0 flex h-screen overflow-hidden bg-[#1c1c1c] text-[#fafafa]"
         style={{
@@ -3086,7 +3098,8 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             try {
                 sessionStorage.setItem(DASHBOARD_SELECTION_STORAGE_KEY, JSON.stringify({pathname: path}));
             } catch { /* Navigation still works without session storage. */ }
-            navigate("/view/" + encodeURIComponent(item.id));
+            // Replace only the temporary modal guard, never the real folder entry.
+            navigate("/view/" + encodeURIComponent(item.id), {replace: hasModalHistoryEntry()});
         }}/>}
         {showStorageAnalyzer && <StorageAnalyzer
             files={files}

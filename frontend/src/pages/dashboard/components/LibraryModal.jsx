@@ -4,9 +4,56 @@ import {API_URL} from "../../../api.js";
 import {getToken, formatFileSize} from "../utils.js";
 
 const MODES = [
-    ["all", "All files"], ["favorites", "Favorites"], ["recent", "Recent"], ["continue", "Continue watching"],
+    ["all", "All files"], ["favorites", "Favorites"], ["recent", "Recent"], ["continue", "Continue where you left off"],
     ["tagged", "Tagged"], ["videos", "Videos"], ["music", "Music"], ["photos", "Photos"],
 ];
+
+function resumeDescription(item) {
+    const seconds = Number(item.position_seconds);
+    const duration = Number(item.duration_seconds);
+    if (Number.isFinite(seconds) && Number.isFinite(duration) && duration > 0 && seconds > 0) {
+        const time = value => {
+            const total = Math.max(0, Math.floor(value));
+            const hours = Math.floor(total / 3600);
+            const minutes = Math.floor(total / 60) % 60;
+            const rest = total % 60;
+            return hours ? `${hours}:${String(minutes).padStart(2,"0")}:${String(rest).padStart(2,"0")}`
+                : `${minutes}:${String(rest).padStart(2,"0")}`;
+        };
+        return `${time(seconds)} of ${time(duration)}`;
+    }
+    const state = item.resume_state && typeof item.resume_state === "object" ? item.resume_state : null;
+    if (!state) return "";
+    if (state.kind === "pdf") return `Page ${state.page || 1}${state.page_count ? ` of ${state.page_count}` : ""}`;
+    if (state.kind === "office" && state.unit === "slide") return `Slide ${state.slide || 1}${state.slide_count ? ` of ${state.slide_count}` : ""}`;
+    if (state.kind === "office" && state.unit === "document") return `Document · ${Math.round(100 * (Number(state.scroll_ratio) || 0))}%`;
+    if (state.kind === "text") return `Line ${state.line || 1}${state.line_count ? ` of ${state.line_count}` : ""}`;
+    if (state.kind === "markdown") return `Markdown · ${Math.round(100 * (Number(state.scroll_ratio) || 0))}%`;
+    if (state.kind === "image") return `Image · ${Math.round(100 * (Number(state.zoom) || 1))}% zoom`;
+    return "Resume available";
+}
+
+function resumePercent(item) {
+    const seconds = Number(item.position_seconds);
+    const duration = Number(item.duration_seconds);
+    if (Number.isFinite(seconds) && Number.isFinite(duration) && duration > 0) {
+        return Math.max(0, Math.min(100, 100 * seconds / duration));
+    }
+    const state = item.resume_state && typeof item.resume_state === "object" ? item.resume_state : null;
+    if (!state) return null;
+    if (state.kind === "pdf" && Number(state.page_count) > 1) {
+        return Math.max(0, Math.min(100, 100 * (Number(state.page) - 1) / (Number(state.page_count) - 1)));
+    }
+    if (state.kind === "office" && state.unit === "slide" && Number(state.slide_count) > 1) {
+        return Math.max(0, Math.min(100, 100 * ((Number(state.slide) - 1) + (Number(state.offset) || 0)) / (Number(state.slide_count) - 1)));
+    }
+    if (state.kind === "office" && state.unit === "document") return Math.max(0, Math.min(100, 100 * (Number(state.scroll_ratio) || 0)));
+    if (state.kind === "text" && Number(state.line_count) > 1) {
+        return Math.max(0, Math.min(100, 100 * (Number(state.line) - 1) / (Number(state.line_count) - 1)));
+    }
+    if (state.kind === "markdown") return Math.max(0, Math.min(100, 100 * (Number(state.scroll_ratio) || 0)));
+    return null;
+}
 
 export async function updateFileActivity(fileId, patch, token = getToken()) {
     if (!token || token !== getToken()) throw new Error("Sign in again.");
@@ -194,11 +241,11 @@ export default function LibraryModal({onClose, onOpen}) {
                     <div className="flex items-center gap-2">
                         <button type="button" className="min-w-0 flex-1 text-left hover:text-[#3ecf8e]" onClick={() => onOpen(item, mode === "continue")}>
                             <span className="block truncate text-sm font-medium" title={item.name}>{item.name}</span>
-                            <span className="block truncate text-xs text-[#898989]">{item.directory} · {formatFileSize(Number(item.size || 0))}{item.description ? " · " + item.description : ""}{item.tags ? " · " + item.tags : ""}</span>
-                            {mode === "continue" && <span className="mt-1 block h-1 overflow-hidden rounded bg-white/10"><span className="block h-full bg-[#3ecf8e]" style={{width: Math.min(100, 100 * Number(item.position_seconds) / Number(item.duration_seconds)) + "%"}}/></span>}
+                            <span className="block truncate text-xs text-[#898989]">{item.directory} · {formatFileSize(Number(item.size || 0))}{item.description ? " · " + item.description : ""}{item.tags ? " · " + item.tags : ""}{mode === "continue" && resumeDescription(item) ? " · " + resumeDescription(item) : ""}</span>
+                            {mode === "continue" && resumePercent(item) !== null && <span className="mt-1 block h-1 overflow-hidden rounded bg-white/10"><span className="block h-full bg-[#3ecf8e]" style={{width: resumePercent(item) + "%"}}/></span>}
                         </button>
                         <button type="button" aria-label={item.favorite ? "Remove favorite" : "Add favorite"} title={item.favorite ? "Remove favorite" : "Add favorite"} disabled={saving} onClick={() => void save(item.id, {favorite: !item.favorite})} className={"rounded p-2 hover:bg-white/10 " + (item.favorite ? "text-[#eec666]" : "text-[#aaa]")}><span className="material-symbols-outlined" style={{fontVariationSettings: "'FILL' " + (item.favorite ? 1 : 0)}}>star</span></button>
-                        {(mode === "continue" || mode === "recent") && <button type="button" aria-label={mode === "continue" ? "Clear saved playback position" : "Remove from recent files"} title={mode === "continue" ? "Clear saved playback position" : "Remove from recent files"} disabled={saving} onClick={() => void save(item.id, mode === "continue" ? {clear_playback:true} : {clear_recent:true})} className="rounded p-2 text-[#aaa] hover:bg-white/10"><span className="material-symbols-outlined">close</span></button>}
+                        {(mode === "continue" || mode === "recent") && <button type="button" aria-label={mode === "continue" ? "Clear saved resume point" : "Remove from recent files"} title={mode === "continue" ? "Clear saved playback position" : "Remove from recent files"} disabled={saving} onClick={() => void save(item.id, mode === "continue" ? {clear_playback:true} : {clear_recent:true})} className="rounded p-2 text-[#aaa] hover:bg-white/10"><span className="material-symbols-outlined">close</span></button>}
                         <button type="button" aria-label="Edit tags" title="Edit tags" disabled={saving} onClick={() => {setEditing(item.id); setTags(item.tags || "");}} className="rounded p-2 text-[#aaa] hover:bg-white/10"><span className="material-symbols-outlined">sell</span></button>
                     </div>
                     {editing === item.id && <form className="mt-2 flex flex-wrap gap-2" onSubmit={e => {e.preventDefault(); void save(item.id,{tags});}}>

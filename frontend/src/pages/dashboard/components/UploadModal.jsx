@@ -41,7 +41,15 @@ const isStoreLimitlessShareUrl = (value) => {
 const CHUNK_SIZE = 1 * 1024 * 1024;
 // Keep a bounded set of concurrent requests while the browser multiplexes them.
 const PARALLEL_CHUNKS = 8;
-const MAX_CHUNK_ATTEMPTS = 3;
+const NETWORK_RECOVERY_MS = 24 * 60 * 60 * 1000;
+const MAX_RECOVERY_DELAY_MS = 15000;
+const RECOVERABLE_CHUNK_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 530]);
+
+function setNetworkWaiting(control, waiting) {
+    if (!control || Boolean(control.networkWaiting) === waiting) return;
+    control.networkWaiting = waiting;
+    window.dispatchEvent(new Event("storelimitless:upload-network-state"));
+}
 
 // Supabase-style classes
 const labelClass = "block text-sm text-[#b4b4b4] mb-2";
@@ -115,13 +123,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
         if (control?.cancelled) throw new Error("Upload task was cancelled.");
     };
 
-    const pauseInterruptError = () => {
-        const error = new Error("Chunk interrupted for pause.");
-        error.paused = true;
-        error.fatal = false;
-        return error;
-    };
-
     const notifyPauseWaiters = (control) => {
         const waiters = Array.isArray(control?.pauseWaiters) ? control.pauseWaiters.splice(0) : [];
         for (const resolve of waiters) resolve();
@@ -187,7 +188,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             cancelToken.pauseWaiters.push(wakeOnControlChange);
         }
         timer = window.setInterval(() => {
-            if (Date.now() - lastSeenAt > 120000) finish(new Error("Upload task status unavailable; check the tray before retrying"));
+            if (Date.now() - lastSeenAt > NETWORK_RECOVERY_MS && !cancelToken?.paused) finish(new Error("Upload task status unavailable for 24 hours; check the tray before retrying"));
             else checkSnapshot(window.__storeLimitlessUploadBatchesSnapshot);
         }, 5000);
         checkSnapshot(window.__storeLimitlessUploadBatchesSnapshot);
@@ -210,7 +211,18 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
         const xhr = new XMLHttpRequest();
         jobXhrs.add(xhr);
 
-        const done = () => jobXhrs.delete(xhr);
+        let stallTimer;
+        const done = () => {
+            window.clearTimeout(stallTimer);
+            jobXhrs.delete(xhr);
+        };
+        const armStallTimer = () => {
+            window.clearTimeout(stallTimer);
+            stallTimer = window.setTimeout(() => xhr.abort(), 120000);
+        };
+        // A slow but progressing upload must not hit a fixed request deadline.
+        xhr.upload.onprogress = armStallTimer;
+        xhr.upload.onload = armStallTimer;
 
         xhr.open("PUT", `${uploadApiUrl}/public/upload/${encodeURIComponent(jobId)}/chunk?offset=${offset}&total=${totalSize}`);
         xhr.setRequestHeader("Authorization", `Bearer ${localStorage.getItem("token")}`);
@@ -243,7 +255,9 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             // The backend rejects chunks that arrive after the pause flag is set.
             // This is a resumable interruption, not a permanent 4xx failure.
             error.paused = xhr.status === 409 && /upload is paused/i.test(errorMessage);
-            error.fatal = xhr.status >= 400 && xhr.status < 500 && !error.paused;
+            error.recoverable = RECOVERABLE_CHUNK_STATUSES.has(xhr.status)
+                || (xhr.status === 409 && /interrupted|cleanup is running|not accepting chunks|available server disk space/i.test(errorMessage));
+            error.fatal = !error.paused && !error.recoverable;
             reject(error);
         };
 
@@ -251,16 +265,26 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             done();
             const error = new Error("Network error while sending the file.");
             error.tunnelUnavailable = true;
+            error.recoverable = true;
             reject(error);
         };
 
         xhr.onabort = () => {
             done();
-            // The worker retries this same byte range after the pause is lifted.
-            reject(pauseInterruptError());
+            // Manual pause, network loss and stalled requests all leave this range unacknowledged.
+            const error = new Error("Chunk transfer interrupted.");
+            error.recoverable = true;
+            error.tunnelUnavailable = true;
+            reject(error);
         };
 
-        xhr.send(blob);
+        armStallTimer();
+        try {
+            xhr.send(blob);
+        } catch (error) {
+            done();
+            reject(error);
+        }
     });
 
     /**
@@ -277,80 +301,168 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
      */
     const uploadFileInChunks = async (jobId, selectedFile, uploadApiUrl, cancelToken, jobXhrs, isItemCancelled = () => false) => {
         const totalSize = selectedFile.size;
-        // An empty file still sends one (empty) chunk so the server can finish.
         const chunkCount = Math.max(1, Math.ceil(totalSize / CHUNK_SIZE));
+        const token = localStorage.getItem("token");
         let nextIndex = 0;
+        let stopped = false;
+        let recoveryPromise = null;
+        let lastDiscoveryAt = 0;
+        let confirmedRanges = [];
+        let receivedAll = false;
 
-        // Each lane keeps taking the next unsent chunk, so chunks start in order.
-        /**
-         * Upload successive chunks until this worker reaches the end of the file.
-         * @returns {Promise<void>}
-         */
-        const lane = async () => {
-            while (!cancelToken.cancelled && !isItemCancelled()) {
+        const checkActive = () => {
+            if (stopped || cancelToken.cancelled || isItemCancelled()) throw new Error("File upload was cancelled.");
+            if (localStorage.getItem("token") !== token) throw new Error("Upload session changed; submit the file again.");
+        };
+
+        const waitForRetry = async (delay) => {
+            const until = Date.now() + delay;
+            while (Date.now() < until) {
+                checkActive();
                 await waitWhilePaused(cancelToken);
-                if (cancelToken.cancelled || isItemCancelled()) throw new Error("File upload was cancelled.");
-                const index = nextIndex++;
+                await sleep(Math.min(500, Math.max(0, until - Date.now())));
+            }
+            checkActive();
+        };
 
-                if (index >= chunkCount) return;
+        const offline = () => {
+            if (stopped || cancelToken.cancelled || cancelToken.paused) return;
+            setNetworkWaiting(cancelToken, true);
+            for (const xhr of jobXhrs) xhr.abort();
+        };
 
-                const start = index * CHUNK_SIZE;
-                const end = Math.min(start + CHUNK_SIZE, totalSize);
-                const blob = selectedFile.slice(start, end);
+        const isConfirmed = (start, end) => receivedAll
+            || (end > start && confirmedRanges.some(([left, right]) => left <= start && right >= end));
 
-                for (let attempt = 1; ; attempt++) {
+        // A single authenticated recovery probe is shared by all eight lanes.
+        // It verifies the existing job and committed ranges before any retransmission.
+        const recover = (rediscover = false) => {
+            if (recoveryPromise) return recoveryPromise;
+            recoveryPromise = (async () => {
+                let delay = 1000;
+                const deadline = Date.now() + NETWORK_RECOVERY_MS;
+                setNetworkWaiting(cancelToken, true);
+                while (true) {
+                    checkActive();
                     await waitWhilePaused(cancelToken);
-                    if (cancelToken.cancelled || isItemCancelled()) {
-                        throw new Error("File upload was cancelled.");
+                    checkActive();
+                    if (Date.now() >= deadline) throw new Error("Browser upload recovery window expired (24 hours).");
+                    if (navigator.onLine === false) {
+                        await waitForRetry(500);
+                        continue;
                     }
-
                     try {
-                        await sendChunk(uploadApiUrl, jobId, blob, start, totalSize, jobXhrs);
-                        break;
-                    } catch (error) {
-                        if (isItemCancelled()) {
-                            throw new Error("File upload was cancelled.", {cause: error});
+                        if (rediscover && Date.now() - lastDiscoveryAt >= MAX_RECOVERY_DELAY_MS) {
+                            lastDiscoveryAt = Date.now();
+                            uploadApiUrl = await getDirectUploadApiUrl({force: true});
                         }
-                        if (cancelToken.cancelled) {
+                        const controller = new AbortController();
+                        const timer = window.setTimeout(() => controller.abort(), 10000);
+                        let response;
+                        let status;
+                        try {
+                            response = await fetch(`${uploadApiUrl}/auth/upload-jobs/${encodeURIComponent(jobId)}/status?include_received_ranges=true`, {
+                                headers: {Authorization: `Bearer ${token}`},
+                                signal: controller.signal,
+                                cache: "no-store",
+                            });
+                            status = await response.json().catch(() => null);
+                        } finally {
+                            window.clearTimeout(timer);
+                        }
+                        checkActive();
+                        if (!response.ok || !status || !status.job_id) {
+                            const error = new Error(status?.detail || `Upload recovery check failed (${response.status})`);
+                            error.fatal = [401, 403].includes(response.status)
+                                || (response.status === 404 && Boolean(status?.detail));
                             throw error;
                         }
-
-                        // Pause conflicts and browser aborts must not consume retry
-                        // attempts. Wait for Resume, then resend the exact same range.
-                        if (error.paused || cancelToken.paused) {
-                            // A server-side pause can be requested from another signed-in
-                            // tab/device. Mirror the 409 pause response locally so this
-                            // worker waits for the shared batch status to report Resume.
-                            if (error.paused) cancelToken.paused = true;
+                        if (["error", "failed", "cancelled"].includes(status.status)) {
+                            const error = new Error(status.message || "Upload is no longer active.");
+                            error.fatal = true;
+                            throw error;
+                        }
+                        if (status.paused) {
+                            cancelToken.paused = true;
                             await waitWhilePaused(cancelToken);
                             continue;
                         }
-
-                        if (error.tunnelUnavailable) {
-                            // The cached Quick Tunnel may have changed after a
-                            // backend restart. Discovery is shared across concurrent
-                            // chunk failures; each worker then retries its same range.
-                            try {
-                                uploadApiUrl = await getDirectUploadApiUrl({force: true});
-                            } catch {
-                                // Keep the previous URL and let the bounded retry
-                                // policy below report a useful transfer error.
-                            }
+                        if (!status.browser_ready && status.status !== "completed") {
+                            await waitForRetry(delay);
+                            delay = Math.min(MAX_RECOVERY_DELAY_MS, delay * 2);
+                            continue;
                         }
+                        confirmedRanges = Array.isArray(status.received_ranges) ? status.received_ranges : [];
+                        receivedAll = status.status === "completed" || status.received_all === true;
+                        setNetworkWaiting(cancelToken, false);
+                        return;
+                    } catch (error) {
+                        checkActive();
+                        if (error.fatal) throw error;
+                        rediscover = true;
+                        await waitForRetry(delay);
+                        delay = Math.min(MAX_RECOVERY_DELAY_MS, delay * 2);
+                    }
+                }
+            })().finally(() => { recoveryPromise = null; });
+            return recoveryPromise;
+        };
 
-                        if (error.fatal || attempt >= MAX_CHUNK_ATTEMPTS) {
+        const lane = async () => {
+            while (true) {
+                checkActive();
+                await waitWhilePaused(cancelToken);
+                checkActive();
+                const index = nextIndex++;
+                if (index >= chunkCount) return;
+                const start = index * CHUNK_SIZE;
+                const end = Math.min(start + CHUNK_SIZE, totalSize);
+                const blob = selectedFile.slice(start, end);
+                let delay = 1000;
+
+                while (true) {
+                    checkActive();
+                    await waitWhilePaused(cancelToken);
+                    checkActive();
+                    if (navigator.onLine === false || recoveryPromise) await recover(true);
+                    if (isConfirmed(start, end)) break;
+                    try {
+                        await sendChunk(uploadApiUrl, jobId, blob, start, totalSize, jobXhrs);
+                        setNetworkWaiting(cancelToken, false);
+                        break;
+                    } catch (error) {
+                        checkActive();
+                        if (error.paused || cancelToken.paused) {
+                            if (error.paused) cancelToken.paused = true;
+                            await waitWhilePaused(cancelToken);
+                            await recover();
+                            continue;
+                        }
+                        if (error.fatal || !error.recoverable) {
+                            // The last acknowledgement may be lost after successful finalization.
+                            // Verify a terminal/cleanup conflict rather than creating another job.
                             throw error;
                         }
-
-                        await waitWhilePaused(cancelToken);
-                        await sleep(1000 * attempt);
+                        setNetworkWaiting(cancelToken, true);
+                        await waitForRetry(delay);
+                        await recover(Boolean(error.tunnelUnavailable));
+                        delay = Math.min(MAX_RECOVERY_DELAY_MS, delay * 2);
                     }
                 }
             }
         };
 
-        await Promise.all(Array.from({length: Math.min(PARALLEL_CHUNKS, chunkCount)}, lane));
-        if (isItemCancelled()) throw new Error("File upload was cancelled.");
+        window.addEventListener("offline", offline);
+        try {
+            await Promise.all(Array.from({length: Math.min(PARALLEL_CHUNKS, chunkCount)}, lane));
+        } catch (error) {
+            stopped = true;
+            for (const xhr of jobXhrs) xhr.abort();
+            throw error;
+        } finally {
+            window.removeEventListener("offline", offline);
+            setNetworkWaiting(cancelToken, false);
+        }
     };
 
     /**
@@ -641,8 +753,8 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                 const batch = snapshot.find((entry) => String(entry.batch_id) === id);
                                 const state = batch?.items?.[0]?.status;
                                 if (batch) lastSeenAt = Number(window.__storeLimitlessUploadSnapshotAt) || lastSeenAt;
-                                if (Date.now() - lastSeenAt > 120000) {
-                                    throw new Error("Upload status unavailable or task lost; submit the file again");
+                                if (Date.now() - lastSeenAt > NETWORK_RECOVERY_MS && !control.paused) {
+                                    throw new Error("Upload status unavailable for 24 hours; check the tray before retrying");
                                 }
                                 if (["error", "cancelled", "failed"].includes(state) || ["error", "cancelled"].includes(batch?.status)) {
                                     throw new Error(batch?.items?.[0]?.message || batch?.message || "Upload failed");

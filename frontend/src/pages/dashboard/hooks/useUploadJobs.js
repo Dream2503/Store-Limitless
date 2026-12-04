@@ -9,6 +9,8 @@ const MAX_FAILURE_POLL_INTERVAL_MS = 30000;
 /** Polls account-scoped batch tasks and retains terminal results until the user dismisses them. */
 export default function useUploadJobs(refreshDirectory, enabled = true) {
     const [uploadJobs, setUploadJobs] = useState([]);
+    const [connectionUnavailable, setConnectionUnavailable] = useState(false);
+    const [, refreshNetworkState] = useState(0);
     const refreshedTerminalIds = useRef(new Set());
     const hasActiveUploads = useRef(false);
     const refreshDirectoryRef = useRef(refreshDirectory);
@@ -51,6 +53,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         let pollFailures = 0;
         const deferFailedPoll = (error) => {
             pollFailures += 1;
+            setConnectionUnavailable(true);
             const delay = Math.min(MAX_FAILURE_POLL_INTERVAL_MS, 1000 * 2 ** Math.min(pollFailures, 5));
             nextPollAllowedAt = Math.max(nextPollAllowedAt, Date.now() + delay);
             // Preserve the last server snapshot; a connection failure does not
@@ -190,6 +193,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     return;
                 }
                 pollFailures = 0;
+                setConnectionUnavailable(false);
 
                 // One authenticated request returns the entire queue. Publish the same
                 // snapshot to the browser upload worker so it never polls each child job.
@@ -354,6 +358,10 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
             event.returnValue = "";
         };
 
+        const handleNetworkState = () => refreshNetworkState((revision) => revision + 1);
+        const handleOffline = () => setConnectionUnavailable(true);
+        window.addEventListener("offline", handleOffline);
+        window.addEventListener("storelimitless:upload-network-state", handleNetworkState);
         window.addEventListener("storelimitless:upload-batch-created", handleOptimisticBatch);
         window.addEventListener("storelimitless:upload-file-completed", handleUploadFileCompleted);
         window.addEventListener("focus", requestImmediateRefresh);
@@ -365,6 +373,8 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         return () => {
             cancelled = true;
             if (pollTimer !== null) window.clearTimeout(pollTimer);
+            window.removeEventListener("offline", handleOffline);
+            window.removeEventListener("storelimitless:upload-network-state", handleNetworkState);
             window.removeEventListener("storelimitless:upload-batch-created", handleOptimisticBatch);
             window.removeEventListener("storelimitless:upload-file-completed", handleUploadFileCompleted);
             window.removeEventListener("focus", requestImmediateRefresh);
@@ -643,5 +653,13 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         }).catch((error) => console.error("Could not clear upload history:", error));
     };
 
-    return {uploadJobs, dismissUploadJob, cancelUploadJob, pauseUploadJob: (jobId) => setUploadPaused(jobId, true), resumeUploadJob: (jobId) => setUploadPaused(jobId, false), clearAllUploadJobs};
+    const displayedJobs = uploadJobs.map((job) => {
+        const control = window.__storeLimitlessUploadTransfers?.get?.(job.jobId)?.cancelToken;
+        if (!control || control.cancelled || control.paused || job.kind !== "file"
+            || !["queued", "uploading"].includes(job.status)
+            || !(control.networkWaiting || connectionUnavailable || navigator.onLine === false)) return job;
+        return {...job, networkWaiting: true, message: "Waiting for internet connection",
+            downloadSpeed: 0, uploadSpeed: 0, downloadEta: null, uploadEta: null};
+    });
+    return {uploadJobs: displayedJobs, dismissUploadJob, cancelUploadJob, pauseUploadJob: (jobId) => setUploadPaused(jobId, true), resumeUploadJob: (jobId) => setUploadPaused(jobId, false), clearAllUploadJobs};
 }

@@ -35,6 +35,7 @@ from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upl
                                   queue_positions, is_active_ticket, guard_disk_space, drain_task, ReservationSizeChanged)
 from core.ingestion.space_estimate import estimate_link_space
 from backend.server.services.upload_state import (
+    BROWSER_UPLOAD_SESSION_TTL,
     cancel_upload_task,
     cancel_upload_job_state,
     browser_ingress,
@@ -247,7 +248,7 @@ async def upload_file(
                         "username": user.username, "total": file_size, "ranges": [],
                         "contiguous": 0, "received_chunk": False, "last_activity": time(),
                     }
-                    await Redis.set_json(upload_session_key(job_id), new_state, ex=60 * 60)
+                    await Redis.set_json(upload_session_key(job_id), new_state, ex=BROWSER_UPLOAD_SESSION_TTL)
                     await Redis.delete_key(pending_upload_key(job_id))
                     initial = Progress(file_name, "Receiving and uploading", file_size)
                     initial.download_active = True
@@ -292,7 +293,8 @@ async def get_upload_jobs(user: User = Depends(get_current_user)) -> JSONRespons
 
 
 @router.get("/upload-jobs/{job_id}/status")
-async def get_upload_job_status(job_id: str, user: User = Depends(get_current_user)) -> JSONResponse:
+async def get_upload_job_status(job_id: str, user: User = Depends(get_current_user),
+                                include_received_ranges: bool = Query(False)) -> JSONResponse:
     """Return one job's status, including a short-lived result after tray cleanup."""
 
     metadata: dict[str, object] | None = await get_upload_job_metadata(job_id)
@@ -308,12 +310,21 @@ async def get_upload_job_status(job_id: str, user: User = Depends(get_current_us
             progress = Progress(str(metadata.get("name") or "Upload"), "Upload status unavailable", 0)
 
         message: str = str(progress.message or "")
+        session = await Redis.get_json(upload_session_key(job_id)) if include_received_ranges else None
+        received = {}
+        if include_received_ranges and isinstance(session, dict):
+            received = {
+                "received_ranges": session.get("ranges", []),
+                "received_all": bool(session.get("received_chunk")) and int(session.get("contiguous", 0)) >= int(session.get("total", 0)),
+            }
         return JSONResponse({
+            **received,
             "job_id": job_id,
             "name": str(metadata.get("name") or progress.name or "Upload"),
             "status": resolve_upload_job_status(message, metadata),
             "queue_position": (await queue_positions()).get(job_id),
             "browser_ready": bool(await Redis.redis.exists(upload_session_key(job_id))),
+            "paused": bool(metadata.get("paused")),
             "message": message,
             "transfer": max(0, int(progress.transfer or 0)),
             "total": max(0, int(progress.total or metadata.get("total") or 0)),
@@ -556,6 +567,9 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
             except CancelledError:
                 await drain_task(flushing)
                 raise
+    except CancelledError:
+        await Redis.redis.hdel(progress_key, str(offset))
+        raise
     except ClientDisconnect:
         # Pause aborts in-flight XHRs. Drop their temporary display progress so a
         # partial request is not mistaken for bytes that will remain after resume.

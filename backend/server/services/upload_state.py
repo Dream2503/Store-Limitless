@@ -29,6 +29,10 @@ from core.transfers.progress import Progress
 from core.ingestion.queue import queue_positions, is_active_ticket, INSTANCE_ID, drain_task
 from core.ingestion.groups import member_ticket_id
 
+BROWSER_UPLOAD_RECOVERY_SECONDS = 24 * 60 * 60
+# Keep metadata beyond the idle watchdog so it can report a deliberate timeout.
+BROWSER_UPLOAD_SESSION_TTL = BROWSER_UPLOAD_RECOVERY_SECONDS + 60 * 60
+
 BACKGROUND_UPLOAD_TASKS: set[Task[None]] = set()
 UPLOAD_JOB_TASKS: dict[str, Task[None]] = {}
 _BROWSER_INGRESS: dict[str, set[Task]] = {}
@@ -142,8 +146,10 @@ async def touch_upload_activity(job_id: str, timestamp: float | None = None) -> 
     await Redis.redis.set(
         upload_activity_key(job_id),
         str(time() if timestamp is None else timestamp),
-        ex=60 * 60,
+        ex=BROWSER_UPLOAD_SESSION_TTL,
     )
+    # Extend the session without replacing concurrently committed ranges.
+    await Redis.redis.expire(upload_session_key(job_id), BROWSER_UPLOAD_SESSION_TTL)
 
 
 def upload_chunk_progress_key(job_id: str) -> str:
@@ -370,8 +376,8 @@ async def wait_for_all_chunks(job_id: str, file: File) -> None:
             raise RuntimeError("Upload failed: browser transfer stopped")
 
         # An explicit user pause is not an idle upload. Wait without a duration
-        # limit, keep the one-hour Redis session TTL alive, and watch for Resume
-        # or Cancel. The 120-second idle watchdog below applies only while active.
+        # limit, keep the Redis session TTL alive, and watch for Resume
+        # or Cancel. The recovery watchdog below applies only while active.
         if job_metadata and bool(job_metadata.get("paused")):
             while job_metadata and bool(job_metadata.get("paused")):
                 if bool(job_metadata.get("cancelled")):
@@ -386,7 +392,6 @@ async def wait_for_all_chunks(job_id: str, file: File) -> None:
                 # A paused transfer may remain untouched for hours or days.
                 # Refresh its session/activity TTL so Resume can continue using
                 # the same staged file and already-received byte ranges.
-                await Redis.set_json(session_key, paused_state, ex=60 * 60)
                 await touch_upload_activity(job_id)
                 await sleep(1.0)
                 job_metadata = await get_upload_job_metadata(job_id)
@@ -398,15 +403,13 @@ async def wait_for_all_chunks(job_id: str, file: File) -> None:
                 raise RuntimeError("Upload failed: browser transfer stopped")
 
             # Exclude the entire paused interval from the active idle timer.
-            # Otherwise a pause longer than 120 seconds would fail immediately
+            # Otherwise a pause longer than the recovery window would fail immediately
             # on Resume despite being an intentional, healthy state.
             resumed_state: object | None = await Redis.get_json(session_key)
             if not isinstance(resumed_state, dict):
                 raise TimeoutError("Upload session expired while paused")
 
             resumed_at = time()
-            resumed_state["last_activity"] = resumed_at
-            await Redis.set_json(session_key, resumed_state, ex=60 * 60)
             await touch_upload_activity(job_id, resumed_at)
             continue
 
@@ -430,7 +433,7 @@ async def wait_for_all_chunks(job_id: str, file: File) -> None:
             except (TypeError, ValueError):
                 pass
 
-        if time() - last_activity > 120:
+        if time() - last_activity > BROWSER_UPLOAD_RECOVERY_SECONDS:
             # Recheck the pause/cancel state at the timeout boundary. This avoids
             # racing a Pause request that arrived just after the first metadata read.
             latest_metadata = await get_upload_job_metadata(job_id)
@@ -444,12 +447,12 @@ async def wait_for_all_chunks(job_id: str, file: File) -> None:
             latest_activity = await Redis.redis.get(upload_activity_key(job_id))
             if latest_activity is not None:
                 try:
-                    if time() - float(latest_activity) <= 120:
+                    if time() - float(latest_activity) <= BROWSER_UPLOAD_RECOVERY_SECONDS:
                         continue
                 except (TypeError, ValueError):
                     pass
 
-            raise TimeoutError("No browser upload data received for 120 seconds")
+            raise TimeoutError("Browser upload recovery window expired (24 hours without data)")
 
         await sleep(0.25)
 
@@ -492,7 +495,7 @@ async def record_written_range(job_id: str, start: int, end: int) -> int:
         if isinstance(file_state, dict):
             file_state["size"] = contiguous
 
-        await Redis.set_json(session_key, state, ex=60 * 60)
+        await Redis.set_json(session_key, state, ex=BROWSER_UPLOAD_SESSION_TTL)
         # Once this range is committed, the session range list becomes its source
         # of truth. Remove the temporary in-flight marker to keep Redis state small.
         await Redis.redis.hdel(upload_chunk_progress_key(job_id), str(start))
@@ -1729,6 +1732,12 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
             complete.download_total = download_total or max(file.size, 0)
             complete.download_active = True
             await Redis.set(job_id, complete)
+            # A lost final chunk acknowledgement may arrive after staging cleanup.
+            # Retain the authenticated terminal result even if the tray row is removed.
+            await Redis.set_json(terminal_upload_job_key(job_id), {
+                "job_id": job_id, "username": file.username, "name": file.name,
+                "status": "completed", "message": complete.message,
+            }, ex=BROWSER_UPLOAD_SESSION_TTL)
 
     except CancelledError:
         write_log("INFO", Database, "UPLOAD CHUNKS", file.username, f"Chunk upload worker cancelled job_id={job_id}")

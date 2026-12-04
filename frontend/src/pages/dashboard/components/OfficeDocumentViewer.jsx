@@ -156,12 +156,13 @@ function LazySlide({data,path,scale}) {
     return <Slide slide={slide} width={data.width} height={data.height} scale={scale}/>;
 }
 
-export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName}) {
+export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName,resumeState,onResumeStateChange}) {
     const [data,setData]=useState(null),[error,setError]=useState(""),[index,setIndex]=useState(0),[zoom,setZoom]=useState(1),[width,setWidth]=useState(0);
     const [visible,setVisible]=useState({first:0,last:0});
     const viewport=useRef(null);
     const currentIndex=useRef(0);
     const requestedScroll=useRef(null);
+    const resumeAppliedRef=useRef(false);
     const count=data?.slides?.length||0;
     const scale=count?width/data.width*zoom:1;
     const slideHeight=count?data.height*scale:0;
@@ -196,14 +197,57 @@ export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName})
             requestedScroll.current=null;
             updateVisible();
         }
-    },[updateVisible]);
+        if(!resumeAppliedRef.current||!onResumeStateChange||!data)return;
+        if(data.blocks){
+            const maximum=Math.max(0,node.scrollHeight-node.clientHeight);
+            onResumeStateChange({kind:"office",unit:"document",scroll_ratio:maximum>0?node.scrollTop/maximum:0,zoom});
+        }else if(count&&slideHeight>0){
+            const slide=node.querySelector(`[data-pptx-slide="${currentIndex.current+1}"]`);
+            if(slide){
+                const top=slide.getBoundingClientRect().top-node.getBoundingClientRect().top+node.scrollTop;
+                const offset=Math.max(0,Math.min(1,(node.scrollTop-top)/Math.max(1,slide.clientHeight)));
+                onResumeStateChange({kind:"office",unit:"slide",slide:currentIndex.current+1,slide_count:count,offset,zoom});
+            }
+        }
+    },[count,data,onResumeStateChange,slideHeight,updateVisible,zoom]);
     useLayoutEffect(()=>{
-        if(count&&slideHeight>0)goToSlide(currentIndex.current);
-    },[count,slideHeight,goToSlide]);
+        const node=viewport.current;
+        if(!node||!data||width<=0)return;
+        const state=resumeState?.kind==="office"?resumeState:null;
+        const targetZoom=state&&Number.isFinite(Number(state.zoom))?Math.max(0.5,Math.min(3,Number(state.zoom))):1;
+        if(Math.abs(zoom-targetZoom)>0.001){
+            setZoom(targetZoom);
+            return;
+        }
+        if(resumeAppliedRef.current)return;
+        if(data.blocks){
+            if(state?.unit==="document"){
+                const maximum=Math.max(0,node.scrollHeight-node.clientHeight);
+                node.scrollTop=Math.max(0,Math.min(maximum,Number(state.scroll_ratio)||0))*1;
+            }
+            resumeAppliedRef.current=true;
+            return;
+        }
+        if(count&&slideHeight>0){
+            const target=state?.unit==="slide"?Math.max(1,Math.min(count,Math.trunc(Number(state.slide)||1))):1;
+            currentIndex.current=target-1;
+            setIndex(target-1);
+            const slide=node.querySelector(`[data-pptx-slide="${target}"]`);
+            if(slide){
+                const rect=slide.getBoundingClientRect();
+                const top=rect.top-node.getBoundingClientRect().top+node.scrollTop;
+                const offset=state?.unit==="slide"?Math.max(0,Math.min(1,Number(state.offset)||0)):0;
+                node.scrollTop=Math.max(0,Math.min(node.scrollHeight-node.clientHeight,top+offset*rect.height-12));
+                updateVisible(target-1);
+            }
+            resumeAppliedRef.current=true;
+            return;
+        }
+    },[count,data,resumeState,slideHeight,updateVisible,width,zoom]);
     useEffect(()=>{
         const controller=new AbortController();let pkg=null,closed=false;
         setData(null);setError("");setIndex(0);setVisible({first:0,last:0});setZoom(1);
-        currentIndex.current=0;requestedScroll.current=null;
+        currentIndex.current=0;requestedScroll.current=null;resumeAppliedRef.current=false;
         if(viewport.current){viewport.current.scrollTop=0;viewport.current.scrollLeft=0;}
         (async()=>{
             try{

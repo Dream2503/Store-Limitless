@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from "react";
+import {lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
 import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
 import {updateFileActivity, waitForPlaybackCheckpoint} from "./LibraryModal.jsx";
@@ -8,6 +8,7 @@ import {previewReturnAction, historyIndex} from "../../../androidBackNavigation.
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {VideoPlayer} from "./VideoPlayer.jsx";
 export {VideoPlayer} from "./VideoPlayer.jsx";
+const OfficeDocumentViewer = lazy(() => import("./OfficeDocumentViewer.jsx"));
 
 /**
  * Keep video filenames on one line and scroll them like a station ticker only
@@ -679,7 +680,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
             </button>}
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#3ecf8e]/20 bg-[#3ecf8e]/10 text-[#3ecf8e]">
                 <span className="material-symbols-outlined text-[19px]"
-                      aria-hidden="true">{kind === "pdf" ? "picture_as_pdf" : kind === "image" ? "image" : kind === "text" ? "code" : kind === "markdown" ? "article" : kind === "audio" ? "audio_file" : "movie"}</span>
+                      aria-hidden="true">{kind === "pdf" ? "picture_as_pdf" : kind === "docx" ? "description" : kind === "pptx" ? "slideshow" : kind === "image" ? "image" : kind === "text" ? "code" : kind === "markdown" ? "article" : kind === "audio" ? "audio_file" : "movie"}</span>
             </div>
             {kind === "video"
                 ? <VideoTitleMarquee name={name}/>
@@ -824,7 +825,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                     <span className="material-symbols-outlined text-[40px] text-[#ff6369]" aria-hidden="true">error</span>
                     <p className="text-sm text-[#ff6369]">{publicFileError}</p>
                 </div>
-            ) : kind === "text" || kind === "markdown" ? <FileContentPreview fileId={fileId} fileName={publicFile?.name || privateFile?.name || name} kind={kind} navigate={navigate} publicToken={publicToken} onRegisterActions={registerPreviewActions}/> : kind === "image" ? <MediaPreview fileId={fileId} navigate={navigate} type="image" fileName={name} publicToken={publicToken} active={active}/> : kind === "pdf" ?
+            ) : kind === "docx" || kind === "pptx" ? <Suspense fallback={<div className="p-6">Loading document viewer…</div>}><OfficeDocumentViewer fileId={fileId} publicToken={publicToken} kind={kind} fileName={name}/></Suspense> : kind === "text" || kind === "markdown" ? <FileContentPreview fileId={fileId} fileName={publicFile?.name || privateFile?.name || name} kind={kind} navigate={navigate} publicToken={publicToken} onRegisterActions={registerPreviewActions}/> : kind === "image" ? <MediaPreview fileId={fileId} navigate={navigate} type="image" fileName={name} publicToken={publicToken} active={active}/> : kind === "pdf" ?
                 <MediaPreview fileId={fileId} navigate={navigate} type="pdf" fileName={name} publicToken={publicToken} active={active}/> : kind === "audio" ?
                     <MediaPreview fileId={fileId} navigate={navigate} type="audio" fileName={name} publicToken={publicToken} active={active}/> : kind !== "video" ? (
                         <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-[#898989]">

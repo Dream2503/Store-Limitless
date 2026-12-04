@@ -16,6 +16,8 @@ export const inputClass = "w-full h-[38px] rounded-md border border-[#363636] bg
 
 export const FILE_ICONS = {
     pdf: {icon: "picture_as_pdf", color: "text-[#ff6369]"},
+    docx: {icon: "description", color: "text-[#6495ed]"},
+    pptx: {icon: "slideshow", color: "text-[#f59b61]"},
     jpg: {icon: "image", color: "text-[#3ecf8e]"},
     jpeg: {icon: "image", color: "text-[#3ecf8e]"},
     png: {icon: "image", color: "text-[#3ecf8e]"},

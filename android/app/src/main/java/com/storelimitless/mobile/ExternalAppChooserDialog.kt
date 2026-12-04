@@ -94,7 +94,7 @@ internal class ExternalAppChooserDialog(
             ScrollView(activity).apply {
                 isFillViewport = true
                 isVerticalScrollBarEnabled = false
-                addView(appRows, ScrollView.LayoutParams(-1, -2))
+                addView(appRows, android.widget.FrameLayout.LayoutParams(-1, -2))
             },
             LinearLayout.LayoutParams(-1, scrollHeight)
         )

@@ -432,15 +432,31 @@ class RemoteMetadataReader(io.RawIOBase):
             if block is None:
                 end = min(start+BLOCK,self.file.size)
                 if self.received+end-start > self.budget:
+                    self.last_read_error = "network inspection budget reached"
                     raise OSError("Metadata network budget exceeded")
                 future = asyncio.run_coroutine_threadsafe(self.fetch(start,end),self.loop)
                 try:
                     block = future.result(timeout=35)
                 except BaseException as exc:
                     future.cancel()
-                    self.last_read_error = type(exc).__name__
-                    if exc.__cause__ is not None:
-                        self.last_read_error += "/" + type(exc.__cause__).__name__
+                    import re
+                    from core.discord_storage import Discord
+                    self.last_read_error = f"part {start // Discord.MAX_SIZE + 1}: "
+                    causes = []
+                    cause = exc
+                    for _ in range(4):
+                        if cause is None:
+                            break
+                        label = type(cause).__name__
+                        status = getattr(cause, "status", None)
+                        if not isinstance(status, int):
+                            match = re.search(r"HTTP ([45][0-9]{2})\b", str(cause))
+                            status = int(match[1]) if match else None
+                        if status is not None:
+                            label += f" HTTP {status}"
+                        causes.append(label)
+                        cause = cause.__cause__
+                    self.last_read_error += " / ".join(causes)
                     raise
                 if len(block) != end-start:
                     raise OSError("Incomplete metadata range")
@@ -491,6 +507,8 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                 from core.metadata_probe import probe_remote_duration
                 seconds, reason = await probe_remote_duration(reader,file.name,file.type)
                 report(reason)
+                if reader.last_read_error:
+                    report("Last range read: " + reader.last_read_error)
                 if seconds is not None:
                     return duration_label(seconds)
             if reader.received >= budget:

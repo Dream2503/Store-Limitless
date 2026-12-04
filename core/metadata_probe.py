@@ -107,7 +107,15 @@ async def probe_remote_duration(reader, name, mime, timeout=90):
                     def read():
                         reader.seek(position)
                         return reader.read(min(128*1024, end-position+1))
-                    chunk = await asyncio.to_thread(read)
+                    # A seek can disconnect the old HTTP request while its
+                    # blocking reader is still running. Do not release the
+                    # cursor lock until that read has actually stopped.
+                    task = asyncio.create_task(asyncio.to_thread(read))
+                    try:
+                        chunk = await asyncio.shield(task)
+                    except asyncio.CancelledError:
+                        await asyncio.gather(task, return_exceptions=True)
+                        raise
                 if not chunk:
                     raise OSError("Unexpected end of storage range")
                 await response.write(chunk)

@@ -163,10 +163,10 @@ internal object ExternalFileOpener {
     private fun downloadAndOpen(activity: Activity, uri: Uri, dir: File, file: File, intent: Intent) {
         val cancelled = AtomicBoolean(false)
         val current = AtomicReference<HttpURLConnection?>()
-        val dialog = AlertDialog.Builder(activity).setTitle("Preparing file")
-            .setMessage("Downloading a temporary copy…")
-            .setNegativeButton("Cancel") { _, _ -> cancelled.set(true); current.get()?.disconnect() }
-            .setOnCancelListener { cancelled.set(true); current.get()?.disconnect() }.create()
+        val dialog = ExternalFilePreparingDialog(activity) {
+            cancelled.set(true)
+            current.get()?.disconnect()
+        }
         dialog.show()
         executor.execute {
             var success = false

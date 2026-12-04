@@ -3,4 +3,5 @@
     <cache-path
         name="storelimitless_updates"
         path="updates/" />
+    <cache-path name="storelimitless_open_with" path="open-with/" />
 </paths>

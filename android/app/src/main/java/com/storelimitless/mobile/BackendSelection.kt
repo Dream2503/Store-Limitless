@@ -98,6 +98,15 @@ internal object BackendSelection {
     fun isStreamUrl(uri: Uri): Boolean = matchesOrigin(uri, apiBase) &&
         uri.path.orEmpty().startsWith("/public/stream/")
 
+    fun refreshStreamOrigin(context: Context, uri: Uri): Boolean {
+        if (isStreamUrl(uri)) return true
+        if (!isRemote) return false
+        val origin = discoverHosted() ?: return false
+        if (!matchesOrigin(uri, origin) || !uri.path.orEmpty().startsWith("/public/stream/")) return false
+        select(context, origin)
+        return true
+    }
+
     private fun denied(): WebResourceResponse = WebResourceResponse(
         "text/plain", "UTF-8", 404, "Not Found", emptyMap(),
         ByteArrayInputStream("Not found".toByteArray(Charsets.UTF_8))

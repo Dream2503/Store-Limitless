@@ -1292,6 +1292,11 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun openExternalFile(streamUrl: String, filename: String, mimeType: String, streamMedia: Boolean) {
+            ExternalFileOpener.open(this@MainActivity, streamUrl, filename, mimeType, streamMedia)
+        }
+
+        @JavascriptInterface
         fun openVideoExternally(streamUrl: String) {
             val uri = runCatching { Uri.parse(streamUrl) }.getOrNull()
             if (

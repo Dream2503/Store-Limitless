@@ -90,7 +90,7 @@ function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, on
                     onError((error && error.message) || "Could not render this PDF page.");
                 }
             }
-        }, 90);
+        }, 0);
 
         return () => {
             cancelled = true;
@@ -541,7 +541,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description}) {
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#2e3a32] bg-[#171d19] px-3 py-1.5 text-[11px] text-[#849188]">
             <span className="min-w-0 truncate" title={fileName}>{fileName || "PDF document"}</span>
             <div className="flex shrink-0 items-center gap-2">
-                {prefetchProgress && <span title="Background PDF loading">{prefetchProgress.state === "complete" ? "Loaded" : prefetchProgress.state === "incomplete" ? "Partial download" : prefetchProgress.state === "finishing" ? "Finishing…" : `${prefetchProgress.ready}/${prefetchProgress.total} loaded`}</span>}
+                {prefetchProgress && <span title="Nearby PDF pages prepared">{prefetchProgress.state === "ready" ? "Nearby pages ready" : `${prefetchProgress.ready}/${prefetchProgress.total} pages ready`}</span>}
                 <span>{displayedPageCount ? `Page ${displayedPageNumber} of ${displayedPageCount}` : "PDF viewer"}</span>
             </div>
         </div>

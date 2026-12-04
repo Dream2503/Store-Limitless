@@ -48,3 +48,15 @@ export function androidBackAction({pathname, search = "", state, index, floor, a
     if (pathname.startsWith("/guide/")) return {type: "route", to: "/guide"};
     return {type: "exit"};
 }
+
+/** A preview opened from a live directory owns exactly one history entry. */
+export function previewReturnAction(state, index, fallback = "/home") {
+    const candidate = state?.returnTo;
+    if (typeof candidate === "string" && /^\/home(?:\/[^?#]*)?$/.test(candidate)) {
+        if (Number.isInteger(state.returnIndex) && index === state.returnIndex + 1) {
+            return {type: "history"};
+        }
+        return {type: "route", to: candidate};
+    }
+    return {type: "route", to: fallback};
+}

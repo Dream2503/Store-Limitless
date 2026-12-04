@@ -124,6 +124,9 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     // The URL is the source of truth for the current folder. This keeps links
     // shareable and makes browser back/forward restore the previous folder.
     const lastDashboardFolderRef = useRef("");
+    const lastDashboardPathRef = useRef("/home");
+    if (active) lastDashboardPathRef.current = location.pathname;
+    const dashboardPath = lastDashboardPathRef.current;
     const currentFolder = useMemo(() => {
         if (!active) return lastDashboardFolderRef.current;
         const segments = location.pathname.split("/").filter(Boolean);
@@ -202,24 +205,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         }
     }, []);
 
-    // The dashboard stays mounted behind file previews to preserve the upload tray,
-    // but its visual workspace is hidden while a preview is open. Refresh the tree
-    // when returning so the folder view never depends on stale hidden-page state.
-    const wasDashboardActiveRef = useRef(active);
-    useEffect(() => {
-        const wasActive = wasDashboardActiveRef.current;
-        wasDashboardActiveRef.current = active;
-        if (!active || wasActive) return undefined;
-
-        let cancelled = false;
-        const frame = window.requestAnimationFrame(() => {
-            if (!cancelled) void fetchFiles();
-        });
-        return () => {
-            cancelled = true;
-            window.cancelAnimationFrame(frame);
-        };
-    }, [active, fetchFiles]);
+    // Returning from a viewer reveals the existing tree and workspace; no fetch.
     const {searchResults, folderSearchResults, searchLoading, searchError} = useGlobalFileSearch(searchQuery, activeTab, files, folders);
     const {
         uploadJobs,
@@ -292,7 +278,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     const touchSelectionModeRef = useRef(false);
     const selectionAnchorRef = useRef(null);
     const selectionRestoreRef = useRef({checked: false, snapshot: null});
-    const currentSelectionViewKey = makeSelectionViewKey(location.pathname, activeTab, searchQuery);
+    const currentSelectionViewKey = makeSelectionViewKey(dashboardPath, activeTab, searchQuery);
     const selectedItemsForViewEffectRef = useRef(selectedItems);
     selectedItemsForViewEffectRef.current = selectedItems;
     const selectionSnapshotsByViewRef = useRef(null);
@@ -316,7 +302,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     const saveCurrentSelectionSnapshot = useCallback((keys = Array.from(selectedItems), anchor = selectionAnchorRef.current) => {
         const snapshots = selectionSnapshotsByViewRef.current || (selectionSnapshotsByViewRef.current = {});
         snapshots[currentSelectionViewKey] = {
-            pathname: location.pathname, activeTab, searchQuery, keys: Array.from(keys), anchor, savedAt: Date.now(),
+            pathname: dashboardPath, activeTab, searchQuery, keys: Array.from(keys), anchor, savedAt: Date.now(),
         };
 
         // Keep session storage bounded when users browse many directories.
@@ -327,7 +313,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         } catch (error) {
             console.warn("Could not preserve directory selection:", error);
         }
-    }, [selectedItems, currentSelectionViewKey, location.pathname, activeTab, searchQuery]);
+    }, [selectedItems, currentSelectionViewKey, dashboardPath, activeTab, searchQuery]);
     if (!selectionRestoreRef.current.checked) {
         selectionRestoreRef.current.checked = true;
         try {
@@ -392,9 +378,9 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             : null;
 
         navigate(`/view/${encodeURIComponent(String(file.id))}`, {
-            state: fileNavigation ? {fileNavigation} : null,
+            state: {fileNavigation, returnTo: dashboardPath, returnIndex: window.history.state?.idx},
         });
-    }, [saveCurrentSelectionSnapshot, location.pathname, activeTab, searchQuery, selectedItems, currentFolder, files, navigate]);
+    }, [saveCurrentSelectionSnapshot, location.pathname, dashboardPath, activeTab, searchQuery, selectedItems, currentFolder, files, navigate]);
 
 
     useEffect(() => {
@@ -2165,7 +2151,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
 
     useEffect(() => {
         const legacySnapshot = selectionRestoreRef.current.snapshot;
-        const legacyMatchesCurrentView = legacySnapshot && legacySnapshot.pathname === location.pathname && legacySnapshot.activeTab === activeTab && legacySnapshot.searchQuery === searchQuery;
+        const legacyMatchesCurrentView = legacySnapshot && legacySnapshot.pathname === dashboardPath && legacySnapshot.activeTab === activeTab && legacySnapshot.searchQuery === searchQuery;
         const directorySnapshot = selectionSnapshotsByViewRef.current?.[currentSelectionViewKey];
         const shouldRestoreSelection = Boolean(legacyMatchesCurrentView || directorySnapshot);
 
@@ -2188,11 +2174,11 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             animateMoveDragPreviewOut(dragPreviewNodeRef.current);
         }
         dragPreviewNodeRef.current = null;
-    }, [location.pathname, activeTab, searchQuery, currentSelectionViewKey]);
+    }, [dashboardPath, activeTab, searchQuery, currentSelectionViewKey]);
 
     useEffect(() => {
         const legacySnapshot = selectionRestoreRef.current.snapshot;
-        const legacyMatchesCurrentView = legacySnapshot && legacySnapshot.pathname === location.pathname && legacySnapshot.activeTab === activeTab && legacySnapshot.searchQuery === searchQuery;
+        const legacyMatchesCurrentView = legacySnapshot && legacySnapshot.pathname === dashboardPath && legacySnapshot.activeTab === activeTab && legacySnapshot.searchQuery === searchQuery;
 
         if (legacySnapshot && !legacyMatchesCurrentView) {
             selectionRestoreRef.current.snapshot = null;
@@ -2211,14 +2197,14 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         const availableKeys = new Set(selectableItems.map((item) => item.key));
         const restoredKeys = (Array.isArray(snapshot.keys) ? snapshot.keys : [])
             .filter((key) => availableKeys.has(key));
-        setSelectedItems(new Set(restoredKeys));
+        setSelectedItems(current => current.size === restoredKeys.length && restoredKeys.every(key => current.has(key)) ? current : new Set(restoredKeys));
         selectionAnchorRef.current = availableKeys.has(snapshot.anchor) ? snapshot.anchor : (restoredKeys[0] ?? null);
 
         if (legacyMatchesCurrentView) {
             selectionRestoreRef.current.snapshot = null;
             sessionStorage.removeItem(DASHBOARD_SELECTION_STORAGE_KEY);
         }
-    }, [currentSelectionViewKey, location.pathname, activeTab, searchQuery, currentFolder, loadedFolder, loadingFiles, searchLoading, selectableItems,]);
+    }, [currentSelectionViewKey, dashboardPath, activeTab, searchQuery, currentFolder, loadedFolder, loadingFiles, searchLoading, selectableItems,]);
 
     useEffect(() => {
         /**
@@ -2682,6 +2668,8 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     useModalBack(active && pasteDialogOpen && Boolean(clipboard), () => { if (!pasteLoading) setPasteDialogOpen(false); }, 330);
 
     return (<div
+        aria-hidden={!isDashboardSurfaceVisible}
+        inert={!isDashboardSurfaceVisible}
         className="absolute inset-0 z-0 flex h-screen overflow-hidden bg-[#1c1c1c] text-[#fafafa]"
         style={{
             fontFamily: "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
@@ -2804,7 +2792,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
 
         <DashboardWorkspace
             active={active}
-            key={active ? `active:${location.pathname}` : "inactive"}
+            key={dashboardPath}
             activeTab={activeTab}
             handleTabChange={handleTabChange}
             handleLogout={handleLogout}
@@ -3098,7 +3086,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             try {
                 sessionStorage.setItem(DASHBOARD_SELECTION_STORAGE_KEY, JSON.stringify({pathname: path}));
             } catch { /* Navigation still works without session storage. */ }
-            navigate("/view/" + encodeURIComponent(item.id));
+            navigate("/view/" + encodeURIComponent(item.id), {state: {returnTo: dashboardPath, returnIndex: window.history.state?.idx}});
         }}/>}
         {showStorageAnalyzer && <StorageAnalyzer
             files={files}

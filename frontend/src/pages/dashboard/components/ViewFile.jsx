@@ -4,7 +4,7 @@ import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
 import {updateFileActivity, waitForPlaybackCheckpoint} from "./LibraryModal.jsx";
 import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
 import {API_URL, publicMediaUrl, publicShareUrl} from "../../../api.js";
-import {DASHBOARD_SELECTION_STORAGE_KEY} from "../constants.js";
+import {previewReturnAction, historyIndex} from "../../../androidBackNavigation.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {VideoPlayer} from "./VideoPlayer.jsx";
 export {VideoPlayer} from "./VideoPlayer.jsx";
@@ -139,15 +139,12 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         ? navigationFiles.findIndex((entry) => String(entry.id) === String(fileId))
         : -1;
     const canNavigateFiles = Boolean(fileNavigation && navigationIndex >= 0 && navigationFiles.length > 1);
-    const canReturnToFolder = Boolean(fileNavigation && typeof fileNavigation.directory === "string");
+    const canReturnToFolder = !publicToken && Boolean(fileNavigation || location.state?.returnTo || fileId);
     const folderPath = String(fileNavigation?.directory || "").replaceAll("\\", "/").replace(/\/+$/, "");
     const folderName = folderPath.split("/").filter(Boolean).at(-1) || "Home";
     const folderButtonLabel = folderName.toLowerCase() === "home" ? "Home" : folderName;
 
-    const navigateToFolder = () => {
-        if (!canReturnToFolder) return;
-        navigate(folderPathToRoute(fileNavigation.directory), {replace: true});
-    };
+
 
     const navigateToFileIndex = useCallback((nextIndex) => {
         if (!canNavigateFiles || nextIndex < 0 || nextIndex >= navigationFiles.length) return;
@@ -155,14 +152,16 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         if (!nextFile?.id) return;
 
         navigate(`/view/${encodeURIComponent(String(nextFile.id))}`, {
+            replace: true,
             state: {
+                ...location.state,
                 fileNavigation: {
                     ...fileNavigation,
                     currentIndex: nextIndex,
                 },
             },
         });
-    }, [canNavigateFiles, fileNavigation, navigate, navigationFiles]);
+    }, [canNavigateFiles, fileNavigation, location.state, navigate, navigationFiles]);
 
     
     const [publicFile, setPublicFile] = useState(null);
@@ -208,6 +207,12 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         };
     }, [mobileActionsOpen]);
     const privateFile = privateFileMetadata?.routeId === String(fileId) ? privateFileMetadata : null;
+    const navigateToFolder = useCallback(() => {
+        const fallback = publicToken ? "/" : folderPathToRoute(fileNavigation?.directory || privateFile?.directory || "/home");
+        const action = previewReturnAction(publicToken ? null : location.state, historyIndex(window.history.state), fallback);
+        if (action.type === "history") navigate(-1);
+        else navigate(action.to, {replace: true});
+    }, [fileNavigation?.directory, privateFile?.directory, publicToken, location.state, navigate]);
     const name = searchParams.get("name") || publicFile?.name || privateFile?.name || "Untitled";
     useEffect(() => {
         if (!active) {
@@ -336,6 +341,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                     },
                 );
                 const data = await response.json().catch(() => ({}));
+                if (cancelled || getToken() !== sessionToken) return;
                 if (response.status === 401) {
                     if (getToken() === sessionToken && endAuthSession(sessionToken)) navigate("/");
                     return;
@@ -509,44 +515,12 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
 
             event.preventDefault();
 
-            // DashboardPage records the exact folder route before opening a file.
-            // Navigate to it directly instead of relying on an arbitrary history
-            // entry, which can leave the hidden dashboard on a stale route.
-            let returnPath = "/home";
-            try {
-                const saved = JSON.parse(sessionStorage.getItem(DASHBOARD_SELECTION_STORAGE_KEY) || "null");
-                if (saved && typeof saved.pathname === "string") {
-                    const candidate = saved.pathname;
-                    if (candidate === "/home" || candidate.startsWith("/home/")) {
-                        returnPath = candidate;
-                    }
-                }
-            } catch {
-                // The root dashboard remains the safe fallback for invalid session data.
-            }
-            // PDF.js can leave the SPA renderer in a blank state in this app.
-            // A clean document navigation is equivalent to the manual refresh that
-            // restores the dashboard, while sessionStorage keeps the folder and
-            // selection snapshot available to the dashboard on its next mount.
-            // Do not reload while browser-owned uploads still hold File objects:
-            // those transfers cannot survive a page unload.
-            const browserTransfers = window.__storeLimitlessUploadTransfers;
-            const hasActiveBrowserUploads = browserTransfers instanceof Map
-                && Array.from(browserTransfers.values()).some((transfer) =>
-                    transfer?.cancelToken && !transfer.cancelToken.cancelled
-                );
-
-            if (kind === "pdf" && !hasActiveBrowserUploads) {
-                window.location.replace(returnPath);
-                return;
-            }
-
-            navigate(returnPath, {replace: true});
+            navigateToFolder();
         };
 
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [active, kind, navigate]);
+    }, [active, navigateToFolder]);
 
     const createPublicShareId = useCallback(async () => {
         if (!fileId) throw new Error("Open an owned file to create a public link.");
@@ -685,7 +659,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         };
     }, [fileId, kind, navigate, publicToken, sourceKey]);
 
-    return (<div className={`absolute inset-0 z-10 flex h-screen flex-col ${kind === "video" && typeof window.AndroidTransfers?.openNativeVideo === "function" ? "bg-transparent" : "bg-[#0b0f0c]"} text-[#f3f7f4]`}
+    return (<div data-no-pull-refresh="true" className={`absolute inset-0 z-10 flex h-screen flex-col ${kind === "video" && typeof window.AndroidTransfers?.openNativeVideo === "function" ? "bg-transparent" : "bg-[#0b0f0c]"} text-[#f3f7f4]`}
                  style={{
                      fontFamily: "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
                      visibility: active ? "visible" : "hidden",

@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useRef, useState} from "react";
+import {Component, useEffect, useLayoutEffect, useRef, useState} from "react";
 import {BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams} from "react-router-dom";
 import Auth from "./pages/Auth.jsx";
 import Landing from "./pages/Landing.jsx";
@@ -13,7 +13,7 @@ import {AUTH_SESSION_END_EVENT, AUTH_SESSION_START_EVENT, getToken} from "./page
 import {ThemeProvider} from "./ThemeContext.jsx";
 import {installTopEdgeRefresh, finishReloadIndicator} from "./pullToRefresh.js";
 import {syncClipboardCache} from "./pages/dashboard/clipboardCache.js";
-import {androidBackAction, historyIndex} from "./androidBackNavigation.js";
+import {androidBackAction, historyIndex, previewReturnAction} from "./androidBackNavigation.js";
 import {dismissTopModal, installModalBack, syncModalBackHistory} from "./useModalBack.js";
 
 
@@ -46,6 +46,23 @@ function LegacyDashboardRedirect() {
  * changes the visible route, but an active transfer is no longer aborted merely
  * because its page component would otherwise unmount.
  */
+class PreviewBoundary extends Component {
+    state = {route: this.props.route, error: null};
+    static getDerivedStateFromProps(props, state) {
+        return props.route !== state.route ? {route: props.route, error: null} : null;
+    }
+    static getDerivedStateFromError(error) { return {error}; }
+    componentDidCatch(error) { console.error("File preview failed:", error); }
+    render() {
+        if (!this.props.visible) return null;
+        if (!this.state.error) return this.props.children;
+        return <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-[#111713] text-white">
+            <p>Could not display this preview.</p>
+            <button type="button" className="rounded border border-[#3ecf8e] px-4 py-2" onClick={this.props.onClose}>Back to files</button>
+        </div>;
+    }
+}
+
 function PersistentRoutePages() {
     const location = useLocation();
     const navigate = useNavigate();
@@ -191,7 +208,13 @@ function PersistentRoutePages() {
 
     return (<>
         {shouldMountDashboard && <DashboardPage active={isDashboardRoute} hideUploadTray={isViewRoute && videoFullscreen}/>}
-        {shouldMountView && <ViewFile key={`${location.pathname}${location.search}`} active={isViewRoute} onVideoFullscreenChange={setVideoFullscreen}/>}
+        <PreviewBoundary route={`${location.pathname}${location.search}`} visible={shouldMountView} onClose={() => {
+            const action = previewReturnAction(location.state, historyIndex(window.history.state), hasStoredSession ? "/home" : "/");
+            if (action.type === "history") navigate(-1);
+            else navigate(action.to, {replace: true});
+        }}>
+            {shouldMountView && <ViewFile key={`${location.pathname}${location.search}`} active={isViewRoute} onVideoFullscreenChange={setVideoFullscreen}/>}
+        </PreviewBoundary>
         <Routes>
             <Route path="/" element={hasStoredSession ? <Navigate to="/home" replace/> : <Landing/>}/>
             <Route path="/guide" element={<Guide/>}/>

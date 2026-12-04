@@ -136,7 +136,7 @@ function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, on
     </div>;
 }
 
-export function PDFDocumentViewer({streamUrl, fileName, description}) {
+export function PDFDocumentViewer({streamUrl, fileName, description, resumeState, onResumeStateChange}) {
     const [documentProxy, setDocumentProxy] = useState(null);
     const [prefetch, setPrefetch] = useState(null);
     const [prefetchProgress, setPrefetchProgress] = useState(null);
@@ -161,6 +161,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description}) {
     zoomStateRef.current = {zoom, fitToWidth, containerWidth, pageNumber};
     const scrollFrameRef = useRef(null);
     const previousLayoutRef = useRef(null);
+    const resumeAppliedRef = useRef(false);
     const recordPageSize = useCallback((number, size) => {
         setPageSizes(current => {
             const index = number - 1;
@@ -178,6 +179,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description}) {
         let pageQueue = null;
         const controller = new AbortController();
         previousLayoutRef.current = null;
+        resumeAppliedRef.current = false;
         setDocumentProxy(null);
         setPrefetch(null);
         setPrefetchProgress(null);
@@ -295,6 +297,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description}) {
         const marker = container.getBoundingClientRect().top + Math.min(180, container.clientHeight * 0.35);
         const pages = container.querySelectorAll("[data-pdf-page]");
         let selectedPage = 1;
+        let selectedElement = null;
         let bestDistance = Number.POSITIVE_INFINITY;
 
         for (const page of pages) {
@@ -304,6 +307,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description}) {
 
             if (rect.top <= marker && rect.bottom >= marker) {
                 selectedPage = pageNumberValue;
+                selectedElement = page;
                 break;
             }
 
@@ -311,11 +315,24 @@ export function PDFDocumentViewer({streamUrl, fileName, description}) {
             if (distance < bestDistance) {
                 bestDistance = distance;
                 selectedPage = pageNumberValue;
+                selectedElement = page;
             }
         }
 
         setPageNumber((current) => current === selectedPage ? current : selectedPage);
-    }, []);
+        if (resumeAppliedRef.current && selectedElement && onResumeStateChange) {
+            const rect = selectedElement.getBoundingClientRect();
+            const offset = rect.height > 0 ? Math.max(0, Math.min(1, (marker - rect.top) / rect.height)) : 0;
+            onResumeStateChange({
+                kind: "pdf",
+                page: selectedPage,
+                page_count: pageCount,
+                offset,
+                zoom: fitToWidth ? 1 : zoom,
+                fit_width: fitToWidth,
+            });
+        }
+    }, [fitToWidth, onResumeStateChange, pageCount, zoom]);
 
     const handleViewerScroll = useCallback(() => {
         if (scrollFrameRef.current !== null) {
@@ -326,6 +343,35 @@ export function PDFDocumentViewer({streamUrl, fileName, description}) {
             updateCurrentPage();
         });
     }, [updateCurrentPage]);
+
+    useLayoutEffect(() => {
+        const container = containerRef.current;
+        if (!container || !documentProxy || !layout || !pageCount || resumeAppliedRef.current) return;
+        const state = resumeState?.kind === "pdf" ? resumeState : null;
+        const desiredFit = typeof state?.fit_width === "boolean" ? state.fit_width : true;
+        const desiredZoom = desiredFit ? 1 : Math.max(0.25, Math.min(3, Number(state?.zoom) || 1));
+        if (fitToWidth !== desiredFit || Math.abs(zoom - desiredZoom) > 0.001) {
+            setFitToWidth(desiredFit);
+            setZoom(desiredZoom);
+            return;
+        }
+
+        const page = Math.max(1, Math.min(pageCount, Math.trunc(Number(state?.page) || 1)));
+        const target = container.querySelector(`[data-pdf-page="${page}"]`);
+        if (target) {
+            const rect = target.getBoundingClientRect();
+            const viewport = container.getBoundingClientRect();
+            const top = rect.top - viewport.top + container.scrollTop;
+            const offset = Math.max(0, Math.min(1, Number(state?.offset) || 0));
+            const markerOffset = Math.min(180, container.clientHeight * 0.35);
+            container.scrollTop = Math.max(0, top + offset * rect.height - markerOffset);
+        }
+        prefetch?.setPriority(page);
+        setPageNumber(page);
+        setPageInput(String(page));
+        resumeAppliedRef.current = true;
+        if (!state) return;
+    }, [documentProxy, fitToWidth, layout, pageCount, prefetch, resumeState, zoom]);
 
     const goToPage = useCallback((value) => {
         const parsed = Number.parseInt(String(value), 10);

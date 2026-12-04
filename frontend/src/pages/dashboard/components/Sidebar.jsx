@@ -56,12 +56,12 @@ export default function Sidebar({activeTab, onTabSelect, onLogout, onClearCache,
                         {label}
                     </button>);
                 })}
+                <button type="button" onClick={onLibraryClick} className="flex h-8 items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-[#898989] transition-colors hover:bg-[#232323] hover:text-[#fafafa]">
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">collections_bookmark</span>
+                    Library
+                </button>
             </div>
 
-            <button type="button" onClick={onLibraryClick} className="flex h-9 items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-[#898989] hover:bg-white/5 hover:text-[#fafafa]">
-                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">collections_bookmark</span>
-                Library
-            </button>
             <button type="button" onClick={onStorageClick}
                     aria-label="Open storage analysis"
                     className="group w-full rounded-lg border border-[#343434] bg-[#1d1d1d] px-3 py-3 text-left transition-colors hover:border-[#3ecf8e]/50 hover:bg-[#202820] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3ecf8e]">

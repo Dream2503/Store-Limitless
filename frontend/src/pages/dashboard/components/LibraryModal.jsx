@@ -63,32 +63,93 @@ export default function LibraryModal({onClose, onOpen}) {
     const [tags, setTags] = useState("");
     const [saving, setSaving] = useState(false);
     const busy = useRef(false);
+    const scrollRef = useRef(null);
+    const loadMoreRef = useRef(null);
+    const videos = mode === "videos";
 
     useEffect(() => {
         const controller = new AbortController();
         const token = getToken();
+        let offset = videos ? 0 : page * 50;
+        let pending = false;
+        let hasMore = true;
+        let failed = false;
+        let started = false;
         setLoading(true); setError(""); setItems([]); setMore(false);
-        const timer = window.setTimeout(async () => {
+        if (scrollRef.current) scrollRef.current.scrollTop = 0;
+
+        const current = () => !controller.signal.aborted && token === getToken();
+        const load = async (retry = false) => {
+            if (!current() || pending || !hasMore || (failed && !retry)) return;
+            pending = true;
+            failed = false;
+            started = true;
+            setLoading(true); setError("");
             try {
                 if (!token) throw new Error("Sign in to open your library.");
-                const query = new URLSearchParams({mode, q: search, offset: String(page * 50), limit: "50"});
+                const query = new URLSearchParams({mode, q: search, offset: String(offset), limit: "50"});
                 const response = await fetch(API_URL + "/auth/library?" + query, {
                     headers: {Authorization: "Bearer " + token}, cache: "no-store", signal: controller.signal,
                 });
                 if (!response.ok) throw new Error("Could not load library (HTTP " + response.status + ").");
                 const result = await response.json();
-                if (!controller.signal.aborted && token === getToken()) {
-                    setItems(Array.isArray(result.items) ? result.items : []);
-                    setMore(Boolean(result.has_more));
-                }
+                if (!current()) return;
+                if (!Array.isArray(result.items)) throw new Error("Invalid library response.");
+                const batch = result.items;
+                // Advance by server rows, not unique displayed rows, because
+                // concurrent metadata changes can repeat an item between batches.
+                hasMore = Boolean(result.has_more) && batch.length > 0;
+                offset += batch.length;
+                if (videos) {
+                    setItems(previous => {
+                        const merged = new Map(previous.map(item => [String(item.id), item]));
+                        for (const item of batch) merged.set(String(item.id), item);
+                        return Array.from(merged.values());
+                    });
+                } else setItems(batch);
+                setMore(hasMore);
             } catch (err) {
-                if (!controller.signal.aborted) setError(err.message || "Could not load library.");
+                if (current()) {
+                    failed = true;
+                    setError(err.message || "Could not load library.");
+                }
             } finally {
-                if (!controller.signal.aborted) setLoading(false);
+                pending = false;
+                if (current()) setLoading(false);
             }
-        }, 180);
-        return () => { window.clearTimeout(timer); controller.abort(); };
-    }, [mode, search, page, refresh]);
+        };
+        loadMoreRef.current = retry => {
+            if (videos && started) void load(retry === true);
+        };
+        const timer = window.setTimeout(() => void load(), 180);
+        return () => {
+            window.clearTimeout(timer);
+            controller.abort();
+            loadMoreRef.current = null;
+        };
+    }, [mode, search, page, refresh, videos]);
+
+    const loadNearBottom = () => {
+        const list = scrollRef.current;
+        if (videos && more && !loading && !error && list &&
+            list.scrollHeight - list.scrollTop - list.clientHeight <= 240) {
+            loadMoreRef.current?.();
+        }
+    };
+
+    useEffect(() => {
+        if (!videos || !more || loading || error) return;
+        const list = scrollRef.current;
+        if (!list) return;
+        // Auto-fill a short viewport and recheck after resizing (rotation).
+        const check = () => {
+            if (list.scrollHeight - list.scrollTop - list.clientHeight <= 240) loadMoreRef.current?.();
+        };
+        check();
+        const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(check) : null;
+        observer?.observe(list);
+        return () => observer?.disconnect();
+    }, [videos, more, loading, error, items.length]);
 
     useEffect(() => {
         const key = event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } };
@@ -100,8 +161,13 @@ export default function LibraryModal({onClose, onOpen}) {
         if (busy.current) return;
         busy.current = true; setSaving(true); setError("");
         try {
-            await updateFileActivity(id, patch);
-            setEditing(null); setRefresh(value => value + 1);
+            const updated = await updateFileActivity(id, patch);
+            setEditing(null);
+            // A favorite or tag edit need not discard all loaded videos.
+            // A tag edit during search may change membership, so refresh then.
+            if (videos && !(patch.tags !== undefined && search.trim())) {
+                setItems(previous => previous.map(item => String(item.id) === String(id) ? {...item, ...updated} : item));
+            } else setRefresh(value => value + 1);
         } catch (err) { setError(err.message); }
         finally { busy.current = false; setSaving(false); }
     }
@@ -117,9 +183,9 @@ export default function LibraryModal({onClose, onOpen}) {
                     className={"rounded-md px-3 py-2 text-xs " + (mode === id ? "bg-[#17643d] text-white" : "bg-white/5 text-[#b4b4b4] hover:bg-white/10")}>{label}</button>)}
             </div>
             <div className="px-3 pb-3"><input aria-label="Search library" value={search} onChange={e => {setSearch(e.target.value); setPage(0);}} maxLength={200} placeholder="Search names or tags" className="w-full rounded-md border border-[#363636] bg-white/5 p-2 text-sm outline-none focus:border-[#3ecf8e]"/></div>
-            {error && <div role="alert" className="px-4 pb-2 text-sm text-[#ff7278]">{error} <button type="button" className="underline" onClick={() => setRefresh(v=>v+1)}>Retry</button></div>}
-            <div className="min-h-0 flex-1 overflow-y-auto px-3" aria-busy={loading}>
-                {loading ? <p className="p-6 text-center text-sm text-[#898989]">Loading library…</p> : !items.length ? <p className="p-6 text-center text-sm text-[#898989]">{error ? "Library unavailable." : "No matching files. Open a file to add it to Recent or mark it as a favorite."}</p> : items.map(item => <div key={item.id} className="border-b border-[#303030] py-2">
+            {error && <div role="alert" className="px-4 pb-2 text-sm text-[#ff7278]">{error} <button type="button" className="underline" onClick={() => { if (videos && loadMoreRef.current) loadMoreRef.current(true); else setRefresh(v=>v+1); }}>Retry</button></div>}
+            <div ref={scrollRef} onScroll={videos ? loadNearBottom : undefined} className="min-h-0 flex-1 overflow-y-auto px-3" aria-busy={loading}>
+                {loading && (!videos || !items.length) ? <p className="p-6 text-center text-sm text-[#898989]">Loading library…</p> : !items.length ? <p className="p-6 text-center text-sm text-[#898989]">{error ? "Library unavailable." : "No matching files. Open a file to add it to Recent or mark it as a favorite."}</p> : items.map(item => <div key={item.id} className="border-b border-[#303030] py-2">
                     <div className="flex items-center gap-2">
                         <button type="button" className="min-w-0 flex-1 text-left hover:text-[#3ecf8e]" onClick={() => onOpen(item, mode === "continue")}>
                             <span className="block truncate text-sm font-medium" title={item.name}>{item.name}</span>
@@ -136,12 +202,13 @@ export default function LibraryModal({onClose, onOpen}) {
                         <button type="button" onClick={()=>setEditing(null)} className="px-2 text-xs">Cancel</button>
                     </form>}
                 </div>)}
+                {videos && loading && items.length > 0 && <p role="status" className="p-3 text-center text-xs text-[#898989]">Loading more videos…</p>}
             </div>
-            <footer className="flex items-center justify-between p-3 text-xs text-[#aaa]">
+            {videos ? <footer className="p-3 text-center text-xs text-[#aaa]">{items.length} {items.length === 1 ? "video" : "videos"}{more ? " loaded · Scroll for more" : ""}</footer> : <footer className="flex items-center justify-between p-3 text-xs text-[#aaa]">
                 <button type="button" disabled={!page || loading} onClick={()=>setPage(v=>v-1)} className="rounded bg-white/5 px-3 py-2 disabled:opacity-30">Previous</button>
                 <span>Page {page+1}</span>
                 <button type="button" disabled={!more || loading} onClick={()=>setPage(v=>v+1)} className="rounded bg-white/5 px-3 py-2 disabled:opacity-30">Next</button>
-            </footer>
+            </footer>}
         </section>
     </div>;
 }

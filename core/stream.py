@@ -362,19 +362,28 @@ class Stream:
         requested_size = end - local_start + 1
         file_id = self._cache_id
 
-        data = await Storage.get_cached_part(file_id, index)
-        if data is not None and len(data) != expected_size:
-            cache_path = part_path(Storage.CACHE_DIR, file_id, index)
-            cache_path.unlink(missing_ok=True)
-            await Storage.touch_cache(str(cache_path))
-            data = None
+        complete_part = local_start == 0 and end == expected_size - 1
+        if complete_part:
+            data = await Storage.get_cached_part(file_id, index)
+            if data is not None and len(data) != expected_size:
+                cache_path = part_path(Storage.CACHE_DIR, file_id, index)
+                cache_path.unlink(missing_ok=True)
+                await Storage.touch_cache(str(cache_path))
+                data = None
+        else:
+            # A PDF range is usually a fraction of a 10 MiB storage part.
+            # Seek directly to the requested bytes instead of reading the
+            # complete cached part into memory for every small HTTP request.
+            data = await Storage.get_cached_part_range(
+                file_id, index, local_start, end, expected_size
+            )
+
         if data is not None:
             self._record_cache(True)
-            return data[local_start:end + 1]
+            return data if not complete_part else data[local_start:end + 1]
 
         self._record_cache(False)
         request_started, bytes_received = self._callbacks(index)
-        complete_part = local_start == 0 and end == expected_size - 1
         for attempt in range(5):
             try:
                 if complete_part:
@@ -436,16 +445,24 @@ class Stream:
         requested_size = local_end - local_start + 1
         file_id = self._cache_id
 
-        data = await Storage.get_cached_part(file_id, index)
-        if data is not None and len(data) != expected_size:
-            cache_path = part_path(Storage.CACHE_DIR, file_id, index)
-            cache_path.unlink(missing_ok=True)
-            await Storage.touch_cache(str(cache_path))
-            data = None
+        cache_complete_part = local_start == 0 and local_end == expected_size - 1
+        if cache_complete_part:
+            data = await Storage.get_cached_part(file_id, index)
+            if data is not None and len(data) != expected_size:
+                cache_path = part_path(Storage.CACHE_DIR, file_id, index)
+                cache_path.unlink(missing_ok=True)
+                await Storage.touch_cache(str(cache_path))
+                data = None
+            selected = data[local_start:local_end + 1] if data is not None else None
+        else:
+            # Read just this PDF/media range from disk. Loading the full cached
+            # storage part here made repeated small ranges unnecessarily costly.
+            selected = await Storage.get_cached_part_range(
+                file_id, index, local_start, local_end, expected_size
+            )
 
-        if data is not None:
+        if selected is not None:
             self._record_cache(True)
-            selected = data[local_start:local_end + 1]
             for offset in range(0, len(selected), 256 * 1024):
                 part = selected[offset:offset + 256 * 1024]
                 if part:
@@ -454,7 +471,6 @@ class Stream:
             return
 
         self._record_cache(False)
-        cache_complete_part = local_start == 0 and local_end == expected_size - 1
         cached_bytes = bytearray() if cache_complete_part else None
         received = 0
         request_started, bytes_received = self._callbacks(index)

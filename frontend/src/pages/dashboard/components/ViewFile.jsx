@@ -239,7 +239,12 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
             .then(data => {
                 if (cancelled || !data || token !== getToken()) return;
                 setLibraryActivity(data);
-                setResumeLookup({fileId, position: Number(data.position_seconds) || 0, available: true});
+                setResumeLookup({
+                    fileId,
+                    position: Number(data.position_seconds) || 0,
+                    resumeState: data.resume_state && typeof data.resume_state === "object" ? data.resume_state : null,
+                    available: true,
+                });
             })
             .catch(() => {
                 if (cancelled) return;
@@ -249,6 +254,71 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
             });
         return () => { cancelled = true; };
     }, [active, fileId, publicToken, privateFile]);
+
+    // Scroll/page/slide/zoom state is sent as a tiny debounced checkpoint. Keep
+    // the final pending sample on pagehide and before switching to another file.
+    const resumeWriterRef = useRef({key: null, latest: null, lastSent: "", timer: null});
+    const flushResumeState = useCallback(() => {
+        const writer = resumeWriterRef.current;
+        if (writer.timer !== null) {
+            window.clearTimeout(writer.timer);
+            writer.timer = null;
+        }
+        if (!fileId || publicToken || resumeLookup?.available !== true || !writer.latest) return;
+        const token = getToken();
+        if (!token || writer.key !== JSON.stringify([token, String(fileId)])) return;
+        const serialized = JSON.stringify(writer.latest);
+        if (serialized === writer.lastSent) return;
+        writer.lastSent = serialized;
+        void queuePlaybackCheckpoint(fileId, {resume_state: writer.latest}, token).catch(() => {
+            if (resumeWriterRef.current.key === writer.key && resumeWriterRef.current.lastSent === serialized) {
+                resumeWriterRef.current.lastSent = "";
+            }
+        });
+    }, [fileId, publicToken, resumeLookup?.available]);
+
+    const saveResumeState = useCallback((state, immediate = false) => {
+        if (!active || !fileId || publicToken || resumeLookup?.fileId !== fileId || resumeLookup?.available !== true ||
+            !state || typeof state !== "object" || typeof state.kind !== "string") return;
+        const token = getToken();
+        if (!token) return;
+        const writer = resumeWriterRef.current;
+        const key = JSON.stringify([token, String(fileId)]);
+        if (writer.key !== key) {
+            if (writer.timer !== null) window.clearTimeout(writer.timer);
+            writer.key = key;
+            writer.latest = null;
+            writer.lastSent = "";
+            writer.timer = null;
+        }
+        const serialized = JSON.stringify(state);
+        if (serialized === JSON.stringify(writer.latest)) return;
+        writer.latest = state;
+        if (immediate) {
+            flushResumeState();
+            return;
+        }
+        if (writer.timer !== null) window.clearTimeout(writer.timer);
+        writer.timer = window.setTimeout(flushResumeState, 1200);
+    }, [active, fileId, flushResumeState, publicToken, resumeLookup?.available, resumeLookup?.fileId]);
+
+    useEffect(() => {
+        const onHidden = () => {
+            if (document.visibilityState === "hidden") flushResumeState();
+        };
+        window.addEventListener("pagehide", flushResumeState);
+        document.addEventListener("visibilitychange", onHidden);
+        return () => {
+            flushResumeState();
+            window.removeEventListener("pagehide", flushResumeState);
+            document.removeEventListener("visibilitychange", onHidden);
+            const writer = resumeWriterRef.current;
+            if (writer.timer !== null) {
+                window.clearTimeout(writer.timer);
+                writer.timer = null;
+            }
+        };
+    }, [flushResumeState]);
 
     const toggleFavorite = async () => {
         if (!libraryActivity || favoriteBusyRef.current || !fileId || publicToken) return;
@@ -803,9 +873,15 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                     <span className="material-symbols-outlined text-[40px] text-[#ff6369]" aria-hidden="true">error</span>
                     <p className="text-sm text-[#ff6369]">{publicFileError}</p>
                 </div>
-            ) : kind === "docx" || kind === "pptx" ? <Suspense fallback={<div className="p-6">Loading document viewer…</div>}><OfficeDocumentViewer fileId={fileId} publicToken={publicToken} kind={kind} fileName={name}/></Suspense> : kind === "text" || kind === "markdown" ? <FileContentPreview fileId={fileId} fileName={publicFile?.name || privateFile?.name || name} kind={kind} navigate={navigate} publicToken={publicToken} onRegisterActions={registerPreviewActions}/> : kind === "image" ? <MediaPreview fileId={fileId} navigate={navigate} type="image" fileName={name} publicToken={publicToken} active={active}/> : kind === "pdf" ?
-                <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={description} publicToken={publicToken} active={active}/> : kind === "audio" ?
-                    <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="audio" fileName={name} description={description} publicToken={publicToken} active={active}/> : kind !== "video" ? (
+            ) : fileId && !publicToken && resumeLookup?.fileId !== fileId ? (
+                <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                    <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
+                    Restoring your last position…
+                    {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
+                </div>
+            ) : kind === "docx" || kind === "pptx" ? <Suspense fallback={<div className="p-6">Loading document viewer…</div>}><OfficeDocumentViewer fileId={fileId} publicToken={publicToken} kind={kind} fileName={name} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/></Suspense> : kind === "text" || kind === "markdown" ? <FileContentPreview fileId={fileId} fileName={publicFile?.name || privateFile?.name || name} kind={kind} navigate={navigate} publicToken={publicToken} onRegisterActions={registerPreviewActions} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "image" ? <MediaPreview fileId={fileId} navigate={navigate} type="image" fileName={name} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "pdf" ?
+                <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={description} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "audio" ?
+                    <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="audio" fileName={name} description={description} publicToken={publicToken} active={active} resumeAt={resumeLookup?.position || 0} activityFileId={!publicToken && resumeLookup?.available ? fileId : null}/> : kind !== "video" ? (
                         <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-[#898989]">
                             <span className="material-symbols-outlined text-[40px] text-[#4d4d4d]" aria-hidden="true">visibility_off</span>
                             <p className="text-sm text-[#fafafa]">Preview isn't available for this file type yet.</p>

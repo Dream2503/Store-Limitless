@@ -1,5 +1,7 @@
-import {useCallback, useEffect, useRef, useState} from "react";
+import {useCallback, useEffect, useLayoutEffect, useRef, useState} from "react";
 import {PreviewMessage, getPreviewUrl} from "./previewShared.jsx";
+import {queuePlaybackCheckpoint} from "./LibraryModal.jsx";
+import {getToken} from "../utils.js";
 import {PDFDocumentViewer} from "./PDFDocumentViewer.jsx";
 import {storedDuration} from "./previewMetadata.js";
 
@@ -30,13 +32,15 @@ function clampPreviewZoom(value) {
  * The image is sized in layout (rather than only transformed) so the viewer can scroll
  * to every edge after zooming in.
  */
-function ImageFilePreview({src, fileName, onError}) {
+function ImageFilePreview({src, fileName, onError, resumeState, onResumeStateChange}) {
     const viewportRef = useRef(null);
     const imageRef = useRef(null);
     const pointersRef = useRef(new Map());
     const pinchRef = useRef(null);
     const dragRef = useRef(null);
     const zoomAnchorRef = useRef(null);
+    const resumeAppliedRef = useRef(false);
+    const resumeRestoringRef = useRef(false);
     const [loaded, setLoaded] = useState(false);
     const [zoom, setZoom] = useState(1);
     const [isPanning, setIsPanning] = useState(false);
@@ -45,6 +49,8 @@ function ImageFilePreview({src, fileName, onError}) {
 
     useEffect(() => {
         setLoaded(false);
+        resumeAppliedRef.current = false;
+        resumeRestoringRef.current = false;
         setZoom(1);
         setNaturalSize(null);
         pointersRef.current.clear();
@@ -99,6 +105,27 @@ function ImageFilePreview({src, fileName, onError}) {
         };
         setZoom(clampPreviewZoom(nextZoom));
     }, []);
+
+    useLayoutEffect(() => {
+        const viewport = viewportRef.current;
+        if (!loaded || !naturalSize || !viewport || resumeAppliedRef.current) return;
+        const state = resumeState?.kind === "image" ? resumeState : null;
+        const targetZoom = clampPreviewZoom(Number(state?.zoom) || 1);
+        if (Math.abs(zoom - targetZoom) > 0.001) {
+            setZoom(targetZoom);
+            return;
+        }
+        resumeRestoringRef.current = true;
+        const maxX = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+        const maxY = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+        viewport.scrollLeft = maxX * Math.max(0, Math.min(1, Number(state?.scroll_x) || 0));
+        viewport.scrollTop = maxY * Math.max(0, Math.min(1, Number(state?.scroll_y) || 0));
+        resumeAppliedRef.current = true;
+        const frame = window.requestAnimationFrame(() => {
+            resumeRestoringRef.current = false;
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [loaded, naturalSize, resumeState, viewportSize, zoom]);
 
     useEffect(() => {
         const anchor = zoomAnchorRef.current;
@@ -289,6 +316,18 @@ function ImageFilePreview({src, fileName, onError}) {
         ref={viewportRef}
         className={`relative flex h-full min-h-0 w-full overflow-auto bg-[#0d100e] ${isPanning ? "cursor-grabbing" : zoom > 1 ? "cursor-grab" : "cursor-default"}`}
         onWheel={handleWheel}
+        onScroll={event => {
+            const viewport = event.currentTarget;
+            if (!loaded || !resumeAppliedRef.current || resumeRestoringRef.current || !onResumeStateChange) return;
+            const maxX = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+            const maxY = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+            onResumeStateChange({
+                kind: "image",
+                zoom,
+                scroll_x: maxX > 0 ? viewport.scrollLeft / maxX : 0,
+                scroll_y: maxY > 0 ? viewport.scrollTop / maxY : 0,
+            });
+        }}
         onPointerDown={handlePointerDown}
         onLostPointerCapture={finishPointer}
         style={{touchAction: "none", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", userSelect: "none", WebkitUserSelect: "none"}}
@@ -343,8 +382,12 @@ function ImageFilePreview({src, fileName, onError}) {
  * The native audio element is retained for decoding and streaming, but its browser UI
  * is replaced by consistent in-app controls.
  */
-function AudioFilePlayer({src, fileName, description, onError}) {
+function AudioFilePlayer({src, fileName, description, onError, resumeAt = 0, activityFileId = null}) {
     const audioRef = useRef(null);
+    const audioStartedRef = useRef(false);
+    const audioResumeAppliedRef = useRef(false);
+    const activityTokenRef = useRef(getToken());
+    const lastAudioPositionRef = useRef(null);
     const [playing, setPlaying] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
     const [duration, setDuration] = useState(0);
@@ -356,10 +399,56 @@ function AudioFilePlayer({src, fileName, description, onError}) {
 
     const progress = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
 
+    const saveAudioPosition = useCallback((finished = false) => {
+        const audio = audioRef.current;
+        const token = activityTokenRef.current;
+        if (!activityFileId || !audio || !audioStartedRef.current || !token || token !== getToken()) return;
+        const length = Number(audio.duration);
+        const position = finished ? 0 : Number(audio.currentTime);
+        if (!Number.isFinite(length) || length <= 0 || !Number.isFinite(position) || position < 0) return;
+        if (lastAudioPositionRef.current !== null && Math.abs(lastAudioPositionRef.current - position) < 0.5 && !finished) return;
+        lastAudioPositionRef.current = position;
+        void queuePlaybackCheckpoint(activityFileId, {position_seconds:position,duration_seconds:length}, token).catch(() => {
+            if (lastAudioPositionRef.current === position) lastAudioPositionRef.current = null;
+        });
+    }, [activityFileId]);
+
+    useEffect(() => {
+        audioStartedRef.current = false;
+        audioResumeAppliedRef.current = false;
+        lastAudioPositionRef.current = null;
+        activityTokenRef.current = getToken();
+        setCurrentTime(0);
+        setDuration(0);
+        setPlaying(false);
+        const audio = audioRef.current;
+        if (audio) {
+            audio.pause();
+            try { audio.currentTime = 0; } catch { /* Metadata may not be available yet. */ }
+        }
+    }, [activityFileId, resumeAt, src]);
+
+    useEffect(() => {
+        if (!playing || !activityFileId) return undefined;
+        const timer = window.setInterval(() => saveAudioPosition(), 15000);
+        const onHidden = () => {
+            if (document.visibilityState === "hidden") saveAudioPosition();
+        };
+        window.addEventListener("pagehide", saveAudioPosition);
+        document.addEventListener("visibilitychange", onHidden);
+        return () => {
+            window.clearInterval(timer);
+            window.removeEventListener("pagehide", saveAudioPosition);
+            document.removeEventListener("visibilitychange", onHidden);
+            saveAudioPosition();
+        };
+    }, [activityFileId, playing, saveAudioPosition]);
+
     const togglePlayback = useCallback(() => {
         const audio = audioRef.current;
         if (!audio) return;
         if (audio.paused) {
+            audioStartedRef.current = true;
             void audio.play().catch(() => {});
         } else {
             audio.pause();
@@ -416,16 +505,25 @@ function AudioFilePlayer({src, fileName, description, onError}) {
                 preload="metadata"
                 onLoadedMetadata={(event) => {
                     const audio = event.currentTarget;
-                    setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
+                    const length = Number.isFinite(audio.duration) ? audio.duration : 0;
+                    setDuration(length);
                     audio.volume = volume;
                     audio.muted = muted;
                     audio.playbackRate = playbackRate;
+                    if (!audioResumeAppliedRef.current) {
+                        const target = Number(resumeAt);
+                        if (length > 0 && Number.isFinite(target) && target > 0 && target < length) {
+                            try { audio.currentTime = target; setCurrentTime(target); } catch { /* Seek once audio metadata is ready. */ }
+                        }
+                        audioResumeAppliedRef.current = true;
+                    }
                 }}
                 onDurationChange={(event) => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
                 onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime || 0)}
-                onPlay={() => setPlaying(true)}
-                onPause={() => setPlaying(false)}
-                onEnded={() => setPlaying(false)}
+                onSeeked={() => saveAudioPosition()}
+                onPlay={() => { audioStartedRef.current = true; setPlaying(true); }}
+                onPause={() => { setPlaying(false); saveAudioPosition(); }}
+                onEnded={() => { setPlaying(false); saveAudioPosition(true); }}
                 onVolumeChange={(event) => {
                     setVolume(event.currentTarget.volume);
                     setMuted(event.currentTarget.muted);
@@ -502,7 +600,7 @@ function AudioFilePlayer({src, fileName, description, onError}) {
  * Image formats are displayed as contained media so the full photo remains visible.
  * @param {{fileId: string, navigate: Function, type: "image" | "pdf" | "audio", fileName?: string}} props
  */
-export function MediaPreview({fileId, navigate, type, publicToken, fileName, description, active = true}) {
+export function MediaPreview({fileId, navigate, type, publicToken, fileName, description, active = true, resumeState, onResumeStateChange, resumeAt = 0, activityFileId = null}) {
     const [streamUrl, setStreamUrl] = useState("");
     const [error, setError] = useState("");
 
@@ -535,12 +633,14 @@ export function MediaPreview({fileId, navigate, type, publicToken, fileName, des
 
     if (!active) return null;
     if (error) return <PreviewMessage message={error}/>;
-    if (type === "pdf") return <PDFDocumentViewer streamUrl={streamUrl} fileName={fileName} description={description}/>;
+    if (type === "pdf") return <PDFDocumentViewer streamUrl={streamUrl} fileName={fileName} description={description} resumeState={resumeState} onResumeStateChange={onResumeStateChange}/>;
     if (!streamUrl) return <PreviewMessage message={type === "audio" && storedDuration(description) ? "Preparing audio… 0:00 / " + description : "Preparing preview…"}/>;
 
     if (type === "image") return <ImageFilePreview
         src={streamUrl}
         fileName={fileName}
+        resumeState={resumeState}
+        onResumeStateChange={onResumeStateChange}
         onError={() => setError("This image could not be displayed. Your browser may not support this image format.")}
     />;
 
@@ -549,6 +649,8 @@ export function MediaPreview({fileId, navigate, type, publicToken, fileName, des
             src={streamUrl}
             fileName={fileName}
             description={description}
+            resumeAt={resumeAt}
+            activityFileId={activityFileId}
             onError={() => setError("This audio file could not be played. Your browser may not support its audio codec or container format.")}
         />
     </div>;

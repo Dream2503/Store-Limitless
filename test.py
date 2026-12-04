@@ -16,6 +16,7 @@ def main():
     parser.add_argument("--max-mib", type=int, default=32, help="Maximum inspected Discord bytes per file")
     parser.add_argument("--limit", type=int, default=0, help="Maximum scanned rows (0 = all)")
     parser.add_argument("--username", help="Optional account filter")
+    parser.add_argument("--ids", nargs="+", type=int, help="Inspect only these file IDs")
     args = parser.parse_args()
     if not 1 <= args.workers <= 8 or not 1 <= args.max_mib <= 1024 or args.limit < 0:
         parser.error("workers must be 1–8, max-mib 1–1024, limit nonnegative")
@@ -38,6 +39,9 @@ async def backfill(args):
             if args.username:
                 sql += " AND username = %s"
                 params.append(args.username)
+            if args.ids:
+                sql += " AND id = ANY(%s)"
+                params.append(args.ids)
             sql += " ORDER BY id LIMIT %s"
             params.append(limit)
             return conn.execute(sql, tuple(params)).fetchall()
@@ -76,14 +80,15 @@ async def backfill(args):
                         stats["unsupported"] += 1
                         return
                     file = File(**row)
-                    description = await describe_remote(file, args.max_mib * 1024 * 1024)
+                    details = []
+                    description = await describe_remote(file, args.max_mib * 1024 * 1024, diagnostic=details.append)
                     if description is None:
                         stats["unavailable"] += 1
-                        print(f"[{file_id}] No reliable metadata within budget", flush=True)
+                        print(f"[{file_id}] No reliable metadata: " + "; ".join(details), flush=True)
                         return
                     if await asyncio.to_thread(write, file, description):
                         stats["updated"] += 1
-                        print(f"[{file_id}] {description}", flush=True)
+                        print(f"[{file_id}] {description} ({'; '.join(details)})", flush=True)
                     else:
                         stats["changed"] += 1
                 except Exception as exc:

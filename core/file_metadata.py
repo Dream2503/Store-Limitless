@@ -318,12 +318,12 @@ def media_description(stream, ext, size):
             frames = int.from_bytes(header[index+24:index+28],"little")
             if micros and frames:
                 seconds = micros*frames/1e6
-    if seconds is None:
+    if seconds is None or not math.isfinite(seconds) or seconds <= 0:
         import mutagen
         stream.seek(0)
         info = mutagen.File(stream)
         seconds = getattr(getattr(info,"info",None),"length",None)
-    return duration_label(seconds)
+    return duration_label(seconds) if seconds is not None and math.isfinite(seconds) and seconds > 0 else None
 
 
 def describe(stream, name, mime, size):
@@ -384,6 +384,7 @@ class RemoteMetadataReader(io.RawIOBase):
         self.cache = OrderedDict()
         self.urls = {}
         self.stopped = False
+        self.last_read_error = None
 
     def readable(self): return True
     def seekable(self): return True
@@ -424,6 +425,8 @@ class RemoteMetadataReader(io.RawIOBase):
         remaining = min(len(buffer),max(0,self.file.size-self.position))
         copied = 0
         while copied < remaining:
+            if self.stopped:
+                raise OSError("Metadata read cancelled")
             start = self.position // BLOCK * BLOCK
             block = self.cache.get(start)
             if block is None:
@@ -433,8 +436,11 @@ class RemoteMetadataReader(io.RawIOBase):
                 future = asyncio.run_coroutine_threadsafe(self.fetch(start,end),self.loop)
                 try:
                     block = future.result(timeout=35)
-                except BaseException:
+                except BaseException as exc:
                     future.cancel()
+                    self.last_read_error = type(exc).__name__
+                    if exc.__cause__ is not None:
+                        self.last_read_error += "/" + type(exc.__cause__).__name__
                     raise
                 if len(block) != end-start:
                     raise OSError("Incomplete metadata range")
@@ -451,20 +457,45 @@ class RemoteMetadataReader(io.RawIOBase):
         return copied
 
 
-async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET):
+async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None):
     category = kind(file.name,file.type)
+    report = diagnostic or (lambda message: None)
     if not category or not file.links_loaded:
         return None
     if category == "text" and file.size > budget:
+        report("Text exceeds inspection budget")
         return None
     reader = RemoteMetadataReader(file,asyncio.get_running_loop(),budget)
     def run():
-        with io.BufferedReader(reader,buffer_size=BLOCK) as stream:
+        stream = io.BufferedReader(reader,buffer_size=BLOCK)
+        try:
             return describe(stream,file.name,file.type,file.size)
+        finally:
+            stream.detach()
     async with inspection_slots(_REMOTE_SLOTS, 4):
         try:
-            return await asyncio.wait_for(asyncio.to_thread(run),timeout=120)
-        except Exception:
+            try:
+                result = await asyncio.wait_for(asyncio.to_thread(run),timeout=120)
+            except asyncio.TimeoutError:
+                # The parser thread may still be unwinding; do not share its reader.
+                report("Container parser timed out")
+                return None
+            except Exception as exc:
+                report("Container parser: " + type(exc).__name__)
+                result = None
+            if result is not None:
+                return result
+            if reader.last_read_error:
+                report("Discord range read: " + reader.last_read_error)
+            if category == "media" and reader.received < budget:
+                from core.metadata_probe import probe_remote_duration
+                seconds, reason = await probe_remote_duration(reader,file.name,file.type)
+                report(reason)
+                if seconds is not None:
+                    return duration_label(seconds)
+            if reader.received >= budget:
+                report("Network inspection budget exhausted")
             return None
         finally:
             reader.stopped = True
+            report(f"Read {reader.received:,} bytes from Discord")

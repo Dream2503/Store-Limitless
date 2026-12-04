@@ -144,7 +144,7 @@ When investigating a feature, use repository-wide search to find all references 
 - **File chunk references:** Login and explicit refresh query lightweight metadata and JSONB array counts only. Listing models are unloaded and carry a part count; never overwrite links from an unloaded model. Individual content operations hydrate the selected file, with owner/version-scoped Redis keys and expiry. ZIP folder selections hydrate selected entries; SQLite listing projections accept the new count field and legacy links. Normal startup skips schema DDL when direct pg_catalog row checks confirm the current schema. Do not use information_schema.columns or deparse defaults for the readiness probe; these may acquire application relation locks. Actual migrations retain bounded lock/statement waits. Desktop shutdown closes the PostgreSQL pool.
 - **Directory/file metadata cache policy:** User.get() and warm tree/directory reads remain cache-only. Explicit password login or GET /auth/tree?refresh=true rebuilds the account cache; additionally, after successful durable device-session authorization, a missing account cache is rebuilt through single-flight recovery so restarts do not require a login. Never recover metadata for an unauthenticated request. Ordinary navigation, reload, and upload completion must not rebuild a warm cache.
 - Keep upload job/session state consistent across creation, progress updates, completion, failure, cancellation, and cleanup.
-- Android's sidebar cache-clear action may remove only reusable downloaded chunks under `Storage.CACHE_DIR` (`transfer/cached/`). Never clear `redis.sqlite3`, its WAL/SHM files, backups, active per-job transfer staging, or upload/download session state as part of that action.
+- LOCAL desktop and Android sidebar cache-clear actions may remove only reusable downloaded chunks under `Storage.CACHE_DIR` (`transfer/cached/`). Never clear `redis.sqlite3`, its WAL/SHM files, backups, active per-job transfer staging, or upload/download session state as part of that action.
 - The clipboard backend document remains authoritative. Website and Android WebView clients maintain an account-scoped persistent IndexedDB snapshot, sync it after login and after the explicit PostgreSQL force-refresh action, and update it after clipboard mutations.
 - When changing a serialized structure, account for old values that may remain in Redis until expiry or are read by another running version.
 
@@ -280,6 +280,8 @@ Required maintenance procedure:
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
 ### Recent implementation notes
+
+- **2026-12-04:** Packaged LOCAL desktop runtime config explicitly exposes HOST_MODE. Show Clear cache on its matching local/LAN frontend and Android localhost only, confirm desktop requests and report reclaimed bytes, reject redirects and CLOUD backend DELETE /auth/cache. Preserve existing cache scope and native Android handling. Source-mode Vite and ordinary hosted clients do not expose the action. Live builds pending.
 
 - **2026-12-04:** Restrict Android Clear cache to localhost mode via the existing isHostedBackend bridge, hide on hosted/ordinary browser clients, guard the native entry and pin its DELETE request to LOCAL_API. Separate library metadata-save errors from pagination-load errors. Browser/APK runtime testing pending.
 

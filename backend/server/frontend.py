@@ -36,7 +36,7 @@ async def runtime_config(request: Request) -> Response:
         api_url = environ.get("STORELIMITLESS_API_URL", "http://127.0.0.1:8000")
 
     return Response(
-        content=(f"window.STORELIMITLESS_CONFIG = {{ API_URL: {json.dumps(api_url)} }};"),
+        content=f"window.STORELIMITLESS_CONFIG = {json.dumps({'API_URL': api_url, 'HOST_MODE': HOST})};",
         media_type="application/javascript",
         headers={"Cache-Control": "no-store"},
     )

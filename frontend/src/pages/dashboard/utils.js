@@ -218,14 +218,37 @@ export function compareFileIds(left, right) {
     return a < b ? -1 : 1;
 }
 
-// The native selector is authoritative on current APKs. Unknown modes fail closed.
-export function canClearLocalTransferCache() {
-    if (typeof window === "undefined") return false;
+// The native selector is authoritative on Android. Desktop LOCAL executables
+// explicitly advertise their mode through the server's runtime config.
+export function localTransferCacheMode() {
+    if (typeof window === "undefined") return null;
     const bridge = window.AndroidTransfers;
-    if (typeof bridge?.clearTransferCache !== "function" || typeof bridge.isHostedBackend !== "function") return false;
-    try {
-        return bridge.isHostedBackend() === false;
-    } catch {
-        return false;
+    if (bridge) {
+        try {
+            return typeof bridge.clearTransferCache === "function" &&
+                typeof bridge.isHostedBackend === "function" && bridge.isHostedBackend() === false
+                ? "android" : null;
+        } catch {
+            return null;
+        }
     }
+
+    if (window.STORELIMITLESS_CONFIG?.HOST_MODE !== "LOCAL") return null;
+    try {
+        const page = new URL(window.location.href);
+        const api = new URL(API_URL);
+        // The packaged LOCAL frontend and API share the browser's hostname.
+        // Never send a destructive request to the hosted gateway or tunnel.
+        if (page.protocol !== "http:" || page.port !== "5173" ||
+            api.protocol !== page.protocol || api.hostname !== page.hostname ||
+            api.port !== "8000" || api.username || api.password ||
+            api.pathname !== "/" || api.search || api.hash) return null;
+        return "desktop";
+    } catch {
+        return null;
+    }
+}
+
+export function canClearLocalTransferCache() {
+    return localTransferCacheMode() !== null;
 }

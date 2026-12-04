@@ -26,7 +26,7 @@ from backend.server.jwt_handler import OAuth2_scheme, get_current_user, get_curr
 from hashlib import sha256
 from hmac import compare_digest
 from backend.server.security import hash_password, verify_password
-from core.config import TRANSFER_PATH
+from core.config import HOST, TRANSFER_PATH
 from core.storage import Database, Storage
 from core.discord_storage import Discord
 from core.transfer import file_upload
@@ -214,8 +214,10 @@ async def get_metadata(user: User = Depends(get_current_user)) -> JSONResponse:
 
 @router.delete("/cache")
 async def clear_transfer_cache(user: User = Depends(get_current_user)) -> JSONResponse:
-    """Clear reusable downloaded storage chunks without touching SQLite or active transfers."""
+    """Clear reusable downloaded storage chunks only on a LOCAL backend."""
 
+    if HOST != "LOCAL":
+        raise HTTPException(status_code=403, detail="Cache clearing is available only on a local backend.")
     cleared_files, cleared_bytes = await Storage.clear_cache()
     write_log(
         "INFO",

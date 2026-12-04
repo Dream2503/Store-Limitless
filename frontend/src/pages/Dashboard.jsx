@@ -21,7 +21,7 @@ import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
 import {syncClipboardCache} from "./dashboard/clipboardCache.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
 import {drawerBackdropTap, drawerProgress, sidebarSwipe} from "./dashboard/mobileGestures.js";
-import {canClearLocalTransferCache, compareFileIds, decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, logoutAuthSession, makeSelectionViewKey, zipSelectionName} from "./dashboard/utils.js";
+import {localTransferCacheMode, compareFileIds, decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, logoutAuthSession, makeSelectionViewKey, zipSelectionName} from "./dashboard/utils.js";
 
 /** @typedef {"files" | "trash"} DashboardTab */
 /** @typedef {{icon: string, color: string}} FileIconStyle */
@@ -159,10 +159,46 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         }
     }, [fetchFiles]);
 
-    const handleClearTransferCache = useCallback(() => {
-        const bridge = window.AndroidTransfers;
-        if (!canClearLocalTransferCache()) return;
-        bridge.clearTransferCache(getToken() || "");
+    const cacheClearBusyRef = useRef(false);
+    const handleClearTransferCache = useCallback(async () => {
+        const mode = localTransferCacheMode();
+        if (!mode || cacheClearBusyRef.current) return;
+        const token = getToken();
+        if (mode === "android") {
+            window.AndroidTransfers.clearTransferCache(token || "");
+            return;
+        }
+        if (!token) {
+            window.alert("Sign in before clearing the transfer cache.");
+            return;
+        }
+        if (!window.confirm("Clear transfer cache?\n\nOnly reusable downloaded chunks on this local server will be removed. Stored files, backups, database records and active transfer staging are kept.")) return;
+        // Revalidate after confirmation and prevent duplicate DELETE requests.
+        if (localTransferCacheMode() !== "desktop" || token !== getToken()) return;
+        cacheClearBusyRef.current = true;
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 30000);
+        try {
+            const response = await fetch(API_URL + "/auth/cache", {
+                method: "DELETE",
+                headers: {Authorization: "Bearer " + token, Accept: "application/json"},
+                redirect: "error", cache: "no-store", signal: controller.signal,
+            });
+            const result = await response.json().catch(() => null);
+            if (!response.ok) throw new Error(typeof result?.detail === "string" ? result.detail : "HTTP " + response.status);
+            const count = Number(result?.cleared_files), bytes = Number(result?.cleared_bytes);
+            if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(bytes) || bytes < 0) {
+                throw new Error("The server did not return a valid cache-clear result.");
+            }
+            window.alert(count === 0 ? "Transfer cache is already empty." :
+                `Cleared ${count} cached chunks (${formatFileSize(bytes)}). Stored files and active transfer staging were kept.`);
+        } catch (error) {
+            window.alert(error.name === "AbortError" ? "Cache-clear request timed out. The server may still be completing it." :
+                "Could not clear transfer cache: " + (error.message || "Backend unavailable."));
+        } finally {
+            window.clearTimeout(timeout);
+            cacheClearBusyRef.current = false;
+        }
     }, []);
 
     // The dashboard stays mounted behind file previews to preserve the upload tray,

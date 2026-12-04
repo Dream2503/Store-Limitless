@@ -213,13 +213,13 @@ export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName,r
     useLayoutEffect(()=>{
         const node=viewport.current;
         if(!node||!data||width<=0)return;
+        if(resumeAppliedRef.current)return;
         const state=resumeState?.kind==="office"?resumeState:null;
         const targetZoom=state&&Number.isFinite(Number(state.zoom))?Math.max(0.5,Math.min(3,Number(state.zoom))):1;
         if(Math.abs(zoom-targetZoom)>0.001){
             setZoom(targetZoom);
             return;
         }
-        if(resumeAppliedRef.current)return;
         if(data.blocks){
             if(state?.unit==="document"){
                 const maximum=Math.max(0,node.scrollHeight-node.clientHeight);

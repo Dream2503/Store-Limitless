@@ -267,7 +267,7 @@ def start_redis_server() -> Popen[bytes] | None:
 
 
 def start_cloudflare_tunnel(service_url: str, label: str, *, stop_event: Event | None = None) -> tuple[Popen[str], str]:
-    """Start a Cloudflare Quick Tunnel and return its process and assigned public URL."""
+    """Retry Quick Tunnel provisioning until a URL is obtained or startup is cancelled."""
 
     if stop_event is not None and stop_event.is_set():
         raise InterruptedError("Tunnel startup cancelled")
@@ -352,6 +352,37 @@ def start_cloudflare_tunnel(service_url: str, label: str, *, stop_event: Event |
     if stop_event is not None and stop_event.is_set():
         raise InterruptedError("Tunnel startup cancelled")
 
+    attempt = 0
+    while True:
+        if stop_event is not None and stop_event.is_set():
+            raise InterruptedError("Tunnel startup cancelled")
+        attempt += 1
+        try:
+            return _provision_quick_tunnel_once(cloudflared, protocol, service_url, label, stop_event)
+        except (QuickTunnelProvisioningError, TimeoutError) as error:
+            if stop_event is not None and stop_event.is_set():
+                raise InterruptedError("Tunnel startup cancelled") from error
+            write_log(
+                "WARNING", Binaries, "START_CLOUDFLARE_TUNNEL", "server",
+                f"[Cloudflare:{label}] Attempt {attempt} failed: {error}. Retrying in 5 seconds...",
+            )
+            # No overall startup deadline or attempt limit. Only one process
+            # provisions at a time, and shutdown can interrupt the retry delay.
+            if stop_event is None:
+                sleep(5)
+            elif stop_event.wait(5):
+                raise InterruptedError("Tunnel startup cancelled") from error
+
+
+class QuickTunnelProvisioningError(RuntimeError):
+    """A cloudflared attempt exited before obtaining a public URL."""
+
+
+def _provision_quick_tunnel_once(
+    cloudflared: str, protocol: str, service_url: str, label: str, stop_event: Event | None,
+) -> tuple[Popen[str], str]:
+    from core.runtime import stop_process
+
     output: Queue[str] = Queue(maxsize=1)
     recent_output: deque[str] = deque(maxlen=40)
     process: Popen[str] = Popen(
@@ -398,56 +429,43 @@ def start_cloudflare_tunnel(service_url: str, label: str, *, stop_event: Event |
                     pass
 
     reader_thread: Thread = Thread(target=read_output, daemon=True)
-    reader_thread.start()
-    deadline = monotonic() + 60
+    keep_process = False
+    try:
+        reader_thread.start()
+        deadline = monotonic() + 60
 
-    while True:
-        if stop_event is not None and stop_event.is_set():
-            from core.runtime import stop_process
-            stop_process(process, timeout=2)
-            raise InterruptedError("Tunnel startup cancelled")
-        try:
-            public_url: str = output.get(timeout=min(0.5, max(0.01, deadline - monotonic())))
+        while True:
             if stop_event is not None and stop_event.is_set():
-                from core.runtime import stop_process
-                stop_process(process, timeout=2)
                 raise InterruptedError("Tunnel startup cancelled")
-            return process, public_url
 
-        except Empty:
+            try:
+                public_url = output.get(timeout=min(0.5, max(0.01, deadline - monotonic())))
+            except Empty:
+                public_url = None
+
+            if stop_event is not None and stop_event.is_set():
+                raise InterruptedError("Tunnel startup cancelled")
+
             if process.poll() is not None:
-                # Let the stdout reader consume the final buffered error lines
-                # before building the exception. Without this, the traceback only
-                # reports exit code 1 and hides the real DNS/TLS/edge failure.
                 reader_thread.join(timeout=2)
-                log_tail: str = "\n".join(recent_output).strip()
-                detail: str = (
-                    f"\nLast cloudflared output:\n{log_tail}"
-                    if log_tail
-                    else "\ncloudflared exited without writing diagnostic output."
+                log_tail = "\n".join(recent_output).strip().lower()
+                if "429" in log_tail or "too many requests" in log_tail:
+                    raise QuickTunnelProvisioningError("Quick Tunnel provisioning rate-limited (HTTP 429)")
+                raise QuickTunnelProvisioningError(
+                    f"cloudflared exited before a usable public URL (exit code {process.returncode})"
                 )
-                if "status 429" in log_tail.lower() or "too many requests" in log_tail.lower():
-                    raise RuntimeError(f"Cloudflare Quick Tunnel provisioning rate-limited (HTTP 429).{detail}")
-                raise RuntimeError(
-                    f"Cloudflare Tunnel for {label} exited before publishing a URL "
-                    f"(exit code {process.returncode}).{detail}\n"
-                    "For Google Colab, check that api.trycloudflare.com resolves and "
-                    "is reachable over HTTPS, and that outbound Cloudflare Tunnel "
-                    "edge traffic on TCP/UDP port 7844 is allowed."
-                )
+
+            if public_url is not None:
+                keep_process = True
+                return process, public_url
 
             if monotonic() >= deadline:
-                if process.poll() is None:
-                    process.terminate()
-
-                    try:
-                        process.wait(timeout=5)
-
-                    except TimeoutExpired:
-                        process.kill()
-                        process.wait()
-
-                raise TimeoutError(
-                    f"Could not obtain the public Cloudflare URL for {label} within 60 seconds. "
-                    "Check your internet connection and the Cloudflare Tunnel logs."
-                )
+                raise TimeoutError(f"No public Cloudflare URL received for {label} within 60 seconds")
+    finally:
+        if not keep_process:
+            # Always reap the unsuccessful attempt before starting another.
+            stop_process(process, timeout=2)
+            if reader_thread.is_alive():
+                reader_thread.join(timeout=2)
+            if process.stdout is not None and not reader_thread.is_alive():
+                process.stdout.close()

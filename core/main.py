@@ -5,14 +5,14 @@ from __future__ import annotations
 import subprocess
 import sys
 from ipaddress import IPv4Address
-from asyncio import CancelledError, Task, create_task, gather, run, sleep, to_thread, wait_for
+from asyncio import CancelledError, Task, create_task, gather, run, shield, sleep, to_thread, wait_for
 from os import environ, execv, kill, replace
 from pathlib import Path
 from shutil import which
 from signal import SIGTERM
 from subprocess import DEVNULL, STDOUT, Popen, run as subprocess_run
 from tempfile import gettempdir, mkdtemp
-from threading import Thread
+from threading import Event, Thread
 from typing import cast
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
@@ -247,7 +247,20 @@ async def main() -> None:
             raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
 
         if HOST == "CLOUD":
-            api_tunnel, api_url = await to_thread(start_cloudflare_tunnel, "http://127.0.0.1:8000", "API")
+            tunnel_stop = Event()
+            tunnel_task = create_task(to_thread(
+                start_cloudflare_tunnel, "http://127.0.0.1:8000", "API", stop_event=tunnel_stop,
+            ))
+            try:
+                api_tunnel, api_url = await shield(tunnel_task)
+            except CancelledError:
+                # Cancelling to_thread alone does not stop its worker. Signal
+                # the retry loop and reap even a tunnel returned during shutdown.
+                tunnel_stop.set()
+                result = await gather(tunnel_task, return_exceptions=True)
+                if result and isinstance(result[0], tuple):
+                    stop_process(result[0][0], timeout=2)
+                raise
             cloudflare_processes.append(api_tunnel)
             website_url = "https://storelimitless.vercel.app"
             environ["STORELIMITLESS_API_URL"] = api_url

@@ -120,6 +120,7 @@ async def link_upload(
         selected_http_files: set[int] | None = None,
         selected_playlist_videos: dict[int, str] | None = None,
         *, group_id: str | None = None, http_listing=None, http_checked: bool = False,
+        selected_drive_files: dict[int, tuple[str, str]] | None = None,
     verify_reserved_size: bool = False,
 ) -> AsyncGenerator[Progress]:
     """Import a direct URL, YouTube link, or selected torrent files into Discord storage."""
@@ -146,7 +147,7 @@ async def link_upload(
         is_torrent: bool = parsed.scheme.lower() == "magnet"
 
         if is_google_drive_folder_url(link):
-            async with aclosing(download_google_drive_folder(file, link, group_id=group_id)) as folder_stream:
+            async with aclosing(download_google_drive_folder(file, link, group_id=group_id, selected_files=selected_drive_files)) as folder_stream:
                 async for progress_value in folder_stream:
                     yield progress_value
 

@@ -554,6 +554,16 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                 return false;
             }
         }) : [];
+        const googleDriveFolderLinks = uploadMode === "link" ? links.map((value, index) => ({value, index})).filter(({value}) => {
+            try {
+                const parsed = new URL(value);
+                return ["http:", "https:"].includes(parsed.protocol)
+                    && parsed.hostname.toLowerCase().replace(/^www\./, "") === "drive.google.com"
+                    && /^\/drive\/folders\/[\w-]+(?:\/view)?\/?$/.test(parsed.pathname);
+            } catch {
+                return false;
+            }
+        }) : [];
         const httpDirectoryLinks = uploadMode === "link" ? links.map((value, index) => ({value, index})).filter(({value}) => {
             try {
                 const parsed = new URL(value);
@@ -563,8 +573,8 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             }
         }) : [];
 
-        if (youtubePlaylistLinks.length && links.length !== 1) {
-            setMessage("Submit one YouTube playlist per import task so you can select its videos.");
+        if ((youtubePlaylistLinks.length || googleDriveFolderLinks.length) && links.length !== 1) {
+            setMessage("Submit one Google Drive folder or YouTube playlist per import task so you can select its files.");
             setStatus("error");
             return;
         }
@@ -969,16 +979,17 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             // queue and replace the active tray item when their turn begins.
             if (modal) onClose?.(); else navigate(directoryToRoute(directory));
 
-            if ((torrentLinks.length === 1 || httpDirectoryLinks.length === 1 || youtubePlaylistLinks.length === 1) && links.length === 1) {
+            if ((torrentLinks.length === 1 || httpDirectoryLinks.length === 1 || youtubePlaylistLinks.length === 1 || googleDriveFolderLinks.length === 1) && links.length === 1) {
                 // Keep the existing single-torrent selection flow. Multi-link queues use
                 // the frontend's sequential worker below, including torrent magnets.
                 void (async () => {
                     try {
                         const isTorrentSelection = torrentLinks.length === 1;
                         const isPlaylistSelection = youtubePlaylistLinks.length === 1;
-                        const sourceLink = isTorrentSelection ? torrentLinks[0] : isPlaylistSelection ? youtubePlaylistLinks[0] : httpDirectoryLinks[0];
-                        const previewRoute = isTorrentSelection ? "torrent-preview" : isPlaylistSelection ? "youtube-playlist-preview" : "http-directory-preview";
-                        const sourceLabel = isTorrentSelection ? "torrent" : isPlaylistSelection ? "YouTube playlist" : "HTTP directory";
+                        const isDriveSelection = googleDriveFolderLinks.length === 1;
+                        const sourceLink = isTorrentSelection ? torrentLinks[0] : isPlaylistSelection ? youtubePlaylistLinks[0] : isDriveSelection ? googleDriveFolderLinks[0] : httpDirectoryLinks[0];
+                        const previewRoute = isTorrentSelection ? "torrent-preview" : isPlaylistSelection ? "youtube-playlist-preview" : isDriveSelection ? "google-drive-folder-preview" : "http-directory-preview";
+                        const sourceLabel = isTorrentSelection ? "torrent" : isPlaylistSelection ? "YouTube playlist" : isDriveSelection ? "Google Drive folder" : "HTTP directory";
                         await publishBatch({
                             status: "uploading",
                             message: `Inspecting ${sourceLabel}`,
@@ -1017,13 +1028,15 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         const previews = [{
                             link: sourceLink.value,
                             queueIndex: sourceLink.index,
-                            sourceType: isTorrentSelection ? "torrent" : isPlaylistSelection ? "youtube-playlist" : "http-directory",
+                            sourceType: isTorrentSelection ? "torrent" : isPlaylistSelection ? "youtube-playlist" : isDriveSelection ? "google-drive-folder" : "http-directory",
                             name: String(preview.name || sourceLabel),
                             files: preview.files.map((item) => ({
                                 index: Number(item.index),
                                 path: String(item.path || item.name || ""),
                                 name: String(item.name || item.path || "").split("/").pop(),
                                 size: Number(item.size) || 0,
+                                relative_path: String(item.relative_path || ""),
+                                ...(isDriveSelection ? {drive_id: String(item.drive_id || ""), size_known: item.size_known === true} : {}),
                                 ...(isPlaylistSelection ? {video_id: String(item.video_id || ""), duration: Number(item.duration) || 0} : {}),
                             })),
                         }];

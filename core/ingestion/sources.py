@@ -710,7 +710,8 @@ async def preview_torrent_files(link: str, timeout_seconds: int = 120) -> JsonOb
         if callable(padding_check) and padding_check(index):
             continue
         parts = torrent_relative_parts(str(torrent_files.file_path(index)))
-        entries.append({"index": index, "path": "/".join(parts), "size": int(torrent_files.file_size(index))})
+        display_parts = parts[1:] if len(parts) > 1 and parts[0] == str(info.name()) else parts
+        entries.append({"index": index, "path": "/".join(parts), "relative_path": "/".join(display_parts), "size": int(torrent_files.file_size(index))})
     return {"name": torrent_name, "files": entries}
 
 
@@ -961,7 +962,66 @@ def _download_google_drive_entry(
     return actual_path
 
 
-async def download_google_drive_folder(file: File, link: str, *, group_id: str | None = None) -> AsyncGenerator[Progress]:
+
+async def list_google_drive_folder(link: str) -> tuple[str, list[tuple[str, tuple[str, ...]]]]:
+    """Inspect public metadata only; gdown's path is relative to the folder root."""
+    folder_match = re.search(r"/drive/folders/([A-Za-z0-9_-]+)", urlparse(link).path)
+    if not is_google_drive_folder_url(link) or not folder_match:
+        raise ValueError("Invalid Google Drive folder URL")
+
+    entries = await to_thread(
+        gdown.download_folder,
+        url=link,
+        quiet=True,
+        skip_download=True,
+        use_cookies=False,
+    )
+    if not isinstance(entries, list):
+        raise OSError("Google Drive did not return a folder file listing")
+    root_name = safe_torrent_component(await to_thread(_public_google_drive_folder_title, link))
+    descriptors = []
+    for entry in entries:
+        file_id = str(getattr(entry, "id", "") or "")
+        raw_path = str(getattr(entry, "path", "") or "").replace(os.sep, "/")
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", file_id):
+            raise OSError("Google Drive returned an invalid file ID")
+        parts = tuple(safe_torrent_component(part) for part in torrent_relative_parts(raw_path))
+        descriptors.append((file_id, parts))
+    return root_name, descriptors
+
+
+async def preview_google_drive_folder(link: str) -> JsonObject:
+    """List selectable files without downloading payloads or creating directories."""
+    root_name, descriptors = await list_google_drive_folder(link)
+    return {
+        "name": root_name,
+        "source_type": "google-drive-folder",
+        "files": [
+            {"index": index, "drive_id": file_id, "path": "/".join(parts),
+             "relative_path": "/".join(parts), "name": parts[-1], "size": 0, "size_known": False}
+            for index, (file_id, parts) in enumerate(descriptors)
+        ],
+    }
+
+
+def select_google_drive_entries(entries: list[tuple[str, tuple[str, ...]]],
+                                selected: dict[int, tuple[str, str]] | None):
+    """Keep preview indexes stable and reject removed or ambiguous selections."""
+    if selected is None:
+        return [(index, file_id, parts) for index, (file_id, parts) in enumerate(entries)]
+    by_identity = {}
+    for file_id, parts in entries:
+        by_identity.setdefault((file_id, "/".join(parts)), []).append(parts)
+    result = []
+    for index, identity in sorted(selected.items()):
+        matches = by_identity.get(identity, [])
+        if len(matches) != 1:
+            raise ValueError("A selected Google Drive file changed or is no longer available; inspect the folder again")
+        result.append((index, identity[0], matches[0]))
+    return result
+
+
+async def download_google_drive_folder(file: File, link: str, *, group_id: str | None = None, selected_files: dict[int, tuple[str, str]] | None = None) -> AsyncGenerator[Progress]:
     """Admit each public Drive file independently using the global disk scheduler."""
 
     group_id = group_id or new_group_id()
@@ -1231,51 +1291,14 @@ async def download_google_drive_folder(file: File, link: str, *, group_id: str |
             )
 
     try:
-        try:
-            folder_match = re.search(r"/drive/folders/([A-Za-z0-9_-]+)", urlparse(link).path)
-            if not folder_match:
-                raise ValueError("Invalid Google Drive folder ID")
-            entries = await to_thread(
-                gdown.download_folder,
-                url="https://drive.google.com/drive/folders/" + folder_match.group(1),
-                output=f"{temp_dir}{os.sep}",
-                quiet=True,
-                skip_download=True,
-                use_cookies=False,
-            )
-        except TypeError as error:
-            raise RuntimeError("Google Drive folder ingestion requires gdown>=6.0.0") from error
-
-        if not isinstance(entries, list):
-            raise OSError("Google Drive did not return a folder file listing")
-
-        # gdown entry paths are relative to the submitted folder and generally omit
-        # the root name. Resolve the root from the public folder listing instead of
-        # accidentally treating the first file's parent directory as the root.
-        root_name = safe_torrent_component(await to_thread(_public_google_drive_folder_title, link))
+        root_name, entries = await list_google_drive_folder(link)
+        selected_entries = select_google_drive_entries(entries, selected_files)
         progress.name = root_name
         progress.message = "Creating directories"
         base_directory = cast("Directory", await Directory.get(file.username, did=file.directory_id))
         await ensure_torrent_directory(file.username, base_directory, (root_name,))
 
-        descriptors: list[tuple[object, tuple[str, ...], Directory]] = []
-        for index, entry in enumerate(entries):
-            file_id = str(getattr(entry, "id", "") or "")
-            raw_path = str(getattr(entry, "path", "") or "")
-            if not re.fullmatch(r"[A-Za-z0-9_-]+", file_id):
-                raise OSError("Google Drive returned an invalid file ID")
-            try:
-                raw_parts = torrent_relative_parts(raw_path)
-                # Some folder listings include the root prefix, while gdown's current
-                # public API normally returns paths relative to the selected folder.
-                if len(raw_parts) > 1 and raw_parts[0].casefold() == root_name.casefold():
-                    raw_parts = raw_parts[1:]
-                relative_parts = tuple(safe_torrent_component(part) for part in raw_parts)
-                if not relative_parts:
-                    raise ValueError("Google Drive returned an empty file path")
-            except ValueError as error:
-                raise OSError(f"Google Drive returned an unsafe path: {raw_path!r}") from error
-
+        for index, file_id, relative_parts in selected_entries:
             target_directory = await ensure_torrent_directory(
                 file.username,
                 base_directory,
@@ -1301,18 +1324,14 @@ async def download_google_drive_folder(file: File, link: str, *, group_id: str |
                 "message": "Queued for download",
             }
             items.append(item)
-            descriptors.append((entry, relative_parts, target_directory))
+            work_items.append((index, file_id, relative_parts, target_directory, item))
 
         progress.torrent_items = [dict(item) for item in items]
-        progress.message = "Downloading files" if entries else "Google Drive folder import complete"
-        if not entries:
+        progress.message = "Downloading files" if selected_entries else "Google Drive folder import complete"
+        if not selected_entries:
             refresh_snapshot("Google Drive folder import complete")
             yield progress
             return
-
-        for index, (entry, relative_parts, target_directory) in enumerate(descriptors):
-            file_id = str(getattr(entry, "id"))
-            work_items.append((index, file_id, relative_parts, target_directory, items[index]))
 
         for work in work_items:
             download_workers.append(start_group_member(group_id, work[4], lambda work=work: download_worker(work)))

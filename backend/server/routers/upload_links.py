@@ -26,7 +26,7 @@ from core.config import TRANSFER_PATH
 from core.storage import Database
 from core.transfer import file_upload, link_upload
 from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
-from core.ingestion.sources import preview_torrent_files, is_google_drive_folder_url
+from core.ingestion.sources import preview_torrent_files, is_google_drive_folder_url, preview_google_drive_folder
 from core.ingestion.groups import request_group_cancel
 from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
@@ -145,6 +145,17 @@ async def http_directory_preview(link: str, user: User = Depends(get_current_use
     ]
     return JSONResponse({"name": listing.root_name, "source_type": "http-directory", "files": files})
 
+@router.get("/google-drive-folder-preview")
+async def google_drive_folder_preview(link: str, user: User = Depends(get_current_user)) -> JSONResponse:
+    raw_link = perform_validation(link.strip(), "link")
+    if not is_google_drive_folder_url(raw_link):
+        raise HTTPException(status_code=400, detail="Expected a public Google Drive folder URL")
+    try:
+        return JSONResponse(await preview_google_drive_folder(raw_link))
+    except Exception as error:
+        raise HTTPException(status_code=422, detail="Could not inspect Google Drive folder: " + sanitize_sensitive_urls(str(error))) from error
+
+
 @router.get("/youtube-playlist-preview")
 async def youtube_playlist_preview(link: str, user: User = Depends(get_current_user)) -> JSONResponse:
     """Inspect public playlist metadata without downloading video payloads."""
@@ -180,6 +191,16 @@ async def upload_link(
     selected_http_files: set[int] | None = None
     selected_playlist_videos: dict[int, str] | None = None
     is_playlist = is_youtube_playlist(raw_link)
+    is_drive_folder = is_google_drive_folder_url(raw_link)
+    selected_drive_files: dict[int, tuple[str, str]] | None = None
+    if is_drive_folder and playlist_selection is not None:
+        if selected_files or selected_videos or playlist_selection.get("selected_videos") is not None:
+            raise HTTPException(status_code=400, detail="Invalid Google Drive selection")
+        selected_files = json.dumps(playlist_selection.get("selected_files"))
+    elif not is_playlist and playlist_selection is not None:
+        if selected_files or selected_videos or playlist_selection.get("selected_videos") is not None:
+            raise HTTPException(status_code=400, detail="Invalid file selection")
+        selected_files = json.dumps(playlist_selection.get("selected_files"))
     if is_playlist:
         try:
             if playlist_selection is not None:
@@ -188,7 +209,7 @@ async def upload_link(
             selected_playlist_videos = parse_playlist_selection(selected_files, selected_videos)
         except (ValueError, TypeError) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
-    elif selected_videos or playlist_selection is not None:
+    elif selected_videos:
         raise HTTPException(status_code=400, detail="Video selection requires a YouTube playlist")
     if is_magnet:
         query: dict[str, list[str]] = {cast("str", key.lower()): cast("list[str]", values) for key, values in parse_qs(parsed_link.query).items()}
@@ -214,7 +235,7 @@ async def upload_link(
         selected_http_files: set[int] | None = None
         link = perform_validation(raw_link, "link")
         parsed_link = urlsplit(link)
-        if selected_files and not is_playlist:
+        if selected_files and not is_playlist and not is_drive_folder:
             if parsed_link.scheme.lower() not in {"http", "https"} or not parsed_link.path.endswith("/"):
                 raise HTTPException(status_code=400, detail="File selection is only supported for HTTP directory links")
             try:
@@ -237,6 +258,22 @@ async def upload_link(
 
         if batch.get("cancelled") or batch.get("status") in {"cancelled", "completed", "error"}:
             raise HTTPException(status_code=409, detail="Upload task is no longer active")
+
+    if is_drive_folder and selected_files:
+        try:
+            indices = json.loads(selected_files)
+            if not isinstance(indices, list) or not indices or any(type(index) is not int or index < 0 for index in indices):
+                raise ValueError("Select at least one valid Google Drive file")
+            if not batch_id:
+                raise ValueError("Inspect the Google Drive folder before selecting files")
+            sources = batch.get("torrent_files", [])
+            if not isinstance(sources, list) or len(sources) != 1 or sources[0].get("sourceType") != "google-drive-folder" or sources[0].get("link") != raw_link:
+                raise ValueError("Google Drive folder preview does not match this import")
+            available = {int(entry["index"]): (str(entry["drive_id"]), str(entry["path"]))
+                         for entry in sources[0]["files"]}
+            selected_drive_files = {index: available[index] for index in indices}
+        except (TypeError, ValueError, KeyError, AttributeError) as error:
+            raise HTTPException(status_code=400, detail="Invalid or stale Google Drive selection; inspect the folder again") from error
 
     directory_obj: Directory | None = await Directory.get(user.username, path=Path(directory))
 
@@ -448,7 +485,7 @@ async def upload_link(
             # generator's finally block pauses/removes libtorrent and cancels uploads.
             async with aclosing(link_upload(file, download_link, selected_torrent_files, selected_http_files, selected_playlist_videos,
                                              group_id=job_id, http_listing=http_listing, http_checked=http_checked,
-                                             verify_reserved_size=verify_reserved_size)) as link_progress:
+                                             selected_drive_files=selected_drive_files, verify_reserved_size=verify_reserved_size)) as link_progress:
                 async for progress in link_progress:
                     latest_metadata = await get_upload_job_metadata(job_id)
 

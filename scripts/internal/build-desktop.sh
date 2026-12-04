@@ -48,6 +48,15 @@ else
     exit 1
 fi
 
+DESKTOP_HOSTS="${STORELIMITLESS_DESKTOP_HOSTS:-both}"
+case "$DESKTOP_HOSTS" in
+    both) SELECTED_HOSTS=(LOCAL CLOUD) ;;
+    local) SELECTED_HOSTS=(LOCAL) ;;
+    cloud) SELECTED_HOSTS=(CLOUD) ;;
+    *) die "Invalid STORELIMITLESS_DESKTOP_HOSTS: $DESKTOP_HOSTS" ;;
+esac
+if [[ "$DEFAULT_CLOUD_ONLY" == "1" ]]; then SELECTED_HOSTS=(CLOUD); fi
+
 if [[ "$BUILD_LINUX" != "1" && "$BUILD_WINDOWS" != "1" ]]; then
     die "Nothing to build. Select Linux, Windows, or both."
 fi
@@ -379,7 +388,7 @@ PY
     touch "$overlay_root/.ready"
 }
 
-for host in LOCAL CLOUD; do
+for host in "${SELECTED_HOSTS[@]}"; do
     if [[ "$BUILD_LINUX" == "1" && ( "$DEFAULT_CLOUD_ONLY" != "1" || "$host" == "CLOUD" ) ]]; then
         create_host_config_overlay linux "$host"
     fi
@@ -490,7 +499,8 @@ PY
 }
 
 echo
-echo "==> Checking React frontend build cache"
+if [[ " ${SELECTED_HOSTS[*]} " == *" LOCAL "* ]]; then
+    echo "==> Checking React frontend build cache"
 FRONTEND_BUILD_MARKER="$ROOT/build/frontend-desktop.sha256"
 FRONTEND_BUILD_FINGERPRINT="$(frontend_source_fingerprint)"
 if [[ -f "$FRONTEND_BUILD_MARKER" \
@@ -517,6 +527,9 @@ else
     printf '%s\n' "$FRONTEND_BUILD_FINGERPRINT" > "$FRONTEND_BUILD_MARKER"
 fi
 echo "==> Frontend build ready: $FRONTEND_DIST (runtime API configuration enabled)"
+else
+    echo "==> CLOUD-only packaging: no bundled frontend required"
+fi
 
 # --------------------------------------------------
 # Prepare the Linux Python/PyInstaller environment once before launching workers.
@@ -843,7 +856,7 @@ RUNNING_BUILDS=0
 # Interleave OS targets and enforce the worker limit before every launch.
 # This guarantees RUNNING_BUILDS never exceeds BUILD_JOBS, even when one worker
 # from the previous target pair is still running.
-for host in LOCAL CLOUD; do
+for host in "${SELECTED_HOSTS[@]}"; do
     if [[ "$BUILD_LINUX" == "1" && ( "$DEFAULT_CLOUD_ONLY" != "1" || "$host" == "CLOUD" ) ]]; then
         while (( RUNNING_BUILDS >= BUILD_JOBS )); do wait_for_one_build; done
         ( build_linux_variant "$host" ) &

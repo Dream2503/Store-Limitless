@@ -2,8 +2,9 @@
 # Unified StoreLimitless release builder.
 #
 # Public entry point:
-#   ./build.sh           Full desktop + Vercel frontend + Android release
-#   ./build.sh frontend  Vercel frontend + Android only; preserve desktop assets
+#   ./build.sh           Pull and build affected targets only
+#   ./build.sh all       Full desktop + Vercel frontend + Android release
+#   ./build.sh frontend  Vercel frontend only
 #   ./build.sh backend   All desktop variants + Android; leave Vercel unchanged
 #   ./build.sh android    Android APK only; preserve all other release assets
 #   ./build.sh proxy      Deploy only the Cloudflare CDN Worker
@@ -25,14 +26,39 @@ GITHUB_RELEASE_TAG="${GITHUB_RELEASE_TAG:-v$VERSION}"
 GITHUB_REPO="${GITHUB_REPO:-Dream2503/Store-Limitless}"
 LOG_FILE="$ROOT/build/logs/build.log"
 
-# Prevent another unified build/organizer from changing the same output paths
-# while an upload is reading a completed artifact.
-case "${1:-all}" in
-    all|frontend|backend|android|web|organize)
-        mkdir -p "$ROOT/build"
-        command -v flock >/dev/null 2>&1 || { echo "flock is required for safe concurrent build/upload coordination." >&2; exit 1; }
-        exec 9>"$ROOT/build/unified-build.lock"
-        flock -n 9 || { echo "Another StoreLimitless build or organizer is running." >&2; exit 1; }
+# Hold the same lock across pull, re-execution and all selected builds.
+case "${1:-auto}" in
+    auto|all|frontend|backend|android|web|proxy|organize)
+        if [[ "${STORELIMITLESS_PULL_ROOT:-}" == "$ROOT" ]]; then
+            BEFORE_PULL="$STORELIMITLESS_BEFORE_PULL"
+            unset STORELIMITLESS_PULL_ROOT STORELIMITLESS_BEFORE_PULL
+            flock -n 9 || { echo "Build lock was lost." >&2; exit 1; }
+        else
+            mkdir -p "$ROOT/build/logs"
+            command -v flock >/dev/null 2>&1 || { echo "flock is required." >&2; exit 1; }
+            exec 9>"$ROOT/build/unified-build.lock"
+            flock -n 9 || { echo "Another StoreLimitless build or organizer is running." >&2; exit 1; }
+            if [[ "${1:-auto}" != "organize" && "$#" -le 1 ]]; then
+                if ! git -C "$ROOT" diff --quiet HEAD --; then
+                    echo "Tracked local changes exist. Commit or stash them before building; nothing was overwritten." >&2
+                    exit 1
+                fi
+                BEFORE_PULL="$(git -C "$ROOT" rev-parse HEAD)"
+                export VERSION GITHUB_REPO GITHUB_RELEASE_TAG
+                python3 "$ROOT/scripts/internal/build-plan.py" init "$ROOT" "$BEFORE_PULL"
+                case "${BUILD_PULL:-1}" in
+                    1)
+                        echo "==> git pull --ff-only"
+                        git -C "$ROOT" pull --ff-only 2>&1 | tee -a "$LOG_FILE"
+                        ;;
+                    0) echo "==> BUILD_PULL=0: using current checkout" ;;
+                    *) echo "BUILD_PULL must be 0 or 1." >&2; exit 1 ;;
+                esac
+                # A pull may update this very script or the planner.
+                export STORELIMITLESS_PULL_ROOT="$ROOT" STORELIMITLESS_BEFORE_PULL="$BEFORE_PULL"
+                exec bash "$ROOT/build.sh" "$@"
+            fi
+        fi
         ;;
 esac
 
@@ -127,9 +153,6 @@ if [[ "${1:-}" == "organize" && "$#" == 1 ]]; then
     organize_local_layout
     exit 0
 fi
-if [[ "$#" -le 1 ]]; then
-    case "${1:-all}" in all|frontend|backend|android) organize_local_layout ;; esac
-fi
 mkdir -p "$ROOT/build/logs"
 exec > >(tee -a "$LOG_FILE") 2>&1
 
@@ -163,14 +186,17 @@ usage() {
     cat <<'USAGE'
 Usage:
   ./build.sh
-      Build Linux LOCAL/CLOUD and Windows LOCAL/CLOUD executables,
-      deploy the Vercel frontend, build Android, and validate all five local artifacts (upload each immediately when permitted).
+      Pull the tracked Git branch, then build only affected targets.
+      Retry unfinished targets; exit if there is nothing to build.
+
+  ./build.sh all
+      Explicit full desktop + Android + website release.
 
   ./build.sh web
       Deploy only the Vercel website; do not rebuild or upload binaries.
 
   ./build.sh frontend
-      Deploy the Vercel frontend and build Android; preserve desktop artifacts.
+      Deploy only the Vercel frontend; same as web.
 
   ./build.sh backend
       Build all four Linux/Windows executables, leave Vercel unchanged,
@@ -192,63 +218,67 @@ Environment overrides:
   GITHUB_REPO=Dream2503/Store-Limitless
   BUILD_JOBS=4 (desktop PyInstaller workers; defaults to all four variants concurrently)
   BUILD_PUBLISH=auto (publish to writable public or private repositories; 0 = local output, 1 = require publication)
+  BUILD_PULL=0 (optional: skip git pull and use the current checkout)
 USAGE
 }
 
-MODE="all"
-if [[ "$#" -gt 1 ]]; then
-    usage
-    die "Specify at most one mode."
-fi
-if [[ "$#" -eq 1 ]]; then
-    MODE="$1"
-fi
-
+MODE="${1:-auto}"
+if [[ "$#" -gt 1 ]]; then usage; die "Specify at most one mode."; fi
 case "$MODE" in
-    all)
-        BUILD_DESKTOP=1
-        VERCEL_MODE="frontend"
-        PUBLISH_ALL=1
-        ;;
-    web)
-        BUILD_DESKTOP=0
-        VERCEL_MODE="frontend"
-        PUBLISH_ALL=0
-        ;;
-    frontend)
-        BUILD_DESKTOP=0
-        VERCEL_MODE="frontend"
-        PUBLISH_ALL=0
-        ;;
-    backend)
-        BUILD_DESKTOP=1
-        VERCEL_MODE=""
-        PUBLISH_ALL=1
-        ;;
-    proxy)
-        # Dispatch before desktop/Android prerequisites or GitHub release checks.
-        log "Deploying Cloudflare CDN Worker"
-        DEPLOY_PYTHON="${STORELIMITLESS_DEPLOY_PYTHON:-python3}"
-        if [[ -z "${STORELIMITLESS_DEPLOY_PYTHON:-}" && -x "$ROOT/.venv/bin/python" ]]; then
-            DEPLOY_PYTHON="$ROOT/.venv/bin/python"
-        fi
-        "$DEPLOY_PYTHON" "$ROOT/scripts/internal/deploy-cloudflare.py"
-        exit 0
-        ;;
-    android)
-        BUILD_DESKTOP=0
-        VERCEL_MODE=""
-        PUBLISH_ALL=0
-        ;;
-    -h|--help|help)
-        usage
-        exit 0
-        ;;
-    *)
-        usage
-        die "Unknown build mode '$MODE'. Use no argument, 'frontend', 'backend', 'proxy', 'android', 'web', or 'organize'."
-        ;;
+    auto|all|web|frontend|backend|android|proxy) ;;
+    -h|--help|help) usage; exit 0 ;;
+    *) usage; die "Unknown build mode '$MODE'." ;;
 esac
+BUILD_HEAD="$(git -C "$ROOT" rev-parse HEAD)"
+PLAN="$ROOT/scripts/internal/build-plan.py"
+export VERSION GITHUB_REPO GITHUB_RELEASE_TAG
+log "Git changes: ${BEFORE_PULL:0:12} -> ${BUILD_HEAD:0:12}"
+git -C "$ROOT" diff --name-status --no-renames "$BEFORE_PULL" "$BUILD_HEAD" --
+if [[ "$MODE" == "auto" ]]; then
+    TARGETS="$(python3 "$PLAN" plan "$ROOT" "$BUILD_HEAD")"
+else
+    case "$MODE" in
+        all) TARGETS="desktop-local desktop-cloud android web" ;;
+        frontend|web) TARGETS="web" ;;
+        backend) TARGETS="desktop-local desktop-cloud android" ;;
+        android) TARGETS="android" ;;
+        proxy) TARGETS="proxy" ;;
+    esac
+fi
+if [[ -z "$TARGETS" ]]; then
+    log "Already up to date; no affected or unfinished build targets."
+    exit 0
+fi
+log "Selected targets: $TARGETS"
+BUILD_LOCAL=0 BUILD_CLOUD=0 BUILD_ANDROID=0 BUILD_PROXY=0 BUILD_DESKTOP=0
+VERCEL_MODE=""
+for target in $TARGETS; do
+    case "$target" in
+        desktop-local) BUILD_LOCAL=1; BUILD_DESKTOP=1 ;;
+        desktop-cloud) BUILD_CLOUD=1; BUILD_DESKTOP=1 ;;
+        android) BUILD_ANDROID=1 ;;
+        web) VERCEL_MODE="frontend" ;;
+        proxy) BUILD_PROXY=1 ;;
+        *) die "Unexpected target '$target'" ;;
+    esac
+done
+if [[ "$BUILD_DESKTOP" == "1" || "$BUILD_ANDROID" == "1" ]]; then organize_local_layout; fi
+
+mark_targets() {
+    python3 "$PLAN" mark "$ROOT" "$BUILD_HEAD" "$@"
+}
+deploy_proxy_and_mark() {
+    local deploy_python="${STORELIMITLESS_DEPLOY_PYTHON:-python3}"
+    if [[ -z "${STORELIMITLESS_DEPLOY_PYTHON:-}" && -x "$ROOT/.venv/bin/python" ]]; then
+        deploy_python="$ROOT/.venv/bin/python"
+    fi
+    "$deploy_python" "$ROOT/scripts/internal/deploy-cloudflare.py" || return $?
+    mark_targets proxy
+}
+deploy_web_and_mark() {
+    bash "$VERCEL_BUILDER" frontend "$ROOT" || return $?
+    mark_targets web
+}
 
 [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] \
     || die "Invalid VERSION '$VERSION'."
@@ -259,19 +289,15 @@ DESKTOP_BUILDER="$ROOT/scripts/internal/build-desktop.sh"
 VERCEL_BUILDER="$ROOT/scripts/internal/build-vercel.sh"
 ANDROID_BUILDER="$ROOT/scripts/internal/build-android.sh"
 
-if [[ "$MODE" == "web" ]]; then
-    [[ -f "$VERCEL_BUILDER" ]] || die "Missing Vercel builder."
-    PUBLISH_RELEASE=0
-else
-for script in "$DESKTOP_BUILDER" "$VERCEL_BUILDER" "$ANDROID_BUILDER"; do
-    [[ -f "$script" ]] || die "Required internal builder is missing: $script"
-done
-[[ -f "$ROOT/core/utils/env.py" ]] || die "Missing core/utils/env.py."
-[[ -f "$ROOT/android/build_android.py" ]] || die "Missing android/build_android.py."
-
-for tool in bash python3 git; do
-    command -v "$tool" >/dev/null 2>&1 || die "Required tool '$tool' is missing."
-done
+[[ "$BUILD_DESKTOP" == "0" || -f "$DESKTOP_BUILDER" ]] || die "Missing desktop builder."
+[[ -z "$VERCEL_MODE" || -f "$VERCEL_BUILDER" ]] || die "Missing Vercel builder."
+[[ "$BUILD_ANDROID" == "0" || -f "$ANDROID_BUILDER" ]] || die "Missing Android builder."
+PUBLISH_RELEASE=0
+if [[ "$BUILD_DESKTOP" == "1" || "$BUILD_ANDROID" == "1" ]]; then
+    [[ -f "$ROOT/core/utils/env.py" ]] || die "Missing core/utils/env.py."
+    for tool in bash python3 git; do
+        command -v "$tool" >/dev/null 2>&1 || die "Required tool '$tool' is missing."
+    done
 
 # The operator explicitly permits public or private release publication.
 # Packaged credentials are extractable; use BUILD_PUBLISH=0 for local-only builds.
@@ -419,15 +445,8 @@ prepare_frontend_dependencies() {
     export STORELIMITLESS_FRONTEND_DEPS_READY=1
 }
 
-if [[ "$BUILD_DESKTOP" == "1" || -n "$VERCEL_MODE" || "$MODE" == "android" ]]; then
+if [[ "$BUILD_LOCAL" == "1" || -n "$VERCEL_MODE" || "$BUILD_ANDROID" == "1" ]]; then
     prepare_frontend_dependencies
-fi
-
-if [[ "$MODE" == "web" ]]; then
-    log "Deploying only the Vercel website; existing release artifacts remain untouched"
-    bash "$VERCEL_BUILDER" frontend "$ROOT"
-    log "Website deployment completed"
-    exit 0
 fi
 
 linux_asset() {
@@ -445,54 +464,25 @@ windows_asset() {
 APK_ASSET="$ROOT/build/releases/android/StoreLimitless.apk"
 
 desktop_release_assets() {
-    printf '%s\n' \
-        "$(linux_asset LOCAL)" \
-        "$(linux_asset CLOUD)" \
-        "$(windows_asset LOCAL)" \
-        "$(windows_asset CLOUD)"
-}
-
-validate_existing_desktop_release_assets() {
-    local asset
-    local names
-    local -a expected=()
-
-    while IFS= read -r asset; do
-        [[ -n "$asset" ]] && expected+=("${asset##*/}")
-    done < <(desktop_release_assets)
-
-    if ! names="$(gh release view "$GITHUB_RELEASE_TAG" --repo "$GITHUB_REPO" --json assets --jq '.assets[].name' 2>/dev/null)"; then
-        die "Frontend-only mode does not rebuild desktop binaries. GitHub release '$GITHUB_RELEASE_TAG' must already exist with all four Linux/Windows assets. Run './build.sh' once first."
+    if [[ "$BUILD_LOCAL" == "1" ]]; then
+        printf '%s\n' "$(linux_asset LOCAL)" "$(windows_asset LOCAL)"
     fi
-
-    for asset in "${expected[@]}"; do
-        grep -Fqx -- "$asset" <<< "$names" \
-            || die "Frontend-only mode will preserve desktop assets, but '$asset' is missing from release '$GITHUB_RELEASE_TAG'. Run './build.sh' to create the complete release."
-    done
+    if [[ "$BUILD_CLOUD" == "1" ]]; then
+        printf '%s\n' "$(linux_asset CLOUD)" "$(windows_asset CLOUD)"
+    fi
+    return 0
 }
 
 validate_desktop_outputs() {
-    local linux_local linux_cloud windows_local windows_cloud
-
-    linux_local="$(linux_asset LOCAL)"
-    linux_cloud="$(linux_asset CLOUD)"
-    windows_local="$(windows_asset LOCAL)"
-    windows_cloud="$(windows_asset CLOUD)"
-
-    for asset in "$linux_local" "$linux_cloud" "$windows_local" "$windows_cloud"; do
+    local asset
+    while IFS= read -r asset; do
         [[ -s "$asset" ]] || die "Desktop release artifact is missing or empty: $asset"
-    done
-
-    file "$linux_local" | grep -q 'ELF .* executable' \
-        || die "Linux LOCAL artifact is not an ELF executable: $linux_local"
-    file "$linux_cloud" | grep -q 'ELF .* executable' \
-        || die "Linux CLOUD artifact is not an ELF executable: $linux_cloud"
-    file "$windows_local" | grep -qi 'PE32' \
-        || die "Windows LOCAL artifact is not a PE executable: $windows_local"
-    file "$windows_cloud" | grep -qi 'PE32' \
-        || die "Windows CLOUD artifact is not a PE executable: $windows_cloud"
-
-    log "All four Linux/Windows release artifacts passed file-type validation"
+        case "$asset" in
+            *.exe) file "$asset" | grep -qi 'PE32' || die "Invalid Windows artifact: $asset" ;;
+            *) file "$asset" | grep -q 'ELF .* executable' || die "Invalid Linux artifact: $asset" ;;
+        esac
+    done < <(desktop_release_assets)
+    log "Selected desktop artifacts passed file-type validation"
 }
 
 validate_android_output() {
@@ -554,12 +544,12 @@ verify_release_has_assets() {
     local name
     local -a expected=()
 
-    if [[ "$PUBLISH_ALL" == "1" ]]; then
+    if [[ "$BUILD_DESKTOP" == "1" ]]; then
         while IFS= read -r asset; do
             [[ -n "$asset" ]] && expected+=("${asset##*/}")
         done < <(desktop_release_assets)
     fi
-    expected+=("StoreLimitless.apk")
+    if [[ "$BUILD_ANDROID" == "1" ]]; then expected+=("StoreLimitless.apk"); fi
 
     names="$(gh release view "$GITHUB_RELEASE_TAG" --repo "$GITHUB_REPO" --json assets --jq '.assets[].name')"
     for name in "${expected[@]}"; do
@@ -666,13 +656,6 @@ printf 'Version: %s\n' "$VERSION"
 printf 'Release: %s\n' "$GITHUB_RELEASE_TAG"
 printf 'Target:  %s\n' "$GITHUB_REPO"
 
-if [[ "$MODE" == "frontend" && "$PUBLISH_RELEASE" == "1" ]]; then
-    # Do this before deployment/building so frontend mode cannot create a
-    # partial release or accidentally claim that desktop assets were rebuilt.
-    validate_existing_desktop_release_assets
-fi
-
-
 # Set up the release once, before any producer can signal readiness.
 UPLOAD_PID=""
 STORELIMITLESS_READY_DIR=""
@@ -681,10 +664,10 @@ if [[ "$PUBLISH_RELEASE" == "1" ]]; then
     STORELIMITLESS_READY_DIR="$(mktemp -d "$ROOT/build/release-ready.XXXXXX")"
     export STORELIMITLESS_READY_DIR
     RELEASE_ASSETS=()
-    if [[ "$PUBLISH_ALL" == "1" ]]; then
+    if [[ "$BUILD_DESKTOP" == "1" ]]; then
         mapfile -t RELEASE_ASSETS < <(desktop_release_assets)
     fi
-    RELEASE_ASSETS+=("$APK_ASSET")
+    if [[ "$BUILD_ANDROID" == "1" ]]; then RELEASE_ASSETS+=("$APK_ASSET"); fi
     upload_ready_assets "${RELEASE_ASSETS[@]}" &
     UPLOAD_PID=$!
 fi
@@ -724,25 +707,14 @@ wait_for_workers() {
 }
 
 if [[ "$BUILD_DESKTOP" == "1" ]]; then
-    log "Scheduling all four Linux/Windows LOCAL/CLOUD builds"
-    start_worker "Desktop Linux/Windows builds" bash "$DESKTOP_BUILDER" 1 1
-else
-    if [[ "$MODE" == "frontend" ]]; then
-        log "Frontend-only mode: leaving Linux and Windows artifacts untouched"
-    elif [[ "$MODE" == "android" ]]; then
-        log "Android-only mode: skipping desktop builds and the Vercel frontend"
-    fi
+    DESKTOP_HOSTS="both"
+    if [[ "$BUILD_LOCAL" == "1" && "$BUILD_CLOUD" == "0" ]]; then DESKTOP_HOSTS="local"; fi
+    if [[ "$BUILD_LOCAL" == "0" && "$BUILD_CLOUD" == "1" ]]; then DESKTOP_HOSTS="cloud"; fi
+    start_worker "Desktop Linux/Windows ($DESKTOP_HOSTS)" env STORELIMITLESS_DESKTOP_HOSTS="$DESKTOP_HOSTS" bash "$DESKTOP_BUILDER" 1 1
 fi
-
-if [[ -n "$VERCEL_MODE" ]]; then
-    log "Scheduling Vercel frontend deployment"
-    start_worker "Vercel frontend deployment" bash "$VERCEL_BUILDER" "$VERCEL_MODE" "$ROOT"
-else
-    log "Backend/Android mode: leaving the Vercel frontend unchanged"
-fi
-
-log "Scheduling Android release APK build"
-start_worker "Android APK build" build_android_and_signal
+if [[ -n "$VERCEL_MODE" ]]; then start_worker "Vercel frontend deployment" deploy_web_and_mark; fi
+if [[ "$BUILD_ANDROID" == "1" ]]; then start_worker "Android APK build" build_android_and_signal; fi
+if [[ "$BUILD_PROXY" == "1" ]]; then start_worker "Cloudflare CDN Worker deployment" deploy_proxy_and_mark; fi
 
 BUILD_STATUS=0
 wait_for_workers || BUILD_STATUS=$?
@@ -761,13 +733,19 @@ fi
 if [[ "$BUILD_DESKTOP" == "1" ]]; then
     validate_desktop_outputs
 fi
-validate_android_output
+if [[ "$BUILD_ANDROID" == "1" ]]; then validate_android_output; fi
 
 if [[ "$PUBLISH_RELEASE" == "1" ]]; then
     verify_release_has_assets
-else
+elif [[ "$BUILD_DESKTOP" == "1" || "$BUILD_ANDROID" == "1" ]]; then
     log "Build artifacts retained locally; no GitHub release assets uploaded."
 fi
+# Record completion only after validation and selected release uploads succeed.
+completed=()
+if [[ "$BUILD_LOCAL" == "1" ]]; then completed+=(desktop-local); fi
+if [[ "$BUILD_CLOUD" == "1" ]]; then completed+=(desktop-cloud); fi
+if [[ "$BUILD_ANDROID" == "1" ]]; then completed+=(android); fi
+if (( ${#completed[@]} )); then mark_targets "${completed[@]}"; fi
 
 printf '\n\033[1;32m============================================================\033[0m\n'
 printf '\033[1;32m StoreLimitless %s build completed\033[0m\n' "$MODE"
@@ -775,8 +753,8 @@ printf '\033[1;32m============================================================\0
 if [[ "$PUBLISH_RELEASE" == "1" ]]; then
     printf 'GitHub release: https://github.com/%s/releases/tag/%s\n' "$GITHUB_REPO" "$GITHUB_RELEASE_TAG"
 fi
-printf 'Android APK:    %s\n' "$APK_ASSET"
-if [[ "$PUBLISH_ALL" == "1" ]]; then
+if [[ "$BUILD_ANDROID" == "1" ]]; then printf 'Android APK:    %s\n' "$APK_ASSET"; else printf 'Android APK:    unchanged\n'; fi
+if [[ "$BUILD_DESKTOP" == "1" ]]; then
     printf 'Desktop assets:\n'
     desktop_release_assets | sed 's/^/  /'
 else

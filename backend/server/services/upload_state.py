@@ -360,7 +360,7 @@ async def wait_for_all_chunks(job_id: str, file: File) -> None:
     session_key = upload_session_key(job_id)
 
     while True:
-        job_metadata = await get_upload_job_metadata(job_id)
+        job_metadata = await Redis.retry_transient(get_upload_job_metadata, job_id)
         if not job_metadata:
             raise RuntimeError("Upload job no longer exists")
         if job_metadata.get("cancelled"):
@@ -368,7 +368,7 @@ async def wait_for_all_chunks(job_id: str, file: File) -> None:
         if job_metadata.get("failed"):
             raise RuntimeError("Upload failed: browser transfer stopped")
 
-        state = await Redis.get_json(session_key)
+        state = await Redis.retry_transient(Redis.get_json, session_key)
         if not isinstance(state, dict):
             raise RuntimeError("Upload session state is missing")
 
@@ -1582,13 +1582,13 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
     )
 
     try:
-        session_state: object | None = await Redis.get_json(upload_session_key(job_id))
+        session_state: object | None = await Redis.retry_transient(Redis.get_json, upload_session_key(job_id))
         download_total = int(session_state.get("total") or 0) if isinstance(session_state, dict) else 0
 
         async def pause_requested() -> bool:
             """Read the child job's authoritative pause flag for the provider scheduler."""
 
-            latest_metadata = await get_upload_job_metadata(job_id)
+            latest_metadata = await Redis.retry_transient(get_upload_job_metadata, job_id)
             if latest_metadata and latest_metadata.get("cancelled"):
                 raise CancelledError
             return bool(latest_metadata and latest_metadata.get("paused"))
@@ -1604,7 +1604,7 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
                 pause_check=pause_requested,
         )) as upload_stream:
             async for progress in upload_stream:
-                latest_metadata = await get_upload_job_metadata(job_id)
+                latest_metadata = await Redis.retry_transient(get_upload_job_metadata, job_id)
 
                 if latest_metadata and latest_metadata.get("cancelled"):
                     raise RuntimeError("Upload cancelled")
@@ -1614,7 +1614,7 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
                     progress.upload_speed = 0
                     progress.download_speed = 0
 
-                await Redis.set(job_id, progress)
+                await Redis.retry_transient(Redis.set, job_id, progress)
 
         if producer_task.done() and not producer_task.cancelled():
             producer_error: BaseException | None = producer_task.exception()

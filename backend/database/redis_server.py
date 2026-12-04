@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from asyncio import to_thread, Lock
+from asyncio import to_thread, Lock, sleep
 from hashlib import sha256
 from datetime import datetime
 from time import monotonic, time
@@ -165,14 +165,22 @@ class Redis:
 
         import redis.asyncio
 
-        cls.redis = redis.asyncio.Redis.from_url("redis://localhost:6379", decode_responses=True)
+        # redis-py 8 defaults to a fail-fast pool of 100 connections. Many
+        # concurrent files plus polling and storage workers can exhaust it.
+        # Grow on demand and wait asynchronously for an available connection
+        # rather than failing an upload or opening unlimited sockets.
+        pool = redis.asyncio.BlockingConnectionPool.from_url(
+            "redis://localhost:6379", decode_responses=True,
+            max_connections=256, timeout=None,
+        )
+        cls.redis = redis.asyncio.Redis.from_pool(pool)
         try:
             await cls.redis.ping()
         except Exception as error:
             write_log("ERROR", Database, "REDIS", "server", f"Connection check failed error={type(error).__name__}: {str(error)[:250]}")
             raise
 
-        write_log("INFO", Database, "REDIS", "server", "Connected and PING succeeded")
+        write_log("INFO", Database, "REDIS", "server", "Connected; shared blocking pool capacity=256, acquisition deadline=none")
 
     @classmethod
     async def close(cls) -> None:
@@ -181,6 +189,32 @@ class Redis:
         await cls.redis.aclose()
         from core.storage import Database
         write_log("INFO", Database, "REDIS", "server", "Connection pool closed")
+
+    @staticmethod
+    def is_transient_error(error: BaseException) -> bool:
+        # Android uses SQLite instead of redis-py. Do not add a dependency there.
+        try:
+            from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError, AuthenticationError
+        except ImportError:
+            return False
+        return isinstance(error, (RedisConnectionError, RedisTimeoutError)) and not isinstance(error, AuthenticationError)
+
+    @classmethod
+    async def retry_transient(cls, operation, *args, **kwargs):
+        """Retry safe reads/idempotent writes without an overall deadline.
+
+        Never use this for non-idempotent database commits, counters or lock
+        acquisition. asyncio cancellation is deliberately not caught.
+        """
+        delay = 0.25
+        while True:
+            try:
+                return await operation(*args, **kwargs)
+            except Exception as error:
+                if not cls.is_transient_error(error):
+                    raise
+                await sleep(delay)
+                delay = min(delay * 2, 5.0)
 
     @classmethod
     async def get_json(cls, key: str) -> object | None:

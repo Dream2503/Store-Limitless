@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from errno import ENOSPC, EDQUOT
 from asyncio import CancelledError, Task, create_task, shield, wait_for
 from contextlib import aclosing
 from datetime import datetime, timezone
@@ -504,9 +505,32 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
     last_progress_persist: float = 0.0
     progress_key = upload_chunk_progress_key(job_id)
 
+    async def discard_display_progress() -> None:
+        # Display telemetry must never mask the original chunk error.
+        try:
+            await Redis.redis.hdel(progress_key, str(offset))
+        except Exception as error:
+            if not Redis.is_transient_error(error):
+                raise
+
+    async def update_display_progress(position: int) -> None:
+        try:
+            await Redis.redis.hset(progress_key, str(offset), str(min(total, position)))
+            await Redis.redis.expire(progress_key, 60 * 60)
+        except Exception as error:
+            if not Redis.is_transient_error(error):
+                raise
+
+    async def note_activity(timestamp: float | None = None) -> None:
+        try:
+            await touch_upload_activity(job_id, timestamp)
+        except Exception as error:
+            if not Redis.is_transient_error(error):
+                raise
+
     try:
         # Track authenticated body activity for diagnostics, not session expiry.
-        await touch_upload_activity(job_id)
+        await note_activity()
         last_activity_heartbeat = time()
 
         async with aiofiles.open(file_path, "r+b") as buffer:
@@ -547,13 +571,12 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
                 # entire request. Persist partial receive progress at 10 Hz per chunk,
                 # matching the active dashboard's 100 ms batch polling interval.
                 if current_time - last_progress_persist >= 0.1:
-                    await Redis.redis.hset(progress_key, str(offset), str(min(total, position)))
-                    await Redis.redis.expire(progress_key, 60 * 60)
+                    await update_display_progress(position)
                     last_progress_persist = current_time
 
                 # Keep an activity timestamp for diagnostics during long requests.
                 if current_time - last_activity_heartbeat >= 5:
-                    await touch_upload_activity(job_id, current_time)
+                    await note_activity(current_time)
                     last_activity_heartbeat = current_time
 
             # Flush once after the complete HTTP range has arrived. In-flight progress
@@ -565,38 +588,42 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
                 await drain_task(flushing)
                 raise
     except CancelledError:
-        await Redis.redis.hdel(progress_key, str(offset))
+        await discard_display_progress()
         raise
     except ClientDisconnect:
         # Pause aborts in-flight XHRs. Drop their temporary display progress so a
         # partial request is not mistaken for bytes that will remain after resume.
-        await Redis.redis.hdel(progress_key, str(offset))
+        await discard_display_progress()
         latest_metadata = await get_upload_job_metadata(job_id)
         detail = "Upload is paused." if latest_metadata and latest_metadata.get("paused") else "Chunk transfer was interrupted."
         return JSONResponse({"job_id": job_id, "detail": detail, "interrupted": True}, status_code=409)
     except OSError as error:
-        await Redis.redis.hdel(progress_key, str(offset))
-        raise HTTPException(status_code=507, detail="Server disk safety limit reached") from error
+        await discard_display_progress()
+        if error.errno in {ENOSPC, EDQUOT} or "disk safety reserve" in str(error).lower():
+            raise HTTPException(status_code=507, detail="Server disk safety limit reached; retry when space is available", headers={"Retry-After": "5"}) from error
+        if not await is_active_ticket(job_id):
+            raise HTTPException(status_code=409, detail="Upload was cancelled") from error
+        raise HTTPException(status_code=409, detail="Server could not write the upload staging file") from error
     except Exception:
-        await Redis.redis.hdel(progress_key, str(offset))
+        await discard_display_progress()
         raise
 
     latest_metadata = await get_upload_job_metadata(job_id)
 
     if latest_metadata is None or latest_metadata.get("username") != user.username:
-        await Redis.redis.hdel(progress_key, str(offset))
+        await discard_display_progress()
         raise HTTPException(status_code=404, detail="Upload job not found")
 
     if latest_metadata.get("cancelled"):
-        await Redis.redis.hdel(progress_key, str(offset))
+        await discard_display_progress()
         raise HTTPException(status_code=409, detail="Upload was cancelled")
 
     if latest_metadata.get("failed"):
-        await Redis.redis.hdel(progress_key, str(offset))
+        await discard_display_progress()
         raise HTTPException(status_code=409, detail="Upload has already failed")
 
     if latest_metadata.get("paused"):
-        await Redis.redis.hdel(progress_key, str(offset))
+        await discard_display_progress()
         raise HTTPException(status_code=409, detail="Upload is paused")
 
     contiguous: int = await record_written_range(job_id, offset, position)

@@ -6,12 +6,14 @@ from contextlib import asynccontextmanager
 from time import perf_counter
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from backend.database.redis_server import Redis
 from backend.server.routers import auth, public
+from core.config import IS_ANDROID
 from core.storage import Database
 from core.utils import reset_log_context, sanitize_sensitive_urls, set_log_context, write_log
 
@@ -123,6 +125,23 @@ async def lifespan(application: FastAPI):
 
 app: FastAPI = FastAPI(lifespan=lifespan)
 app.add_middleware(RequestFlowLoggingMiddleware)
+
+# State-store pressure is recoverable. Return an explicit retryable response
+# rather than an uncaught ASGI error. Never claim that an uncommitted request
+# succeeded; authentication and unrelated programming errors still fail closed.
+if not IS_ANDROID:
+    from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError, LockError as RedisLockError
+
+    async def state_store_unavailable(request: Request, error: Exception) -> JSONResponse:
+        if not (Redis.is_transient_error(error) or isinstance(error, RedisLockError)):
+            raise error
+        return JSONResponse(
+            {"detail": "Server state temporarily busy; retry the request", "retryable": True},
+            status_code=503, headers={"Retry-After": "2"},
+        )
+
+    for error_type in (RedisConnectionError, RedisTimeoutError, RedisLockError):
+        app.add_exception_handler(error_type, state_store_unavailable)
 
 
 app.include_router(auth)

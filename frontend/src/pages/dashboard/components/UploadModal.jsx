@@ -42,7 +42,7 @@ const CHUNK_SIZE = 1 * 1024 * 1024;
 // Keep a bounded set of concurrent requests while the browser multiplexes them.
 const PARALLEL_CHUNKS = 8;
 const MAX_RECOVERY_DELAY_MS = 15000;
-const RECOVERABLE_CHUNK_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 530]);
+const RECOVERABLE_CHUNK_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504, 507, 520, 521, 522, 523, 524, 530]);
 
 function setNetworkWaiting(control, waiting) {
     if (!control || Boolean(control.networkWaiting) === waiting) return;
@@ -293,6 +293,12 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                 || xhr.status === 404 // A final acknowledgement may have been lost before cleanup.
                 || (xhr.status === 409 && /interrupted|cleanup is running|not accepting chunks|available server disk space|no active disk reservation/i.test(errorMessage));
             error.fatal = !error.paused && !error.recoverable;
+            const retryAfter = xhr.getResponseHeader("retry-after");
+            if (retryAfter) {
+                const seconds = Number(retryAfter);
+                const milliseconds = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
+                if (Number.isFinite(milliseconds) && milliseconds > 0) error.retryAfterMs = milliseconds;
+            }
             reject(error);
         };
 
@@ -482,7 +488,8 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                             throw error;
                         }
                         setNetworkWaiting(cancelToken, true);
-                        await recover(Boolean(error.tunnelUnavailable), delay);
+                        // Spread retries from multiple file jobs instead of retrying in lockstep.
+                        await recover(Boolean(error.tunnelUnavailable), Math.max(error.retryAfterMs || 0, delay + Math.random() * 500));
                         delay = Math.min(MAX_RECOVERY_DELAY_MS, delay * 2);
                     }
                 }

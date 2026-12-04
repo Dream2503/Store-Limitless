@@ -18,7 +18,7 @@ import {createPdfPrefetch} from "./pdfPrefetch.js";
 function PDFPageCanvas({documentProxy, pageNumber, size, scrollRoot, onError, onPageSize, prefetch}) {
     const wrapperRef = useRef(null);
     const canvasRef = useRef(null);
-    const [nearViewport, setNearViewport] = useState(pageNumber === 1);
+    const [nearViewport, setNearViewport] = useState(false);
     // Unknown page heights use the first page aspect ratio until inspected.
     const {width: pageWidth, height: pageHeight} = size;
 

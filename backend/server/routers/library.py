@@ -15,7 +15,7 @@ from backend.server.jwt_handler import get_current_user
 router = APIRouter()
 
 _COLUMNS = """
-    CAST(f.id AS text) AS id, f.name, f.type, f.size, d.path AS directory,
+    CAST(f.id AS text) AS id, f.name, f.type, f.size, f.description, d.path AS directory,
     COALESCE(a.favorite, FALSE) AS favorite, COALESCE(a.tags, '') AS tags,
     a.last_opened, COALESCE(a.position_seconds, 0) AS position_seconds,
     COALESCE(a.duration_seconds, 0) AS duration_seconds

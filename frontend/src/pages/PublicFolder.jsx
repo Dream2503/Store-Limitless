@@ -869,8 +869,9 @@ export default function PublicFolder() {
                                             Files
                                         </h3>
                                         <div className="overflow-hidden rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]" role="listbox" aria-label="Files" aria-multiselectable="true">
-                                            <div className="grid grid-cols-12 gap-2 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5 sm:grid-cols-[minmax(0,2.7fr)_minmax(64px,0.35fr)_minmax(110px,0.55fr)_36px]">
+                                            <div className="grid grid-cols-12 gap-2 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5 sm:grid-cols-[minmax(0,2.7fr)_minmax(100px,0.8fr)_minmax(64px,0.35fr)_minmax(110px,0.55fr)_36px]">
                                                 <div className="col-span-8 text-xs font-medium text-[#898989] sm:col-auto">Name</div>
+                                                <div className="hidden text-xs font-medium text-[#898989] sm:block">Description</div>
                                                 <div className="col-span-1 hidden text-xs font-medium text-[#898989] sm:col-auto sm:block">Size</div>
                                                 <div className="col-span-3 text-xs font-medium text-[#898989] sm:col-auto">Modified</div>
                                                 <div className="col-span-1 sm:col-auto" aria-hidden="true"/>
@@ -897,7 +898,7 @@ export default function PublicFolder() {
                                                                  handleKeyboardContextMenu(event, item);
                                                              }
                                                          }}
-                                                         className={"group grid cursor-default grid-cols-12 items-center gap-2 px-4 py-2.5 transition-all duration-200 ease-out motion-reduce:transition-none sm:grid-cols-[minmax(0,2.7fr)_minmax(64px,0.35fr)_minmax(110px,0.55fr)_36px] " + (isSelected
+                                                         className={"group grid cursor-default grid-cols-12 items-center gap-2 px-4 py-2.5 transition-all duration-200 ease-out motion-reduce:transition-none sm:grid-cols-[minmax(0,2.7fr)_minmax(100px,0.8fr)_minmax(64px,0.35fr)_minmax(110px,0.55fr)_36px] " + (isSelected
                                                              ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35"
                                                              : "hover:bg-[#232323]") + (isLast ? "" : " border-b border-[#2e2e2e]")}>
                                                         <div className="col-span-8 flex min-w-0 items-center gap-3 sm:col-auto">
@@ -905,11 +906,12 @@ export default function PublicFolder() {
                                                             <div className="min-w-0">
                                                                 <p className="block max-w-full truncate text-left text-sm text-[#fafafa] transition-colors hover:text-white" title={file.name}>{file.name}</p>
                                                                 <p className="mt-0.5 text-xs text-[#707070] sm:hidden">
-                                                                    {formatFileSize(file.size)} · {formatDate(file.modified_at)}
+                                                                    {formatFileSize(file.size)} · {formatDate(file.modified_at)}{file.description ? " · " + file.description : ""}
                                                                 </p>
                                                                 {isSearching && <p className="mt-0.5 hidden truncate text-[11px] text-[#707070] sm:block" title={file.folder_path || rootFolderName}>{file.folder_path || rootFolderName}</p>}
                                                             </div>
                                                         </div>
+                                                        <div className="hidden min-w-0 truncate text-xs text-[#a8b5ad] sm:block" title={file.description || "Metadata unavailable"}>{file.description || "—"}</div>
                                                         <div className="col-span-1 hidden font-mono text-xs text-[#898989] sm:col-auto sm:block">{formatFileSize(file.size)}</div>
                                                         <div className="col-span-3 min-w-0 text-xs text-[#898989] sm:col-auto">
                                                             <span className="inline-block max-w-full truncate">{formatDate(file.modified_at)}</span>

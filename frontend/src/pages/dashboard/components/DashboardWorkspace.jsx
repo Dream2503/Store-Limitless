@@ -289,6 +289,8 @@ export default function DashboardWorkspace(props) {
                                     <option value="size:desc">Size (largest first)</option>
                                     <option value="modified:asc">Date modified (oldest first)</option>
                                     <option value="modified:desc">Date modified (newest first)</option>
+                                    <option value="description:asc">Description (A–Z)</option>
+                                    <option value="description:desc">Description (Z–A)</option>
                                     <option value="total_parts:asc">Total parts (fewest first)</option>
                                     <option value="total_parts:desc">Total parts (most first)</option>
                                 </select>
@@ -320,11 +322,12 @@ export default function DashboardWorkspace(props) {
                                 }
                             }}
                         >
-                            <div className="min-w-0 sm:min-w-[1040px]">
-                                <div className="hidden sm:grid sm:grid-cols-[64px_minmax(360px,3fr)_110px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                            <div className="min-w-0 sm:min-w-[1100px]">
+                                <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_135px_110px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                     {[
                                         ["id", "ID"],
                                         ["name", "Name"],
+                                        ["description", "Description"],
                                         ["size", "Size"],
                                     ].map(([key, label]) => {
                                         const direction = fileSort?.key === key
@@ -407,7 +410,7 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openSelectedItem(selectionItem);
                                     }}
-                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_36px] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[920px] sm:grid-cols-[64px_minmax(360px,3fr)_110px_150px_100px_36px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
+                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_36px] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_135px_110px_150px_100px_36px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
                                     style={draggingKeys.has(itemKey) ? {
                                         opacity: 0, transform: "scale(0.995)", pointerEvents: "none",
                                     } : undefined}
@@ -436,10 +439,13 @@ export default function DashboardWorkspace(props) {
                                                 <span>{formatFileSize(file.size)}</span>
                                                 <span>{formatDate(file.modified_at)}</span>
                                                 <span>{totalParts == null ? "Parts —" : `${totalParts} parts`}</span>
+                                                {file.description && <span className="text-[#b1c2b7]">{file.description}</span>}
                                             </p>
                                         </div>
                                     </div>
 
+                                    {/* Content description */}
+                                    <div className="hidden min-w-0 truncate text-xs tabular-nums text-[#a8b5ad] sm:block" title={file.description || "Metadata unavailable"}>{file.description || "—"}</div>
                                     {/* File size */}
                                     <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">
                                         {formatFileSize(file.size)}

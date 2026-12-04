@@ -366,6 +366,7 @@ class SQLiteRedisClient:
                        json_extract(value, '$.name') AS name,
                        json_extract(value, '$.type') AS type,
                        json_extract(value, '$.size') AS size,
+                       json_extract(value, '$.description') AS description,
                        json_extract(value, '$.modified_at') AS modified_at,
                        json_extract(value, '$.deleted_at') AS deleted_at,
                        json_extract(value, '$.username') AS username,
@@ -406,6 +407,7 @@ class SQLiteRedisClient:
                 "deleted_at": deleted_at,
                 "username": str(row["username"] or username),
                 "public_slug": str(row["public_slug"] or ""),
+                "description": row["description"],
                 "total_parts": int(row["total_parts"] or 0),
                 "is_deleted": bool(deleted_at),
             })

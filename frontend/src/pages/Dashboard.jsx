@@ -1245,6 +1245,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             else if (sortKey === "size") comparison = getSize(left) - getSize(right);
             else if (sortKey === "modified") comparison = getDate(left) - getDate(right);
             else if (sortKey === "total_parts") comparison = getParts(left) - getParts(right);
+            else if (sortKey === "description") comparison = String(left.description || "").localeCompare(String(right.description || ""), undefined, {numeric: true, sensitivity: "base"});
             else comparison = compareCaseInsensitive(left.name, right.name);
 
             if (comparison !== 0) return direction === "desc" ? -comparison : comparison;

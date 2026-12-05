@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from json import dumps, loads
 from asyncio import CancelledError, TimeoutError as AsyncTimeoutError, Task, gather, sleep, current_task
@@ -13,8 +14,6 @@ from typing import cast
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
-import os
-
 # Read the Android marker directly at import time. The embedded runtime sets it
 # before importing the API; this avoids accidentally importing redis-py (which
 # is intentionally excluded from the APK) if core.config was imported earlier

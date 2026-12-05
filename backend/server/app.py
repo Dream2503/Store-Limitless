@@ -13,7 +13,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from backend.database.redis_server import Redis
 from backend.server.routers import auth, public
-from core.config import IS_ANDROID
+import os
 from core.storage import Database
 from core.utils import reset_log_context, sanitize_sensitive_urls, set_log_context, write_log
 
@@ -129,7 +129,9 @@ app.add_middleware(RequestFlowLoggingMiddleware)
 # State-store pressure is recoverable. Return an explicit retryable response
 # rather than an uncaught ASGI error. Never claim that an uncommitted request
 # succeeded; authentication and unrelated programming errors still fail closed.
-if not IS_ANDROID:
+# Do not import redis-py in the embedded Android runtime. Read the environment
+# directly so an earlier cached core.config import cannot misclassify the platform.
+if os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() != "android":
     from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError, LockError as RedisLockError
 
     async def state_store_unavailable(request: Request, error: Exception) -> JSONResponse:

@@ -352,10 +352,12 @@ def _get_clipboard_file_sync(username: str) -> File | None:
         row = connection.execute(
             """
             SELECT f.id, f.directory_id, f.name, f.type, f.size, f.modified_at,
-                   f.deleted_at, f.links, f.username, f.public_slug
-            FROM files AS f
-            INNER JOIN directories AS d
+                   f.deleted_at, f.username, f.public_slug,
+                   COALESCE(jsonb_array_length(fl.links), 0) AS total_parts
+            FROM public.files AS f
+            INNER JOIN public.directories AS d
                 ON d.id = f.directory_id AND d.username = f.username
+            LEFT JOIN public.file_links AS fl ON fl.file_id = f.id
             WHERE f.username = %s
               AND d.path = '/home'
               AND f.name = %s
@@ -366,7 +368,16 @@ def _get_clipboard_file_sync(username: str) -> File | None:
             (username, SYSTEM_CLIPBOARD_FILE_NAME),
         ).fetchone()
 
-    return File(**row) if row is not None else None
+    if row is None:
+        return None
+    return File(
+        **{
+            **row,
+            "links": [],
+            "links_loaded": False,
+            "cached_part_count": int(row.get("total_parts") or 0),
+        }
+    )
 
 
 def _get_clipboard_home_sync(username: str) -> int:
@@ -392,6 +403,7 @@ def _get_clipboard_home_sync(username: str) -> int:
 async def _read_clipboard_document(file: File) -> list[dict[str, object]]:
     """Download and decode the account's clipboard document from Discord storage."""
 
+    await file.ensure_links()
     parts: list[bytes] = []
     chunk_size = int(Discord.MAX_SIZE)
     for part_index in range(len(file.links)):

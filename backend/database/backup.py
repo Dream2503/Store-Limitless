@@ -208,47 +208,84 @@ def _compact_directory_ids(connection: psycopg.Connection[Any]) -> int:
 
 
 def _compact_file_ids(connection: psycopg.Connection[Any]) -> int:
-    """Compact numeric file IDs, ignoring FKs to stable non-ID keys such as public_slug."""
+    """Compact file IDs while preserving known file_links and file_activity references."""
 
     mapping_name, changed = _create_id_map(connection, FILE_TABLE)
     if mapping_name is None:
         return 0
 
     references = _foreign_keys_referencing(connection, FILE_TABLE)
-    if references:
-        descriptions = ", ".join(
-            f"{schema}.{child} ({name})" for name, schema, child, _ in references
-        )
+    allowed = {
+        ("public", "file_links", "file_links_file_id_fkey"),
+        ("public", "file_activity", "file_activity_file_id_fkey"),
+    }
+    unsupported = [
+        (schema, child, name) for name, schema, child, _ in references
+        if (schema, child, name) not in allowed
+    ]
+    if unsupported:
+        descriptions = ", ".join(f"{schema}.{child} ({name})" for schema, child, name in unsupported)
         raise RuntimeError(
-            "Cannot safely compact files.id because other tables reference it: "
-            f"{descriptions}. Add those references to the maintenance routine first."
+            "Cannot safely compact files.id because unsupported tables reference it: "
+            f"{descriptions}. Extend the maintenance routine before renumbering IDs."
         )
 
     mapping = sql.Identifier("pg_temp", mapping_name)
     files = sql.Identifier("public", FILE_TABLE)
+    dropped: list[tuple[str, str, str, str]] = []
 
+    for reference in references:
+        constraint_name, child_schema, child_table, definition = reference
+        normalized = "".join(definition.lower().split())
+        if not normalized.startswith("foreignkey(file_id)references") or "files(id)" not in normalized:
+            raise RuntimeError(
+                f"Unexpected file-ID foreign key on {child_schema}.{child_table}; refusing to compact IDs."
+            )
+        connection.execute(
+            sql.SQL("ALTER TABLE {} DROP CONSTRAINT {}").format(
+                sql.Identifier(child_schema, child_table),
+                sql.Identifier(constraint_name),
+            )
+        )
+        child = sql.Identifier(child_schema, child_table)
+        connection.execute(
+            sql.SQL(
+                "UPDATE {} AS target SET file_id = mapping.temporary_id "
+                "FROM {} AS mapping WHERE target.file_id = mapping.old_id"
+            ).format(child, mapping)
+        )
+        dropped.append(reference)
+
+    # Move parent IDs through negative temporary values to avoid PK collisions.
     connection.execute(
         sql.SQL(
-            """
-            UPDATE {} AS target
-            SET id = mapping.temporary_id
-            FROM {} AS mapping
-            WHERE target.id = mapping.old_id
-            """
+            "UPDATE {} AS target SET id = mapping.temporary_id "
+            "FROM {} AS mapping WHERE target.id = mapping.old_id"
         ).format(files, mapping)
     )
     connection.execute(
         sql.SQL(
-            """
-            UPDATE {} AS target
-            SET id = mapping.new_id
-            FROM {} AS mapping
-            WHERE target.id = mapping.temporary_id
-            """
+            "UPDATE {} AS target SET id = mapping.new_id "
+            "FROM {} AS mapping WHERE target.id = mapping.temporary_id"
         ).format(files, mapping)
     )
 
-    print(f"{FILE_TABLE}: compacted {changed} ID(s).")
+    # Restore each child reference before re-adding its original foreign key.
+    for constraint_name, child_schema, child_table, definition in dropped:
+        child = sql.Identifier(child_schema, child_table)
+        connection.execute(
+            sql.SQL(
+                "UPDATE {} AS target SET file_id = mapping.new_id "
+                "FROM {} AS mapping WHERE target.file_id = mapping.temporary_id"
+            ).format(child, mapping)
+        )
+        connection.execute(
+            sql.SQL("ALTER TABLE {} ADD CONSTRAINT {} {}").format(
+                child, sql.Identifier(constraint_name), sql.SQL(definition)
+            )
+        )
+
+    print(f"{FILE_TABLE}: compacted {changed} ID(s); file_links and file_activity references preserved.")
     return changed
 
 
@@ -403,7 +440,9 @@ def create_backup() -> Path:
                     LOCK TABLE
                         public.users,
                         public.directories,
-                        public.files
+                        public.files,
+                        public.file_links,
+                        public.file_activity
                     IN ACCESS EXCLUSIVE MODE
                     """
                 )
@@ -423,7 +462,7 @@ def create_backup() -> Path:
                     FROM information_schema.tables
                     WHERE table_schema = 'public'
                       AND table_type = 'BASE TABLE'
-                      AND table_name NOT IN ('device_sessions', 'auth_sessions')
+                      AND table_name <> 'device_sessions'
                     ORDER BY table_name
                     """
                 ).fetchall()

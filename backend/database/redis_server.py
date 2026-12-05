@@ -258,8 +258,15 @@ class Redis:
                     connection.execute("SET LOCAL statement_timeout = '30s';")
                     connection.execute("SET LOCAL idle_in_transaction_session_timeout = '60s';")
                     row = connection.execute(
-                        "SELECT links FROM files WHERE id = %s AND username = %s "
-                        "AND public_slug = %s AND modified_at = %s;",
+                        """
+                        SELECT fl.links
+                        FROM public.file_links AS fl
+                        INNER JOIN public.files AS f ON f.id = fl.file_id
+                        WHERE f.id = %s
+                          AND f.username = %s
+                          AND f.public_slug = %s
+                          AND f.modified_at = %s;
+                        """,
                         (file.id, file.username, file.public_slug, file.modified_at),
                     ).fetchone()
                     if row is None:
@@ -650,19 +657,20 @@ class Redis:
 
                         files: list[FileDict] = connection.execute(
                             """
-                            SELECT id,
-                                   directory_id,
-                                   name,
-                                   type,
-                                   size,
-                                   description,
-                                   modified_at,
-                                   jsonb_array_length(links) AS total_parts,
-                                   deleted_at,
-                                   username,
-                                   public_slug
-                            FROM files
-                            WHERE username = %s;
+                            SELECT f.id,
+                                   f.directory_id,
+                                   f.name,
+                                   f.type,
+                                   f.size,
+                                   f.description,
+                                   f.modified_at,
+                                   COALESCE(jsonb_array_length(fl.links), 0) AS total_parts,
+                                   f.deleted_at,
+                                   f.username,
+                                   f.public_slug
+                            FROM public.files AS f
+                            LEFT JOIN public.file_links AS fl ON fl.file_id = f.id
+                            WHERE f.username = %s;
                             """,
                             (value.username,),
                         ).fetchall()

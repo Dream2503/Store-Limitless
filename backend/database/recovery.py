@@ -20,7 +20,7 @@ FORMAT = 1
 ARCHIVE = "metadata.dump"
 MANIFEST = "manifest.json"
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CORE_TABLES = ("users", "directories", "files")
+CORE_TABLES = ("users", "directories", "files", "file_links")
 
 
 def _digest(path: Path) -> str:
@@ -101,7 +101,6 @@ def create_archive(destination: Path) -> Path:
         archive = staging / ARCHIVE
         _run("pg_dump", ["--no-password", "--format=custom", "--schema=public",
                          "--exclude-table-data=public.device_sessions",
-                         "--exclude-table-data=public.auth_sessions",
                          "--file", str(archive)], environment)
         archive.chmod(0o600)
         if not archive.stat().st_size:

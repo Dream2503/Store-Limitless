@@ -119,20 +119,22 @@ class File(StoreLimitlessModel):
 
                 inserted = connection.execute(
                     """
-                    INSERT INTO files (directory_id, name, type, size, modified_at, links, deleted_at, username, description)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO public.files (
+                        directory_id, username, name, type, size, description,
+                        modified_at, deleted_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id, public_slug;
                     """,
                     (
                         self.directory_id,
+                        self.username,
                         self.name,
                         self.type,
                         self.size,
-                        self.modified_at,
-                        Jsonb(self.links),
-                        self.deleted_at,
-                        self.username,
                         self.description,
+                        self.modified_at,
+                        self.deleted_at,
                     ),
                 ).fetchone()
 
@@ -141,6 +143,14 @@ class File(StoreLimitlessModel):
 
                 self.id = int(inserted["id"])
                 self.public_slug = str(inserted["public_slug"])
+                connection.execute(
+                    """
+                    INSERT INTO public.file_links (file_id, links)
+                    VALUES (%s, %s)
+                    ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
+                    """,
+                    (self.id, Jsonb(self.links)),
+                )
                 connection.commit()
 
             except Exception as error:
@@ -243,17 +253,19 @@ class File(StoreLimitlessModel):
         return result
 
     async def update(self, *, include_links: bool = True) -> None:
-        """Persist mutable metadata and only explicitly loaded chunk references."""
+        """Persist file metadata and, when loaded, chunk references in their separate table."""
         if self.id is None:
             raise ValueError("File has no ID")
         if include_links and not self.links_loaded:
             raise ValueError("Cannot update content without loading chunk references")
 
-        link_assignment = ", links = %s, description = %s" if include_links else ""
-        params = (self.directory_id, self.name, self.type, self.size,
-                  self.modified_at, self.deleted_at)
+        description_assignment = ", description = %s" if include_links else ""
+        params = (
+            self.directory_id, self.name, self.type, self.size,
+            self.modified_at, self.deleted_at,
+        )
         if include_links:
-            params += (Jsonb(self.links), self.description)
+            params += (self.description,)
         params += (self.id, self.username)
 
         with POOL.connection() as connection:
@@ -282,28 +294,55 @@ class File(StoreLimitlessModel):
                                 self.name = candidate
                                 break
                             suffix += 1
-                        params = (self.directory_id, self.name, self.type, self.size,
-                                  self.modified_at, self.deleted_at)
+                        params = (
+                            self.directory_id, self.name, self.type, self.size,
+                            self.modified_at, self.deleted_at,
+                        )
                         if include_links:
-                            params += (Jsonb(self.links), self.description)
+                            params += (self.description,)
                         params += (self.id, self.username)
+
                 updated = connection.execute(
                     f"""
-                    UPDATE files
+                    UPDATE public.files
                     SET directory_id = %s,
                         name = %s,
                         type = %s,
                         size = %s,
                         modified_at = %s,
                         deleted_at = %s
-                        {link_assignment}
+                        {description_assignment}
                     WHERE id = %s AND username = %s
-                    RETURNING public_slug, description, jsonb_array_length(links) AS total_parts;
+                    RETURNING public_slug, description;
                     """,
                     params,
                 ).fetchone()
                 if updated is None:
                     raise ValueError("File no longer exists for this user")
+
+                if include_links:
+                    connection.execute(
+                        """
+                        INSERT INTO public.file_links (file_id, links)
+                        VALUES (%s, %s)
+                        ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
+                        """,
+                        (self.id, Jsonb(self.links)),
+                    )
+                    total_parts = len(self.links)
+                else:
+                    part_row = connection.execute(
+                        """
+                        SELECT jsonb_array_length(links) AS total_parts
+                        FROM public.file_links
+                        WHERE file_id = %s;
+                        """,
+                        (self.id,),
+                    ).fetchone()
+                    if part_row is None:
+                        raise RuntimeError("File chunk-reference record is missing")
+                    total_parts = int(part_row["total_parts"])
+
                 self.public_slug = str(updated["public_slug"])
                 self.description = updated["description"]
                 connection.commit()
@@ -313,7 +352,7 @@ class File(StoreLimitlessModel):
                 raise
 
         if not include_links:
-            self.cached_part_count = int(updated["total_parts"])
+            self.cached_part_count = total_parts
             self.links_loaded = False
             self.links = []
         try:
@@ -348,17 +387,25 @@ class File(StoreLimitlessModel):
                     try:
                         row = connection.execute(
                             """
-                            UPDATE files
-                            SET size = %s, type = %s, links = %s, modified_at = %s, description = %s
+                            UPDATE public.files
+                            SET size = %s, type = %s, modified_at = %s, description = %s
                             WHERE id = %s AND username = %s AND directory_id = %s
                               AND name = %s AND modified_at = %s AND deleted_at IS NULL
                             RETURNING public_slug;
                             """,
-                            (staged.size, staged.type, Jsonb(staged.links), modified, staged.description,
+                            (staged.size, staged.type, modified, staged.description,
                              self.id, self.username, self.directory_id, self.name, previous_modified),
                         ).fetchone()
                         if row is None:
                             raise OSError("File changed before save; reopen and retry")
+                        connection.execute(
+                            """
+                            INSERT INTO public.file_links (file_id, links)
+                            VALUES (%s, %s)
+                            ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
+                            """,
+                            (self.id, Jsonb(staged.links)),
+                        )
                         connection.commit()
                         return str(row["public_slug"])
                     except Exception:
@@ -475,18 +522,20 @@ class File(StoreLimitlessModel):
                 try:
                     updated = connection.execute(
                         """
-                        UPDATE files
+                        UPDATE public.file_links AS fl
                         SET links = jsonb_set(
-                            links,
+                            fl.links,
                             ARRAY[%s::text, '1'],
                             COALESCE(to_jsonb(%s::text), 'null'::jsonb),
                             true
                         )
-                        WHERE id = %s
-                          AND username = %s
-                          AND modified_at = %s
-                          AND links -> %s::int ->> 0 = %s
-                        RETURNING links;
+                        FROM public.files AS f
+                        WHERE fl.file_id = f.id
+                          AND f.id = %s
+                          AND f.username = %s
+                          AND f.modified_at = %s
+                          AND fl.links -> %s::int ->> 0 = %s
+                        RETURNING fl.links;
                         """,
                         (str(part_index), cdn_url, self.id, self.username,
                          self.modified_at, part_index, message_reference),

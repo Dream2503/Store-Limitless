@@ -992,14 +992,16 @@ def _public_folder_zip_records_sync(
         directory_ids = [int(row["id"]) for row in valid_rows.values()]
         file_rows = connection.execute(
             """
-            SELECT id, directory_id, name, type, size, modified_at,
-                   links, deleted_at, username, public_slug
-            FROM files
-            WHERE username = %s
-              AND directory_id = ANY(%s)
-              AND deleted_at IS NULL
-              AND name NOT IN (%s, %s)
-            ORDER BY lower(name), id;
+            SELECT f.id, f.directory_id, f.name, f.type, f.size, f.modified_at,
+                   f.deleted_at, f.username, f.public_slug,
+                   COALESCE(jsonb_array_length(fl.links), 0) AS total_parts
+            FROM public.files AS f
+            LEFT JOIN public.file_links AS fl ON fl.file_id = f.id
+            WHERE f.username = %s
+              AND f.directory_id = ANY(%s)
+              AND f.deleted_at IS NULL
+              AND f.name NOT IN (%s, %s)
+            ORDER BY lower(f.name), f.id;
             """,
             (username, directory_ids, SYSTEM_CLIPBOARD_FILE_NAME, ".__folder__"),
         ).fetchall()
@@ -1027,12 +1029,6 @@ def _public_folder_zip_records_sync(
 
     files: list[File] = []
     for row in file_rows:
-        raw_links = row["links"] or []
-        links = [
-            (str(pair[0]), str(pair[1]) if len(pair) > 1 and pair[1] is not None else None)
-            for pair in raw_links
-            if isinstance(pair, (list, tuple)) and pair
-        ]
         files.append(File(
             id=int(row["id"]),
             directory_id=int(row["directory_id"]),
@@ -1041,7 +1037,9 @@ def _public_folder_zip_records_sync(
             size=max(0, int(row["size"] or 0)),
             modified_at=row["modified_at"],
             deleted_at=None,
-            links=links,
+            links=[],
+            links_loaded=False,
+            cached_part_count=int(row["total_parts"] or 0),
             username=username,
             public_slug=str(row["public_slug"]),
         ))
@@ -1196,6 +1194,8 @@ async def public_folder_zip_download(
         relative_parent = parent_path.relative_to(root_path)
         file_name = Path(str(file.name).replace("\\", "/")).name or "download"
         entry_name = "/".join([root_name, *relative_parent.parts, file_name])
+        # Hydrate chunk references only for the files included in this ZIP.
+        await file.ensure_links()
         _record_zip_file_identity(archive_identity, entry_name, file)
         _append_zip_file_entry(entries, entry_files, entry_name, file)
 

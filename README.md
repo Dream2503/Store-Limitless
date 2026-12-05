@@ -444,12 +444,15 @@ scratch space whose staging folders are isolated and cleaned asynchronously when
 
 ### Discord message and CDN references
 
-Each stored chunk is represented by one ordered `File.links` pair: the Discord message reference plus an optional CDN attachment URL.
+Each stored chunk is represented in the application model by an ordered `File.links` pair: the Discord message reference plus an optional CDN attachment URL.
+PostgreSQL stores those pairs separately in `public.file_links`, keyed one-to-one by `file_id`. The `public.files` table contains display and ownership
+metadata only; it has no `links` column. Normal file listings and account-cache rebuilds fetch only the small part count from `file_links`, not the
+large JSONB arrays. The backend hydrates the pairs only when a file is opened for content access.
 
 - **Discord:** each successful upload returns the Discord message ID and the attachment's current `url` from the same message response. The upload pipeline
-  keeps the pair together by chunk index and saves the complete ordered link list with the file metadata. Downloads try the saved CDN URL first; when it has
-  expired, StoreLimitless fetches the Discord message by ID, downloads from the newly returned attachment URL, and persists that refreshed URL beside the
-  original message reference.
+  keeps the pair together by chunk index and writes the complete ordered list to `file_links` in the same database transaction as the file metadata.
+  Downloads try the saved CDN URL first; when it has expired, StoreLimitless fetches the Discord message by ID, downloads from the newly returned
+  attachment URL, and updates only that part's URL in `file_links`, preserving the original message reference.
 This means a newly uploaded Discord file already has both references before its first download. Refreshing an expired CDN URL remains a later recovery path,
 not the way the first CDN URL is populated.
 
@@ -813,7 +816,7 @@ All dashboard-specific modules are under `src/pages/dashboard/`:
 - `src/pages/UploadTrayPage.jsx` hosts the Upload tray at `/upload-tray` and returns to the dashboard directory from which it was opened.
 - `uploadFiles.js` extracts files and relative paths from file drops, including supported dropped directory trees.
 - `components/ViewFile.jsx` routes by file extension and streams the original video URL directly in the native browser player. Its **Copy stream URL** action gives VLC the original signed byte-range URL.
-- `components/FileContentPreview.jsx` fetches text content through an authenticated signed stream and renders source/config files as plain text or Markdown. Private text and source-code files can be edited and saved by uploading fresh storage chunks and updating the existing database record's `links` array. Plain-text/source previews (including public read-only files) and the source editor share a scroll-synchronized numbered gutter and a live one-based line/column cursor indicator. Preview text is read-only and selectable; line numbers are outside the copyable text. Logical lines do not wrap; long lines scroll horizontally without moving the gutter. Only visible gutter rows are rendered. Source text and each gutter row explicitly share the same 14px monospace font, regular weight and 24px line height to override the app-wide Inter rule. Markdown source editing uses the same editor; rendered Markdown remains unchanged. Prism 1.30.0 adds filename-based, theme-aware syntax colors to source previews and live editing using bundled language grammars; no external service receives source text. The native textarea retains editing, caret, selection and scrolling while an inert React token layer provides colors. Plain text, unknown languages, IME composition, documents over 100,000 characters or excessive token counts fall back to the native plain-text control. The 5 MB text editing/preview limit is unchanged. PDFs use the browser's PDF viewer and audio uses the native audio player. Common extensions include
+- `components/FileContentPreview.jsx` fetches text content through an authenticated signed stream and renders source/config files as plain text or Markdown. Private text and source-code files can be edited and saved by uploading fresh storage chunks and updating the existing file's `public.file_links` record. Plain-text/source previews (including public read-only files) and the source editor share a scroll-synchronized numbered gutter and a live one-based line/column cursor indicator. Preview text is read-only and selectable; line numbers are outside the copyable text. Logical lines do not wrap; long lines scroll horizontally without moving the gutter. Only visible gutter rows are rendered. Source text and each gutter row explicitly share the same 14px monospace font, regular weight and 24px line height to override the app-wide Inter rule. Markdown source editing uses the same editor; rendered Markdown remains unchanged. Prism 1.30.0 adds filename-based, theme-aware syntax colors to source previews and live editing using bundled language grammars; no external service receives source text. The native textarea retains editing, caret, selection and scrolling while an inert React token layer provides colors. Plain text, unknown languages, IME composition, documents over 100,000 characters or excessive token counts fall back to the native plain-text control. The 5 MB text editing/preview limit is unchanged. PDFs use the browser's PDF viewer and audio uses the native audio player. Common extensions include
   `.txt`, `.log`, `.json`, `.yaml`, `.html`, `.css`, `.js`, `.jsx`, `.ts`, `.tsx`, `.py`, `.c`, `.h`, `.cpp`, `.hpp`, `.rs`, `.go`, `.java`, `.sql`,
   `.sh`, and `.md`.
 
@@ -1998,7 +2001,7 @@ This project should be treated as a self-hosted application that requires securi
 - A `File` belongs to a user and a parent `Directory`.
 - Directory and file lookups must always be scoped to the authenticated username.
 - The `/home` directory is the logical root and must not become an ordinary movable/deletable folder.
-- `File.links` must contain ordered `[message_reference, cdn_url_or_null]` pairs matching the transfer/stream chunk order.
+- `File.links` is the lazily hydrated in-memory representation of ordered `[message_reference, cdn_url_or_null]` pairs stored durably in `public.file_links`; `public.files` must remain free of chunk arrays.
 - `file.size`, `Discord.MAX_SIZE`, and the number of remote links must stay consistent.
 - Upload job metadata, the username-indexed job set, progress state, and active chunk-session state use different Redis keys; keep them consistent and
   ownership-scoped. Do not assume Redis job records alone can resume process-local background tasks after a runtime restart.

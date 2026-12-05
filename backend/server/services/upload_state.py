@@ -13,9 +13,13 @@ from typing import cast
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
-from core.config import IS_ANDROID
+import os
 
-if IS_ANDROID:
+# Read the Android marker directly at import time. The embedded runtime sets it
+# before importing the API; this avoids accidentally importing redis-py (which
+# is intentionally excluded from the APK) if core.config was imported earlier
+# and cached before the environment was initialized.
+if os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android":
     from backend.database.sqlite_redis import LockError, LockNotOwnedError
 else:
     from redis.exceptions import LockError, LockNotOwnedError

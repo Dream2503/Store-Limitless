@@ -254,7 +254,12 @@ try:
                   AND a.attnum > 0
                   AND NOT a.attisdropped;
 
-                IF links_type = 'jsonb' THEN
+                -- The column may already have been removed by the live database
+                -- migration. Treat that as the completed state, not as an unsupported
+                -- type; then the idempotent insert below backfills any missing rows.
+                IF links_type IS NULL THEN
+                    NULL;
+                ELSIF links_type = 'jsonb' THEN
                     INSERT INTO public.file_links (file_id, links)
                     SELECT id, COALESCE(links, '[]'::jsonb)
                     FROM public.files
